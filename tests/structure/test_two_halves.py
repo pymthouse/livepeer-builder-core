@@ -90,6 +90,7 @@ CLEARINGHOUSE = {
     "services/actor_writes.py",
     "services/allocation_read.py",  # an allocation with its amounts, for a tenant's admin (#168)
     "services/allocation_delivery.py",
+    "services/allocation_funding.py",  # what a top-up of one actor's allocation checks and sends
     "services/grants.py",
     "services/payment_keys.py",
     "services/payments.py",
@@ -143,7 +144,11 @@ PORTS = SIGNING_INSIDE | {"CredentialResolver", "AllocationManager", "AllowanceR
 # ReadyBeforeCommands is how an allocation manager learns something of its provider before a command's
 # record is begun (#165): at a clearinghouse, whose tenant admin key the engine holds. PaymentsService
 # awaits it on the manager it already holds, and it reaches nothing new.
+# ConditionalAllocationFund is how an allocation manager has its provider refuse a top-up for any
+# allocation but the one the request names: at a clearinghouse, whose routes name an actor. The top-up
+# asks it of the manager it already holds, and it reaches nothing new.
 BEHIND_THE_PORTS = {
+    "ConditionalAllocationFund",
     "SecretStore",
     "WritableSecretStore",
     "SecretRepo",

@@ -28,10 +28,17 @@ import base64
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import NoReturn
+from typing import Any
 
 from pydantic import SecretStr
 
+from livepeer_builder.adapters.clearinghouse_refusals import (
+    acted_elsewhere,
+    clearinghouse_admin_only,
+    needs_the_actor,
+    never_arrived,
+    not_held,
+)
 from livepeer_builder.adapters.clearinghouse_tenant import USAGE_PATH, TenantWire, allocation_path, own_tenant
 from livepeer_builder.adapters.clearinghouse_wire import ClearinghouseWire
 from livepeer_builder.contracts import (
@@ -46,12 +53,7 @@ from livepeer_builder.contracts import (
     TenantGrant,
     UsagePage,
 )
-from livepeer_builder.errors import (
-    AccessDenied,
-    InvalidRequest,
-    ProviderError,
-    ProviderUnavailable,
-)
+from livepeer_builder.errors import InvalidRequest, ProviderError, ProviderUnavailable
 from livepeer_builder.protocols import ActorRepo, AllocationManager, SecretStore
 
 _LISTS_EVERY_TENANT = "lists every tenant"  # what three members of the port would do, and may not
@@ -94,35 +96,35 @@ class ClearinghouseAllocations:
         self, grant_id: str, amount: Money, idempotency_key: str
     ) -> None:
         del grant_id, amount, idempotency_key
-        _clearinghouse_admin_only("tops up a tenant's grant")
+        clearinghouse_admin_only("tops up a tenant's grant")
 
     async def set_grant_status(  # NOSONAR - async by protocol (AllocationManager)
         self, grant_id: str, status: str
     ) -> None:
         del grant_id, status
-        _clearinghouse_admin_only("pauses or resumes a tenant")
+        clearinghouse_admin_only("pauses or resumes a tenant")
 
     async def create_grant(  # NOSONAR - async by protocol (AllocationManager)
         self, name: str, amount: Money, metadata: Mapping[str, str] | None = None
     ) -> GrantRecord:
         del name, amount, metadata
-        _clearinghouse_admin_only("onboards a tenant")
+        clearinghouse_admin_only("onboards a tenant")
 
     async def list_grants(  # NOSONAR - async by protocol (AllocationManager)
         self,
     ) -> list[GrantRecord]:
-        _clearinghouse_admin_only(_LISTS_EVERY_TENANT)
+        clearinghouse_admin_only(_LISTS_EVERY_TENANT)
 
     async def grant_page(  # NOSONAR - async by protocol (AllocationManager)
         self, cursor: str | None
     ) -> GrantPage:
         del cursor
-        _clearinghouse_admin_only(_LISTS_EVERY_TENANT)
+        clearinghouse_admin_only(_LISTS_EVERY_TENANT)
 
     async def grant_balances(  # NOSONAR - async by protocol (AllocationManager)
         self,
     ) -> list[TenantGrant]:
-        _clearinghouse_admin_only(_LISTS_EVERY_TENANT)
+        clearinghouse_admin_only(_LISTS_EVERY_TENANT)
 
     # -- an allocation, with no actor named -----------------------------------------------------------
 
@@ -130,49 +132,55 @@ class ClearinghouseAllocations:
         self, grant_id: str, name: str, amount: Money, idempotency_key: str
     ) -> NewAllocationKey:
         del grant_id, name, amount, idempotency_key
-        _needs_the_actor("create_key_for_grant")
+        needs_the_actor("create_key_for_grant")
 
     async def create_key(  # NOSONAR - async by protocol (AllocationManager)
         self, allocation_id: str, name: str, idempotency_key: str
     ) -> NewAllocationKey:
         del allocation_id, name, idempotency_key
-        _needs_the_actor("create_key")
+        needs_the_actor("create_key")
 
     async def top_up_allocation(  # NOSONAR - async by protocol (AllocationManager)
         self, allocation_id: str, amount: Money, idempotency_key: str
     ) -> None:
         del allocation_id, amount, idempotency_key
-        _needs_the_actor("top_up_allocation")
+        needs_the_actor("top_up_allocation")
 
     async def set_allocation_status(  # NOSONAR - async by protocol (AllocationManager)
         self, allocation_id: str, status: str
     ) -> None:
         del allocation_id, status
-        _needs_the_actor("set_allocation_status")
+        needs_the_actor("set_allocation_status")
 
     async def revoke_allocation(  # NOSONAR - async by protocol (AllocationManager)
         self, allocation_id: str
     ) -> None:
         del allocation_id
-        _needs_the_actor("revoke_allocation")
+        needs_the_actor("revoke_allocation")
 
     async def read_allocation(  # NOSONAR - async by protocol (AllocationManager)
         self, allocation_id: str
     ) -> Allowance:
         del allocation_id
-        _needs_the_actor("read_allocation")
+        needs_the_actor("read_allocation")
 
     async def revoke_key(  # NOSONAR - async by protocol (AllocationManager)
         self, api_key_id: str
     ) -> None:
         del api_key_id
-        _needs_the_actor("revoke_key")
+        needs_the_actor("revoke_key")
 
     async def holds_key(  # NOSONAR - async by protocol (OneKeyPerAllocation)
         self, allocation_id: str, api_key_id: str
     ) -> bool:
         del allocation_id, api_key_id
-        _needs_the_actor("holds_key")
+        needs_the_actor("holds_key")
+
+    async def top_up_if_held(  # NOSONAR - async by protocol (ConditionalAllocationFund)
+        self, allocation_id: str, amount: Money, idempotency_key: str
+    ) -> None:
+        del allocation_id, amount, idempotency_key
+        needs_the_actor("top_up_if_held")
 
 
 class _ActorAllocation(ClearinghouseAllocations):
@@ -263,7 +271,17 @@ class _ActorAllocation(ClearinghouseAllocations):
 
     async def top_up_allocation(self, allocation_id: str, amount: Money, idempotency_key: str) -> None:
         await self._held(allocation_id)
+        await self._top_up(allocation_id, {"amount": _money(amount), "operation_ref": idempotency_key})
+
+    async def top_up_if_held(self, allocation_id: str, amount: Money, idempotency_key: str) -> None:
+        """A top-up the clearinghouse applies only while the actor holds ``allocation_id``
+        (``ConditionalAllocationFund``). It is sent as ``expected_allocation_id``, and the clearinghouse
+        refuses the top-up, applying nothing, when the actor holds another allocation as it arrives: a
+        revoke and a new allotment there between the engine's check and this call never receive it."""
         body = {"amount": _money(amount), "operation_ref": idempotency_key}
+        await self._top_up(allocation_id, body | {"expected_allocation_id": allocation_id})
+
+    async def _top_up(self, allocation_id: str, body: dict[str, Any]) -> None:
         self._acted_on(
             await self._wire.write_as(ActorAllocation, self._path("/top-up"), body),
             allocation_id,
@@ -307,7 +325,7 @@ class _ActorAllocation(ClearinghouseAllocations):
         (``_acted_on``)."""
         held = await self._wire.read_as(AllocationRead, self._path())
         if held.allocation_id != allocation_id:
-            raise _not_held(self._actor_id, allocation_id)
+            raise not_held(self._actor_id, allocation_id)
         return held
 
     def _acted_on(self, answer: ActorAllocation, named: str, did: str, then: str) -> None:
@@ -321,7 +339,7 @@ class _ActorAllocation(ClearinghouseAllocations):
         the engine writes anything, so its record of the actor is not changed as if the command it named
         had been done."""
         if answer.allocation_id != named:
-            raise _acted_elsewhere(self._actor_id, named, answer.allocation_id, did, then)
+            raise acted_elsewhere(self._actor_id, named, answer.allocation_id, did, then)
 
     async def _handed(self, answer: DeliveredAllocation, *, rotated: str | None = None) -> NewAllocationKey:
         """The key an allotment or a rotation handed over, as the port's new key: the engine's command
@@ -339,7 +357,7 @@ class _ActorAllocation(ClearinghouseAllocations):
             # Revoked and allotted again there between the adapter's read and its command: this key is
             # another allocation's, and the actor's record here is never pointed at it.
             del key
-            raise _acted_elsewhere(
+            raise acted_elsewhere(
                 self._actor_id,
                 rotated,
                 allocation_id,
@@ -371,7 +389,7 @@ class _ActorAllocation(ClearinghouseAllocations):
                 api_key_id=api_key_id,
                 secret=SecretStr(await self._secrets.get(own.secret_ref)),
             )
-        raise _never_arrived(self._actor_id, allocation_id, rotation=rotated is not None)
+        raise never_arrived(self._actor_id, allocation_id, rotation=rotated is not None)
 
 
 class ClearinghouseAllowances:
@@ -436,7 +454,7 @@ async def read_allowance(wire: TenantWire, tenant_id: str, actor_id: str, alloca
     own_tenant(wire, tenant_id)
     read = await wire.read_as(AllocationRead, allocation_path(actor_id))
     if read.allocation_id != allocation_id:
-        raise _not_held(actor_id, allocation_id)
+        raise not_held(actor_id, allocation_id)
     if read.allowance is None:
         raise ProviderUnavailable("the clearinghouse could not read the allowance at its payment provider")
     return read.allowance
@@ -446,54 +464,3 @@ def _digest(*parts: str) -> str:
     """base64url(sha256(parts joined by ``:``)): 43 characters, as the engine's idempotency keys are."""
     digest = hashlib.sha256(":".join(parts).encode()).digest()
     return base64.urlsafe_b64encode(digest).decode().rstrip("=")
-
-
-def _never_arrived(actor_id: str, allocation_id: str, *, rotation: bool) -> InvalidRequest:
-    """The refusal of a command the clearinghouse finished before and answers without the key (D87 point
-    1). A refusal, so a first run frees its reference: this engine applied nothing. A resumed run never
-    frees its own (``services/ledger.py``), so the record of a lost answer stays ``started``."""
-    lost = (
-        f"the clearinghouse finished this {'rotation' if rotation else 'allotment'} before (allocation "
-        f"{allocation_id!r}) and handed its key to an answer that never reached this engine. It hands a "
-        "key over once and keeps none, so that key is lost"
-    )
-    if rotation:
-        return InvalidRequest(
-            f"{lost}. A lost key is replaced by a rotation: rotate the payment key of actor {actor_id!r} "
-            "again, under a new operation_ref"
-        )
-    return InvalidRequest(
-        f"{lost}, and this engine has no record of actor {actor_id!r} to rotate it from. Revoke the "
-        "allocation at the clearinghouse, which returns what it has not spent to the grant, then allot "
-        "again here under a new operation_ref"
-    )
-
-
-def _acted_elsewhere(actor_id: str, named: str, acted_on: str, did: str, then: str) -> ProviderError:
-    """What a command the clearinghouse applied to another allocation comes to: which allocation was
-    named, which one was acted on, that nothing is recorded here, and what to do next (``then``)."""
-    return ProviderError(
-        200,
-        f"the clearinghouse {did} allocation {acted_on!r}, which actor {actor_id!r} holds there now, and "
-        f"not {named!r}, which this command named: the actor was revoked and allotted again at the "
-        f"clearinghouse while the command was on its way. Nothing of it is recorded here. {then}",
-    )
-
-
-def _not_held(actor_id: str, allocation_id: str) -> ProviderError:
-    return ProviderError(
-        404, f"the clearinghouse holds another allocation for actor {actor_id!r}, not {allocation_id!r}"
-    )
-
-
-def _clearinghouse_admin_only(what: str) -> NoReturn:
-    raise AccessDenied(
-        f"only a clearinghouse admin {what}, at the clearinghouse: this engine holds a tenant admin key"
-    )
-
-
-def _needs_the_actor(member: str) -> NoReturn:
-    raise InvalidRequest(
-        f"{member} needs the actor at a clearinghouse, whose routes name one: call it on "
-        "for_actor(tenant_id, actor_id)"
-    )

@@ -251,6 +251,13 @@ class TopUpRequest(Contract):
     operation_ref: OperationRef  # required: makes a retried top-up safe
 
 
+class AllocationTopUpRequest(TopUpRequest):
+    """A top-up of one actor's allocation. ``expected_allocation_id`` names the allocation the caller read:
+    the top-up is refused, with nothing sent to the provider, when the actor does not hold it."""
+
+    expected_allocation_id: StoredText | None = Field(default=None, min_length=1)
+
+
 class Allowance(Contract):
     """The allocation as the provider reports it. A cap that can overshoot: funds are not reserved."""
 

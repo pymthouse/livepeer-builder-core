@@ -59,6 +59,26 @@ async def test_create_key_for_grant_is_one_idempotent_call() -> None:
     assert seen[0].headers["Idempotency-Key"] == "idem-1"
 
 
+async def test_a_zero_allotment_is_sent_to_batteries_as_zero() -> None:
+    """An allocation allotted with nothing on it (to be funded by later top-ups) is one call to
+    ``POST /v1/api-keys``, with ``amount_usd`` "0": never left out, never a float."""
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(201, json={"allocation_id": "alloc_0", "id": "key_0", "api_key": "lpg_zero"})
+
+    client = BatteriesClient("https://batteries.test", "t", client=mock_client(httpx.MockTransport(handle)))
+    key = await client.create_key_for_grant(
+        "grant_1", "app/alice", Money(amount=Decimal("0"), currency="USD"), "idem-0"
+    )
+    assert key.allocation_id == "alloc_0"
+    [sent] = seen
+    assert (sent.method, sent.url.path) == ("POST", "/v1/api-keys")
+    assert json.loads(sent.content) == {"grant_id": "grant_1", "name": "app/alice", "amount_usd": "0"}
+    assert sent.headers["Idempotency-Key"] == "idem-0"
+
+
 async def test_list_grants_reads_each_grant_object_and_refuses_any_other_item() -> None:
     """A grant list of objects is read. An item that is not an object, or an answer with no ``items``,
     used to read as fewer grants or none; each is now a provider error (#114, C21)."""

@@ -75,6 +75,7 @@ DEFAULTS: dict[str, tuple[type, ...]] = {
     "AllocationManager": (BatteriesClient, ClearinghouseAllocations),
     "AllocationsByActor": (ClearinghouseAllocations,),
     "OneKeyPerAllocation": (ClearinghouseAllocations,),
+    "ConditionalAllocationFund": (ClearinghouseAllocations,),
     "ReadyBeforeCommands": (ClearinghouseAllocations,),
     "UsageSource": (BatteriesUsageSource, ClearinghouseUsage),
     "TenantUsageSource": (BatteriesUsageSource,),

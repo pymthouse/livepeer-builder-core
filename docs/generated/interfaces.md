@@ -96,6 +96,10 @@ classDiagram
         <<interface>>
         +async holds_key(allocation_id, api_key_id) bool
     }
+    class ConditionalAllocationFund {
+        <<interface>>
+        +async top_up_if_held(allocation_id, amount, idempotency_key) None
+    }
     class ReadyBeforeCommands {
         <<interface>>
         +async ready_for_commands() None
@@ -218,6 +222,7 @@ classDiagram
     AllocationManager <|.. ClearinghouseAllocations
     AllocationsByActor <|.. ClearinghouseAllocations
     OneKeyPerAllocation <|.. ClearinghouseAllocations
+    ConditionalAllocationFund <|.. ClearinghouseAllocations
     ReadyBeforeCommands <|.. ClearinghouseAllocations
     UsageSource <|.. BatteriesUsageSource
     UsageSource <|.. ClearinghouseUsage
@@ -261,6 +266,7 @@ classDiagram
 | `AllocationManager` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
 | `AllocationsByActor` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
 | `OneKeyPerAllocation` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
+| `ConditionalAllocationFund` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
 | `ReadyBeforeCommands` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
 | `UsageSource` | `BatteriesUsageSource` | `livepeer_builder.adapters.batteries` |
 | `UsageSource` | `ClearinghouseUsage` | `livepeer_builder.adapters.clearinghouse` |

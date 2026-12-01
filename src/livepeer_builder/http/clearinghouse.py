@@ -56,6 +56,7 @@ from livepeer_builder.contracts import (
     ActorContext,
     AllocationRead,
     AllocationStatus,
+    AllocationTopUpRequest,
     AllotRequest,
     CredentialKind,
     IssuedKey,
@@ -354,7 +355,7 @@ def _mount_tenant_scoped(
 
     @app.post(prefix + ALLOCATION + "/top-up")
     async def top_up(
-        scope: Scope, actor_id: PathId, body: TopUpRequest, response: Response
+        scope: Scope, actor_id: PathId, body: AllocationTopUpRequest, response: Response
     ) -> ActorAllocation:
         return replay(response, await engine.payments.top_up(scope.actor, scope.tenant_id, actor_id, body))
 
