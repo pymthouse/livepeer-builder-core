@@ -111,8 +111,10 @@ the clearinghouse admin's and each tenant admin's, reach no container at all.
   signs with the same key before this one starts.
 - Onboarding, grant top-ups and wallet funding are manual steps. Nothing here watches the wallet.
 - No availability promise, no backups, and SQLite on a named volume.
-- An engine server in its `work` role serves no route that allots, so the enterprise project allots with
-  `enterprise/allot.py`, through the engine's embedded API (tech debt T41).
+- The enterprise's engine allots its own tenant's actors at its own route,
+  `POST /v1/actors/{actor_id}/allocation`, with its admin key, or with `enterprise/allot.py` in its
+  container, with no key (T41, closed 30 November 2026). The runbook below uses the script, so it needs
+  no key of the engine's own.
 
 ## Proof runbook
 

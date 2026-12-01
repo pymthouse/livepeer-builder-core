@@ -60,6 +60,7 @@ from livepeer_builder.services.dispatch import Dispatcher
 from livepeer_builder.services.jobs import JobService
 from livepeer_builder.services.keys import KeyService
 from livepeer_builder.services.ledger import OperationLedger
+from livepeer_builder.services.own_allocations import OwnTenantAllocations
 from livepeer_builder.services.payments import PaymentsService
 from livepeer_builder.services.policy import DefaultPolicy
 from livepeer_builder.services.reserved import ReservedEventFeed, ReservedSessions
@@ -283,6 +284,7 @@ class EngineServices:
     costs: CostService
     keys: KeyService | None
     runner_list: RunnerList | None  # None: the discovery source holds no document to serve (#166)
+    own_allocations: OwnTenantAllocations | None  # None: the engine is no clearinghouse's tenant (T41)
     admission: AdmissionLimiter
     events: EventFeed
     sessions: SessionManager
@@ -334,6 +336,10 @@ def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
     )
     if not runs_jobs:
         _require_a_whole_clearinghouse(parts, tenants)
+    # An engine in its work role is one tenant of a clearinghouse, and allots that tenant's actors (T41)
+    own_allocations: OwnTenantAllocations | None = None
+    if settings.uses_clearinghouse and settings.clearinghouse_tenant_id is not None:
+        own_allocations = OwnTenantAllocations(payments, settings.clearinghouse_tenant_id)
     admission = AdmissionLimiter(
         settings.max_concurrent_jobs,
         settings.max_concurrent_jobs_per_app,
@@ -391,6 +397,7 @@ def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
         costs=costs,
         keys=keys,
         runner_list=runner_list,
+        own_allocations=own_allocations,
         admission=admission,
         events=parts.events,
         sessions=parts.sessions,

@@ -7,35 +7,47 @@ from livepeer_builder.config import EngineSettings
 from livepeer_builder.runtime import BuilderEngine
 from livepeer_builder.store.schema import metadata
 
-# The roles a schema is published for. ``work`` has none of its own: it serves the work routes of the
-# ``both`` role's document and nothing else.
-PublishedRole = Literal["both", "clearinghouse"]
+# The roles a schema is published for: each role's routes, and no other's.
+PublishedRole = Literal["both", "work", "clearinghouse"]
+# The clearinghouse an engine in its ``work`` role is built with here: a reserved name, never asked, and
+# a tenant admin key that is no key. Only the routes are read from that engine.
+_WORK_ROLE: dict[str, Any] = {
+    "role": "work",
+    "clearinghouse_url": "https://clearinghouse.invalid",
+    "clearinghouse_token": "lpk_documented-not-a-key",
+    "clearinghouse_tenant_id": "tenant",
+}
 
 
 async def render_openapi(role: PublishedRole = "both") -> str:
     """The schema of the app ``lpb serve`` runs for an engine in ``role``, built the same way.
 
-    ``both``, the default, is ``openapi.json``: every route, on one listener. Its allotment and rotation
+    ``both``, the default, is ``openapi.json``: every route but the ``work`` role's own tenant's
+    allotment, on one listener. Its allotment and rotation
     answer the allocation alone, because that engine stores each key for its own jobs.
     ``clearinghouse`` is ``openapi-clearinghouse.json``: every route of a payment clearinghouse. That
     role has two listeners and neither serves them all: a tenant's own routes are on the public one, and
     the paths a clearinghouse admin names a tenant in on the private one (D87 point 3, as amended on 19
     November 2026). So the document is the two listeners' put together (``_of_both_listeners``), and
     each route's tag says which serves it. Its allotment and rotation answer the allocation with its key
-    (``allocation_api_key``, ``replayed``, ``resumed``), which only that role hands over (#169). An
-    engine in its ``work`` role serves the work routes of ``openapi.json`` and nothing else, so it has
-    no file of its own."""
+    (``allocation_api_key``, ``replayed``, ``resumed``), which only that role hands over (#169).
+    ``work`` is ``openapi-work.json``: the work routes of ``openapi.json``, no clearinghouse route, and
+    the allotment and allocation read of the engine's own tenant at ``/v1/actors/{actor_id}/allocation``,
+    which only that role serves (T41). One listener serves them all, and two serve the same routes."""
     from livepeer_builder.http.app import create_app
     from livepeer_builder.http.listeners import delivers_allocation_keys
     from livepeer_builder.runtime.assembly import EngineSupply
-    from livepeer_builder.testing import FakeAllocationManager, FakeUsageSource
+    from livepeer_builder.testing import FakeAllocationManager, FakeUsageSource, MemorySecretStore
 
     # Every optional capability on (API keys by default; the tenant desk needs a grants manager),
     # so the committed spec documents the whole API. A deployment without one lacks those routes.
     values: dict[str, Any] = {}
     supply = EngineSupply(grants_manager=FakeAllocationManager())
     standalone = delivers_allocation_keys(role)
-    if standalone:  # a clearinghouse has two listeners, allots, and serves each tenant's usage
+    if role == "work":  # a clearinghouse's tenant: its allotment and allowance reach the clearinghouse
+        values = dict(_WORK_ROLE)
+        supply = EngineSupply(secret_store=MemorySecretStore())  # nothing is stored: no key in a setting
+    elif standalone:  # a clearinghouse has two listeners, allots, and serves each tenant's usage
         provider = FakeAllocationManager()
         values = {"role": role, "http_private_port": 8081}
         supply = EngineSupply(

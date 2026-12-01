@@ -23,7 +23,10 @@ clearinghouse or shared. This file then holds five things:
 3. Every protocol is classified here, so a sixth way to reach payments cannot arrive unnoticed.
 4. Each set of routes is typed against its own half of the facade (``WorkApi``, ``ClearinghouseApi``),
    so mypy refuses a work route that calls a clearinghouse command. Of payments, the work half's facade
-   offers the allowance read alone.
+   offers the allowance read, and ``own_allocations``: the allotment and allocation read of the engine's
+   own tenant, which exists only in the ``work`` role and names no tenant (T41, the owner's decision of
+   30 November 2026). That allotment reaches the clearinghouse through ``AllocationManager``, one of the
+   five ports.
 5. That read (``GET /v1/allowance``) reaches the allocation through the ``AllowanceReader`` port.
 
 ``test_layers.py`` closes the other doors: nothing in ``services/`` or ``http/`` may import an adapter
@@ -34,7 +37,8 @@ role, where it is stronger:
 
 6. Every group of routes a role serves is of that role's half: it is mounted from a module of that half
    and typed against that half's facade. So an engine in its ``work`` role serves no route that can
-   reach a clearinghouse command, and one in its ``clearinghouse`` role none that can run a job.
+   reach a clearinghouse command but its own tenant's allotment (point 4), and one in its
+   ``clearinghouse`` role none that can run a job.
 7. Behind the five ports of an engine in its ``work`` role is a payment clearinghouse and nothing else:
    the role alone chooses the adapters, and the ones it chooses import nothing of Batteries. In its
    other two roles the engine holds no clearinghouse adapter.
@@ -82,6 +86,7 @@ WORK = {
     "services/usage_intake.py",
     "services/usage_reports.py",
     "http/job_handles.py",  # an async job's result and its cancel (ISS-26)
+    "http/own_allocations.py",  # an enterprise engine's allotment of its own tenant's actors (T41)
     "http/streaming.py",
     "http/work.py",
 }
@@ -91,6 +96,7 @@ CLEARINGHOUSE = {
     "services/allocation_read.py",  # an allocation with its amounts, for a tenant's admin (#168)
     "services/allocation_delivery.py",
     "services/grants.py",
+    "services/own_allocations.py",  # PaymentsService.allot with the work engine's tenant fixed (T41)
     "services/payment_keys.py",
     "services/payments.py",
     "services/runner_list.py",  # the list a clearinghouse publishes: it reaches no work module
@@ -367,6 +373,27 @@ def test_the_work_half_of_the_facade_offers_of_payments_the_allowance_read_alone
         "routes read an allowance (GET /v1/allowance) and call no other payments method: put a "
         "clearinghouse command on ClearinghouseApi and its route in http/clearinghouse.py."
     )
+
+
+def test_the_work_half_allots_only_its_own_tenants_actors() -> None:
+    """T41, the owner's decision of 30 November 2026: an engine in its work role allots its own
+    tenant's actors at work routes. The facade member that does it takes no tenant, so a work route
+    cannot name another one, and it offers allotment and the allocation read, and no other allocation
+    command."""
+    offered = typing.get_type_hints(api.WorkApi.own_allocations.fget)["return"]
+    assert offered == api.OwnAllocationsApi | None
+    assert members(api.OwnAllocationsApi) == {"tenant_id", "allot", "get"}, (
+        f"OwnAllocationsApi offers {sorted(members(api.OwnAllocationsApi))}. {FIVE} The work half allots "
+        "its own tenant's actors and reads their allocations (T41), and nothing more: a top-up, a status, "
+        "a revoke or a rotation over REST is a clearinghouse command, on ClearinghouseApi, unless the "
+        "owner decides otherwise and this test is changed with the decision."
+    )
+    for method in ("allot", "get"):
+        taken = typing.get_type_hints(getattr(api.OwnAllocationsApi, method))
+        assert "tenant_id" not in taken, (
+            f"OwnAllocationsApi.{method} takes a tenant_id. The tenant is the engine's own "
+            "(LPB_CLEARINGHOUSE_TENANT_ID), fixed when the engine is built: no caller names it."
+        )
 
 
 def test_the_clearinghouse_half_of_the_facade_offers_no_work() -> None:

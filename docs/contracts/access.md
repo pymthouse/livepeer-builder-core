@@ -32,8 +32,10 @@ admin and no auditor reads it.
 `/v1/clearinghouse/tenants`, has tenants and their grants, a tenant's actors and their allocations, and a
 tenant's access keys ([payments.md](payments.md#tenants)). The work set has
 three groups of admin routes beside the routes every actor calls: an engine's own access keys
-(`/v1/keys`), reconciliation (`GET /v1/costs/reconciliation`) and cost sync (`POST /v1/costs/sync`). The
-set a route is in decides nothing about access: each route needs the operation it needed before.
+(`/v1/keys`), reconciliation (`GET /v1/costs/reconciliation`) and cost sync (`POST /v1/costs/sync`). An
+engine in its `work` role has a fourth: the allotment and allocation read of its own tenant's actors
+(`/v1/actors/{actor_id}/allocation`, T41; [payments.md](payments.md#allotting-at-the-enterprises-engine)).
+The set a route is in decides nothing about access: each route needs the operation it needed before.
 
 ## Protocols
 
@@ -195,7 +197,7 @@ role (`LPB_ROLE`, D84, #169), and a listener serves some or all of those:
 | `LPB_ROLE` | Routes served | Listeners |
 | --- | --- | --- |
 | `both`, the default | The work routes and the clearinghouse routes | One, or two with `LPB_HTTP_PRIVATE_PORT` |
-| `work` | The work routes. A clearinghouse route, the wallet and the runner list are each 404, as any path the engine does not know, with a credential or without one | One, or two with `LPB_HTTP_PRIVATE_PORT`. It has no private group, so both serve the work routes, and the rule about kinds below still holds |
+| `work` | The work routes, and the allotment and allocation read of its own tenant's actors, `POST` and `GET /v1/actors/{actor_id}/allocation`, which no other role serves (T41). A clearinghouse route, the wallet and the runner list are each 404, as any path the engine does not know, with a credential or without one | One, or two with `LPB_HTTP_PRIVATE_PORT`. It has no private group, so both serve the work routes, and the rule about kinds below still holds |
 | `clearinghouse` | The clearinghouse routes. Every work route is 404 the same way: the job routes, `GET /v1/offerings`, `/v1/runners`, the cost routes, `GET /v1/allowance`, `/v1/events`, `/v1/sessions` and `/v1/keys` | Two, always: the settings do not load without `LPB_HTTP_PRIVATE_PORT`, and `create_app` refuses to build it the app of one listener |
 
 `/livez` and `/readyz` are served in every role and on every listener, with no credential, and `/readyz`
@@ -268,15 +270,28 @@ in one process:
   sweeps both forms of a tenant's routes for the kinds each refuses. The routes that take no credential
   are named there, so a new one is a decision somebody made.
 - **The published schema.** `docs/generated/openapi.json` is generated from an engine in its `both`
-  role with one listener, so it has every route. Each route but health carries the tag of its half,
+  role with one listener, so it has every route but the `work` role's own tenant's allotment (T41),
+  which is in `openapi-work.json` alone. Each route but health carries the tag of its half,
   `work half` or `clearinghouse half`, whose description names the roles that serve it. The routes of
   the private group also carry the tag `private listener`, and a tenant's own routes the tag
   `public listener`. Its allotment and rotation answer the allocation alone, as that engine does.
   `docs/generated/openapi-clearinghouse.json` is generated from an engine in its `clearinghouse` role:
   the routes of that role and no other, with the answer that hands an allocation's key over
   ([payments.md](payments.md#payment-keys)). No one listener of that role serves them all, so the
-  document is its two listeners' put together, and the two tags say which serves each route. An
+  document is its two listeners' put together, and the two tags say which serves each route.
+  `docs/generated/openapi-work.json` is generated from an engine in its `work` role: the work routes and
+  its own tenant's allotment (T41), and no clearinghouse route. An
   engine's own `/openapi.json` names the routes of its role and its listener, and no other.
+- **An enterprise's engine allots its own tenant's actors on either listener** (T41, the owner's decision
+  of 30 November 2026). `POST /v1/actors/{actor_id}/allocation` is in a group of the work half served on
+  every listener (`mount_own_allocation_routes`), as `/v1/keys` is, and only by an engine in its `work`
+  role. It takes `admin.allocations` on the engine's own tenant: with one listener, the engine's
+  `clearinghouse_admin` key (`lpb bootstrap-admin`'s) or a `tenant_admin` key it issued for that tenant.
+  With two, the listener's rule still holds: the `clearinghouse_admin` key allots on the private
+  listener, and a `tenant_admin` key of the tenant on the public one. An actor or auditor key is 403 on
+  both. The key the clearinghouse hands over is stored in the engine and never answered, so no listener's
+  rule depends on who receives it. It is not in `openapi.json`, which is the `both` role's, but in
+  `docs/generated/openapi-work.json`, the `work` role's schema.
 - **A clearinghouse has no route that issues a second clearinghouse admin key** (#169). `/v1/keys`,
   which issues every kind, is a work route. The first clearinghouse admin key is `lpb bootstrap-admin`'s,
   once. It is kept under the tenant `default`, so its holder lists, rotates and revokes it on the private

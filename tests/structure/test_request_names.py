@@ -7,22 +7,14 @@ query parameter puts a request in a tenant the request did not name. A ``tenant_
 absent narrows nothing; it never stands for a tenant.
 """
 
-from collections.abc import Iterator
-from typing import Any
-
 from fastapi.routing import APIRoute
 from pydantic import BaseModel
 from pydantic_core import PydanticUndefined
 
-from livepeer_builder.http import create_app
 from tests.conftest import EngineFactory
-from tests.structure.test_route_params import parameters
+from tests.structure.test_route_params import every_route, parameters
 
 TENANT = "tenant_id"
-
-
-def routes(app: Any) -> Iterator[APIRoute]:
-    yield from (route for route in app.routes if isinstance(route, APIRoute))
 
 
 def body_model(route: APIRoute) -> type[BaseModel] | None:
@@ -35,10 +27,9 @@ def defaults_a_tenant(default: object) -> bool:
 
 
 async def test_every_request_body_refuses_a_field_it_does_not_know(make_engine: EngineFactory) -> None:
-    engine = await make_engine()  # API keys and the grant desk on, so every route exists
     lenient: list[str] = []
     checked = 0
-    for route in routes(create_app(engine, manage_lifecycle=False)):
+    for route in await every_route(make_engine):
         model = body_model(route)
         if model is None:
             continue
@@ -54,9 +45,8 @@ async def test_every_request_body_refuses_a_field_it_does_not_know(make_engine: 
 
 
 async def test_no_request_is_put_in_a_tenant_it_did_not_name(make_engine: EngineFactory) -> None:
-    engine = await make_engine()
     defaulted: list[str] = []
-    for route in routes(create_app(engine, manage_lifecycle=False)):
+    for route in await every_route(make_engine):
         where = f"{sorted(route.methods)} {route.path}"
         for kind, field in parameters(route.dependant):
             if field.alias == TENANT and defaults_a_tenant(field.field_info.default):

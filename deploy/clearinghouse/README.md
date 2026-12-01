@@ -103,7 +103,8 @@ curl -s http://127.0.0.1:8180/readyz                        # the public listene
   ([payments.md](../../docs/contracts/payments.md#the-remote-adapters)).
 - **An allotment or a rotation here hands the key to whoever called.** A tenant's admin that allots at
   this listener directly, and not through its engine, receives the key itself, and its engine has no
-  record of the actor (tech debt T41). The key is shown once: a repeat answers `replayed: true` and no
+  record of the actor. Its engine allots at its own route instead, `POST /v1/actors/{actor_id}/allocation`,
+  and keeps the key ([enterprise/README.md](../enterprise/README.md#use)). The key is shown once: a repeat answers `replayed: true` and no
   key.
 - **The wallet report** shows the deposit and reserve once Batteries' on-chain listener has read to the
   chain's head, and whether the signer answers

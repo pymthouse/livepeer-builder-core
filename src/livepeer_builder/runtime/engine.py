@@ -50,6 +50,7 @@ class BuilderEngine:
         self.costs = services.costs
         self.keys = services.keys
         self.runner_list = services.runner_list
+        self.own_allocations = services.own_allocations  # the work role's own tenant (T41)
         self.admission = services.admission
         self.events = services.events
         self.sessions = services.sessions
