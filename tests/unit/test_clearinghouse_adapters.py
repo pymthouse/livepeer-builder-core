@@ -27,7 +27,13 @@ import pytest
 
 from livepeer_builder.adapters.clearinghouse import ClearinghouseAllocations, ClearinghousePorts
 from livepeer_builder.adapters.clearinghouse_wire import ClearinghouseWire
-from livepeer_builder.contracts import ActorAllocation, AllotRequest, TopUpRequest, UsageRow
+from livepeer_builder.contracts import (
+    ActorAllocation,
+    AllocationTopUpRequest,
+    AllotRequest,
+    TopUpRequest,
+    UsageRow,
+)
 from livepeer_builder.errors import AccessDenied, InvalidRequest, ProviderError, ProviderOutcomeUnknown
 from livepeer_builder.protocols import ActorRepo, AllocationManager, AllocationsByActor, OneKeyPerAllocation
 from livepeer_builder.services.grants import idempotency_key
@@ -325,6 +331,51 @@ async def test_a_top_up_the_clearinghouse_added_to_another_allocation_is_no_succ
     assert held is not None and held.state == "started"
 
 
+async def test_a_top_up_naming_its_allocation_is_refused_by_the_clearinghouse_when_another_lands_first(
+    ports: Ports, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ported from draft #207. The engine checks the allocation a top-up names before it sends anything,
+    and the actor is revoked and allotted again at the clearinghouse after that check. The top-up carries
+    the allocation (``expected_allocation_id``), so the clearinghouse refuses it there: the new allocation
+    gets none of it, and nothing is recorded here."""
+    mine = await ports.engine.payments.allot(ports.admin, allot_request(ports))
+    there = reallotted_meanwhile(ports, monkeypatch, "/top-up")
+    credit = AllocationTopUpRequest(
+        amount=usd(3), operation_ref="credit-for-original", expected_allocation_id=mine.allocation_id
+    )
+
+    with pytest.raises(ProviderError, match="expected allocation") as refused:
+        await ports.engine.payments.top_up(ports.admin, ports.tenant_id, "alice", credit)
+
+    [theirs] = there
+    assert definite_refusal(refused.value)
+    assert ports.provider.allocations[theirs.allocation_id].granted == Decimal(9)
+    assert bodies(ports, ALLOCATION + "/top-up")[-1]["expected_allocation_id"] == mine.allocation_id
+    assert await ports.engine.store.get_actor(ports.tenant_id, "alice") == mine
+    held = await ports.engine.store.get_operation(
+        OPERATOR.tenant_id, OPERATOR.actor_id, "credit-for-original"
+    )
+    assert held is None  # a refusal that applied nothing frees the reference
+
+
+async def test_a_top_up_names_its_allocation_to_the_clearinghouse_only_when_its_request_does(
+    ports: Ports,
+) -> None:
+    mine = await ports.engine.payments.allot(ports.admin, allot_request(ports))
+    bound = AllocationTopUpRequest(
+        amount=usd(1), operation_ref="t-1", expected_allocation_id=mine.allocation_id
+    )
+    await ports.engine.payments.top_up(ports.admin, ports.tenant_id, "alice", bound)
+    await ports.engine.payments.top_up(
+        ports.admin, ports.tenant_id, "alice", TopUpRequest(amount=usd(1), operation_ref="t-2")
+    )
+
+    named, plain = bodies(ports, ALLOCATION + "/top-up")
+    assert named["expected_allocation_id"] == mine.allocation_id
+    assert "expected_allocation_id" not in plain
+    assert ports.provider.allocations[mine.allocation_id].granted == Decimal(7)
+
+
 async def test_a_status_the_clearinghouse_set_on_another_allocation_is_no_success_and_records_nothing(
     ports: Ports, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -455,6 +506,7 @@ async def test_a_member_that_names_an_allocation_or_a_key_needs_its_actor(ports:
         manager.read_allocation("alloc_1"),
         manager.revoke_key("key_1"),
         manager.holds_key("alloc_1", "key_1"),  # type: ignore[attr-defined]
+        manager.top_up_if_held("alloc_1", usd(1), "k"),  # type: ignore[attr-defined]
     ]
     for call in needing:
         with pytest.raises(InvalidRequest, match="for_actor"):

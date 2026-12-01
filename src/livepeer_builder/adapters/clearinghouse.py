@@ -28,6 +28,7 @@ import base64
 import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from pydantic import SecretStr
 
@@ -182,6 +183,12 @@ class ClearinghouseAllocations:
         del allocation_id, api_key_id
         needs_the_actor("holds_key")
 
+    async def top_up_if_held(  # NOSONAR - async by protocol (ConditionalAllocationFund)
+        self, allocation_id: str, amount: Money, idempotency_key: str
+    ) -> None:
+        del allocation_id, amount, idempotency_key
+        needs_the_actor("top_up_if_held")
+
 
 class _ActorAllocation(ClearinghouseAllocations):
     """The same manager for one actor: each member that names an allocation calls that actor's route."""
@@ -271,7 +278,17 @@ class _ActorAllocation(ClearinghouseAllocations):
 
     async def top_up_allocation(self, allocation_id: str, amount: Money, idempotency_key: str) -> None:
         await self._held(allocation_id)
+        await self._top_up(allocation_id, {"amount": _money(amount), "operation_ref": idempotency_key})
+
+    async def top_up_if_held(self, allocation_id: str, amount: Money, idempotency_key: str) -> None:
+        """A top-up the clearinghouse applies only while the actor holds ``allocation_id``
+        (``ConditionalAllocationFund``). It is sent as ``expected_allocation_id``, and the clearinghouse
+        refuses the top-up, applying nothing, when the actor holds another allocation as it arrives: a
+        revoke and a new allotment there between the engine's check and this call never receive it."""
         body = {"amount": _money(amount), "operation_ref": idempotency_key}
+        await self._top_up(allocation_id, body | {"expected_allocation_id": allocation_id})
+
+    async def _top_up(self, allocation_id: str, body: dict[str, Any]) -> None:
         self._acted_on(
             await self._wire.write_as(ActorAllocation, self._path("/top-up"), body),
             allocation_id,

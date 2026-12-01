@@ -305,6 +305,24 @@ class OneKeyPerAllocation(Protocol):
 
 
 @runtime_checkable
+class ConditionalAllocationFund(Protocol):
+    """Optional for an allocation manager: a top-up its provider applies only while the actor holds the
+    allocation named.
+
+    A top-up that names the allocation its caller read (``AllocationTopUpRequest.expected_allocation_id``)
+    is refused by the engine, before any provider call, when the actor did not hold it as the top-up
+    began. Between that check and the provider call the actor can still be revoked and allotted again at
+    a provider whose routes name an actor and no allocation (a payment clearinghouse): a plain top-up
+    then lands on the new allocation. A manager that has this sends the allocation with the top-up, and
+    the provider refuses it there, atomically, instead of moving the money elsewhere.
+
+    ``ClearinghouseAllocations`` has it, on the manager ``for_actor`` returns. ``BatteriesClient`` does
+    not need it: Batteries names the allocation by its id, which is never another one's."""
+
+    async def top_up_if_held(self, allocation_id: str, amount: Money, idempotency_key: str) -> None: ...
+
+
+@runtime_checkable
 class ReadyBeforeCommands(Protocol):
     """Optional for an allocation manager: what it must learn of its provider before any command (#165).
 
