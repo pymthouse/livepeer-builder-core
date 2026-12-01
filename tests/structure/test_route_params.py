@@ -18,6 +18,20 @@ from pydantic import AwareDatetime, FutureDatetime, NaiveDatetime, PastDatetime
 
 from livepeer_builder.http import create_app
 from tests.conftest import EngineFactory
+from tests.unit.role_engines import in_role
+
+
+async def every_route(make_engine: EngineFactory) -> list[APIRoute]:
+    """Every route an engine serves in some role, once: the ``both`` role's, with API keys and the grant
+    desk on, and the ``work`` role's own, the allotment of its own tenant's actors (T41). The
+    ``clearinghouse`` role serves no path the ``both`` role does not."""
+    found: dict[tuple[str, str], APIRoute] = {}
+    for role in ("both", "work"):
+        app = create_app(await in_role(make_engine, role), manage_lifecycle=False)
+        for route in app.routes:
+            if isinstance(route, APIRoute):
+                found.setdefault((",".join(sorted(route.methods)), route.path), route)
+    return list(found.values())
 
 
 def parameters(dependant: Dependant) -> Iterator[tuple[str, Any]]:
@@ -45,13 +59,9 @@ def is_time(annotation: Any) -> bool:
 
 
 async def test_no_route_declares_a_plain_string_path_or_query_parameter(make_engine: EngineFactory) -> None:
-    engine = await make_engine()  # API keys and the grant desk on, so every route exists
-    app = create_app(engine, manage_lifecycle=False)
     plain: list[str] = []
     checked = 0
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
+    for route in await every_route(make_engine):
         for kind, field in parameters(route.dependant):
             if not is_text(field.field_info.annotation):
                 continue
@@ -75,13 +85,9 @@ async def test_no_route_declares_an_unbounded_time_as_a_path_or_query_parameter(
 ) -> None:
     """A time with an offset can lie outside the years a datetime holds once it is in UTC, and the store
     converts every time it is handed: an ``OverflowError``, a 500."""
-    engine = await make_engine()
-    app = create_app(engine, manage_lifecycle=False)
     unbounded: list[str] = []
     checked = 0
-    for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
+    for route in await every_route(make_engine):
         for kind, field in parameters(route.dependant):
             if not is_time(field.field_info.annotation):
                 continue

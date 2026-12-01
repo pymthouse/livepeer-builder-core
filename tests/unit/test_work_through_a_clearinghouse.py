@@ -18,9 +18,9 @@ Four parties, with the engine's real code between them and every hop on a loopba
 Tenant two has an actor and an allocation of its own, allotted at the clearinghouse directly, and no
 engine here: what tenant one does must leave it as it was.
 
-An engine in its ``work`` role serves no route that allots (the clearinghouse routes are not its own), so
-tenant one's actor is allotted through the embedded API of the enterprise's engine, which stores the
-key the clearinghouse hands over.
+Tenant one's actor is allotted through the embedded API of the enterprise's engine, which stores the
+key the clearinghouse hands over. The same command is a work route of that engine since T41
+(``POST /v1/actors/{actor_id}/allocation``, ``tests/unit/test_own_allocation_routes.py``).
 """
 
 import contextlib

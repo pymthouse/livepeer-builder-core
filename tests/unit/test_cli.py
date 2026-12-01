@@ -250,6 +250,7 @@ def test_gen_docs_writes_then_checks(db: Path, tmp_path: Path, capsys: pytest.Ca
     assert run("gen-docs", "--out", str(out)) == 0
     assert {p.name for p in out.iterdir()} == {
         "openapi.json",
+        "openapi-work.json",  # the work role's schema, with its own tenant's allotment (T41)
         "openapi-clearinghouse.json",  # the clearinghouse role's schema (#169)
         "db-schema.md",
         "interfaces.md",

@@ -72,6 +72,12 @@ KEYS = {  # the engine's own access keys: in the work set, and only when engine 
     ("POST", "/v1/keys/{key_id}/rotate"),
     ("POST", "/v1/keys/{key_id}/revoke"),
 }
+# An enterprise engine's allotment of its own tenant's actors: the work role's alone, since only that
+# role is a tenant of a clearinghouse (T41, 30 November 2026)
+WORK_ROLE_ALLOTMENT = {
+    ("POST", "/v1/actors/{actor_id}/allocation"),
+    ("GET", "/v1/actors/{actor_id}/allocation"),
+}
 OWN = "/v1/clearinghouse"  # a tenant's own routes: the tenant is the credential's (19 November 2026)
 TENANTS = OWN + "/tenants"
 TENANT = TENANTS + "/{tenant_id}"  # the same routes, with the tenant a clearinghouse admin names
@@ -351,10 +357,11 @@ async def test_the_both_role_mounts_both_sets_as_before(make_engine: EngineFacto
 
 
 async def test_the_work_role_mounts_the_work_set_and_nothing_else(make_engine: EngineFactory) -> None:
-    """Health, the work routes and the engine's own access keys. No tenant route, nothing a
-    clearinghouse admin does, no wallet and no runner list, on any listener."""
+    """Health, the work routes, the engine's own access keys and the allotment of its own tenant's
+    actors (T41). No clearinghouse route, nothing a clearinghouse admin does, no wallet and no runner
+    list, on any listener."""
     engine = await in_role(make_engine, "work")
-    work = HEALTH | WORK | KEYS
+    work = HEALTH | WORK | KEYS | WORK_ROLE_ALLOTMENT
     assert served(create_app(engine, manage_lifecycle=False)) == work
     # A work engine may have a private listener too (#167): it has no private group, so both serve the
     # work set, and the listener's rule about kinds still holds (its own admin on the private one).
@@ -389,5 +396,8 @@ async def test_the_three_roles_serve_every_route_between_them_and_the_halves_sha
     clearinghouse = served(create_app(house, manage_lifecycle=False, listener="private")) | served(
         create_app(house, manage_lifecycle=False, listener="public")
     )
-    assert work | clearinghouse == whole
+    # The work role's own tenant's allotment is its alone: the both role allots at the clearinghouse
+    # half's routes, and a clearinghouse is nobody's tenant (T41)
+    assert (work - WORK_ROLE_ALLOTMENT) | clearinghouse == whole
     assert work & clearinghouse == HEALTH
+    assert not (whole | clearinghouse) & WORK_ROLE_ALLOTMENT

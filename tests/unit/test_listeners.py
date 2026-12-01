@@ -422,7 +422,8 @@ async def test_the_published_schema_says_which_half_and_so_which_role_serves_a_r
     """Since #169 every route but health carries the tag of its half, applied from the table: the
     work half's routes are served by the ``both`` and the ``work`` role, the clearinghouse half's by
     ``both`` and ``clearinghouse``. One committed schema, generated from an engine in its ``both``
-    role with one listener, therefore documents all three roles."""
+    role with one listener, therefore documents all three roles, but for the ``work`` role's own
+    tenant's allotment, which only that role serves and ``openapi-work.json`` documents (T41)."""
     only = create_app(clearinghouse.engine, manage_lifecycle=False)
     work_tag, clearinghouse_tag = listeners.HALF_TAGS["work"], listeners.HALF_TAGS["clearinghouse"]
     described = {tag["name"]: tag["description"] for tag in only.openapi()["tags"]}
