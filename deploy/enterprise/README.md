@@ -6,7 +6,7 @@ Optional, and not part of CI. The arrangement, its limits and the proof runbook 
 
 | Service | What it is |
 | --- | --- |
-| `engine` | This repository, served with `lpb serve`, with `LPB_ROLE=work`, on `127.0.0.1:8280`. It serves the work routes (jobs, the catalog, runners, costs, the allowance read and its own access keys) and no clearinghouse route. It runs the enterprise's jobs and sends them straight to orchestrators. It allots, reads allowances and reads usage at the clearinghouse, and signs each payment itself at the signer the clearinghouse publishes |
+| `engine` | This repository, served with `lpb serve`, with `LPB_ROLE=work`, on `127.0.0.1:8280`. It serves the work routes (jobs, the catalog, runners, costs, the allowance read, its own access keys, and the allotment and allocation read of its own tenant's actors) and no clearinghouse route. It runs the enterprise's jobs and sends them straight to orchestrators. It allots, reads allowances and reads usage at the clearinghouse, and signs each payment itself at the signer the clearinghouse publishes |
 
 There is no Batteries and no signer here, and the engine holds no address or credential of Batteries.
 It holds four things from the clearinghouse: its public listener's address
@@ -30,7 +30,7 @@ is then sent to the clearinghouse alone.
 | --- | --- | --- |
 | `compose.yaml` | Yes | The project, and the engine's settings |
 | `.env.example` | Yes | The variables Compose needs, with placeholders. `.env` is git-ignored |
-| `allot.py` | Yes | Allots one actor through the engine's embedded API (below) |
+| `allot.py` | Yes | Allots one actor through the engine's embedded API, with no key: the route's command, in the engine's container (below) |
 | `secrets/` | No | Where the runbook keeps this side's keys |
 
 ## Start
@@ -58,7 +58,10 @@ docker compose exec -T engine lpb bootstrap-admin          # this engine's own a
 curl -s -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
   -d '{"kind":"actor","actor_id":"alice","tenant_id":"'$TENANT'","operation_ref":"key-alice"}' \
   http://127.0.0.1:8280/v1/keys                             # an actor's access key
-docker compose exec -T engine python /opt/enterprise/allot.py alice 1 allot-alice   # 1 USD from the grant
+curl -s -H "Authorization: Bearer $ADMIN" -H 'Content-Type: application/json' \
+  -d '{"amount":{"amount":"1","currency":"USD"},"operation_ref":"allot-alice"}' \
+  http://127.0.0.1:8280/v1/actors/alice/allocation          # 1 USD from the grant; the key stays here
+curl -s -H "Authorization: Bearer $ADMIN" http://127.0.0.1:8280/v1/actors/alice/allocation   # its record
 curl -s http://127.0.0.1:8280/v1/offerings                 # public: the clearinghouse's runner list
 curl -s -i -H "Authorization: Bearer $ALICE" -H 'Content-Type: application/json' \
   -d '{"app":"<app from offerings>","path":"<path>","payload":{}}' http://127.0.0.1:8280/v1/jobs
@@ -72,13 +75,22 @@ curl -s -i -H "Authorization: Bearer $ALICE" -H 'Content-Type: application/json'
   and the id must be one tenant's: the engine reads whose key it holds before its first request and
   refuses every request to the clearinghouse when it is another tenant's, and `lpb payments check`
   fails and says so.
-- **Allotting is `allot.py`.** An engine in its `work` role serves no route that allots: the allocation
-  routes are the clearinghouse half's. `allot.py` calls `engine.payments.allot` in the engine's own
-  container, which takes the amount from the tenant's grant at the clearinghouse and stores the key the
-  clearinghouse hands over in this engine's secret store, where its jobs find it. Its output says
-  `key_kept_by: secret_store`. An allocation made at the clearinghouse directly hands its key to that
-  caller, and this engine has no record of the actor (tech debt T41). An enterprise app that embeds the
-  engine calls `engine.payments.allot` itself.
+- **Allotting is `POST /v1/actors/{actor_id}/allocation` on this engine** (T41, decided 30 November
+  2026), with `{amount, label?, operation_ref}`. It takes the amount from the tenant's grant at the
+  clearinghouse and stores the key the clearinghouse hands over in this engine's secret store, where its
+  jobs find it. The answer is the actor's record, with `credential_custody: secret_store`, and never the
+  key. It takes this engine's admin key (`lpb bootstrap-admin`'s) or a `tenant_admin` key this engine
+  issued for the tenant; an actor key or an auditor key is 403. A repeat of the `operation_ref` is
+  answered as the first was and allots nothing more. A zero amount gives the actor a key and no money.
+  `GET` at the same path reads the actor's record with its allowance. The path names no tenant: the
+  tenant is this engine's (`LPB_CLEARINGHOUSE_TENANT_ID`). `GET /v1/allowance?actor_id=` looks in the
+  tenant of the caller's key, which for the bootstrap admin key is `default`, so it finds none of these.
+- **`allot.py` does the same with no key,** in the engine's own container, through
+  `engine.own_allocations.allot`. Its output says `key_kept_by: secret_store`. An enterprise app that
+  embeds the engine calls `engine.own_allocations.allot` itself.
+- **Not at the clearinghouse directly.** An allocation made at the clearinghouse's own route hands its
+  key to that caller, and this engine has no record of the actor
+  ([payments.md](../../docs/contracts/payments.md#the-key-an-enterprises-engine-is-handed)).
 - **A lost answer.** If an allotment's answer never arrives, the engine has no key: it says so, and the
   remedy is in [payments.md](../../docs/contracts/payments.md#the-key-an-enterprises-engine-is-handed).
 - **Costs** are read here: `GET /v1/jobs/{id}/cost`, after `POST /v1/costs/sync` with this engine's

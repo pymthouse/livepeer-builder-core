@@ -152,7 +152,10 @@ tenant's grant at the clearinghouse and stores the key the clearinghouse hands o
 allocation in your `SecretStore`; your engine signs each job's payment with it, at that signer, itself
 ([payments.md](../contracts/payments.md#the-remote-adapters)). Allot through the engine: an allocation
 made at the clearinghouse directly hands its key to that caller, and your engine has no record of the
-actor.
+actor. `engine.own_allocations.allot(admin, actor_id, amount, operation_ref=...)` is the same command
+with the tenant filled in from `LPB_CLEARINGHOUSE_TENANT_ID`; it is `None` in any other role. An engine
+server in its `work` role offers it as `POST /v1/actors/{actor_id}/allocation`
+([payments.md](../contracts/payments.md#allotting-at-the-enterprises-engine)).
 
 ## 4. Call the services
 

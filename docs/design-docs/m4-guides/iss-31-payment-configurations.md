@@ -283,8 +283,10 @@ proxy: the clearinghouse project publishes the engine's public listener itself, 
 a TCP relay of its one port, each on `127.0.0.1` and on one Docker network the enterprise project
 joins, which carries nothing else (T43). The relay is there because the signer shares Batteries'
 network namespace, and nothing of Batteries is published. And the enterprise project is the engine
-server alone, with no enterprise app in front of it: an engine server in its `work` role serves no
-route that allots, so the project allots with a script that calls the embedded API (T41).
+server alone, with no enterprise app in front of it: an engine server in its `work` role served no
+route that allots, so the project allots with a script that calls the embedded API (T41). Since 30
+November 2026 the engine allots its own tenant's actors at `POST /v1/actors/{actor_id}/allocation` too,
+and the script is kept ([payments.md](../../contracts/payments.md#allotting-at-the-enterprises-engine)).
 
 **`lpb payments check`** is kept from the 13 November design as a read-only command (D87). It prints the
 role and probes what that role needs. Every role probes the signer's address. An engine that reaches
@@ -733,8 +735,9 @@ One builder-core issue each, all sub-issues of ISS-31.
    November 2026 ([the evidence](../../references/evidence/2026-11-23-payment-clearinghouse-proofs.md)),
    and all three proofs on `releases/m4` on 26 November 2026
    ([the evidence](../../references/evidence/2026-11-26-payment-clearinghouse-proofs.md)). Left
-   open: an engine server in its `work` role has no route that allots (T41), a clearinghouse has no
-   route that issues a second clearinghouse admin key (T42), and the projects have no TLS proxy (T43).
+   open: an engine server in its `work` role has no route that allots (T41, closed on 30 November
+   2026), a clearinghouse has no route that issues a second clearinghouse admin key (T42), and the
+   projects have no TLS proxy (T43).
 9. **A tenant's routes from the credential** (#165, #166; Mike, 19 November 2026, after the reviewer's
    comment on #175; it amends D87 point 3). Merged into `releases/m4` on 24 November 2026
    ([#185](https://github.com/NE-Build-Track/livepeer-builder-core/pull/185)): on the public listener a

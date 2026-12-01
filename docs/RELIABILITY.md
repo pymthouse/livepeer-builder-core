@@ -102,9 +102,11 @@ One program covers three deployments (D84, #169). `LPB_ROLE` says which one this
 - **`/livez` and `/readyz` are served in every role, on every listener.** `/readyz` names the role.
 - **`create_app(engine)` mounts the routes of the engine's role.** For an engine in its `clearinghouse`
   role it takes `listener="public"` or `listener="private"`; the app of one listener is refused.
-- **An engine server in its `work` role serves no route that allots.** The allocation routes are the
-  clearinghouse half's. An embedding app allots through `engine.payments.allot`, which calls the
-  clearinghouse and stores the key it hands over (tech debt T41).
+- **An engine in its `work` role allots its own tenant's actors at `POST /v1/actors/{actor_id}/allocation`**
+  (T41). It calls the clearinghouse and stores the key it hands over; the answer has no key. The
+  clearinghouse half's allocation routes stay 404 there. An embedding app calls
+  `engine.own_allocations.allot`, the same command
+  ([payments.md](contracts/payments.md#allotting-at-the-enterprises-engine)).
 - **The two Compose projects and a proof runbook** for a clearinghouse and an enterprise on one host
   are in [deploy/README.md](../deploy/README.md).
 

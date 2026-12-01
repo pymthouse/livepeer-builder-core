@@ -4,7 +4,7 @@
 | ``LPB_ROLE`` | Allotment and rotation answer | The key is kept |
 | --- | --- | --- |
 | ``both`` | The allocation, and no key | In the engine's own secret store, for its own jobs |
-| ``work`` | Nothing: it mounts no route that allots | In its own store, by its own commands |
+| ``work`` | The allocation, and no key, at its own tenant's route (T41) | In its own store, by its own commands |
 | ``clearinghouse`` | The allocation and its key, once | By the caller. The clearinghouse stores none |
 
 ``delivers_allocation_keys`` in ``http/listeners.py`` is the one place that decides, ``create_app`` asks

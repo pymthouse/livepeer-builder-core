@@ -1,6 +1,7 @@
 """REST adapter (the ``[server]`` extra): the app, and what both halves of the engine share in it.
 
-The routes are two sets (D84): the work half's (``http/work.py``) and the clearinghouse half's, under
+The routes are two sets (D84): the work half's (``http/work.py``, with ``http/own_allocations.py``, the
+work role's allotment of its own tenant's actors, T41) and the clearinghouse half's, under
 ``/v1/clearinghouse`` (``http/clearinghouse.py``). Each is one function that adds its routes to an app,
 by itself or with the other. ``shared_app`` builds the app both need: the engine's lifecycle, the error
 answers, the request limit and the health routes. ``create_app`` adds the routes one listener serves,
@@ -11,8 +12,9 @@ The sets register their routes on the app itself, as ``create_app`` always did, 
 ``include_router``: every route stays an ``APIRoute`` in ``app.routes``, which the structure tests read
 (tests/structure/test_route_params.py).
 
-The generated schema is committed at docs/generated/openapi.json, with the ``clearinghouse`` role's at
-docs/generated/openapi-clearinghouse.json, and both are checked for drift in CI.
+The generated schema is committed at docs/generated/openapi.json, with the ``work`` role's at
+docs/generated/openapi-work.json and the ``clearinghouse`` role's at
+docs/generated/openapi-clearinghouse.json, and all three are checked for drift in CI.
 """
 
 import logging
