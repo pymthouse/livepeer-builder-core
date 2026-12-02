@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from livepeer_builder.adapters.clearinghouse import ClearinghousePorts
 
 Keep = Callable[[object, Callable[[], Awaitable[None]]], None]
-"""Registers a resource the engine opened, with how to close it (``assembly.own`` on the engine's stack)."""
+"""Registers a resource the engine opened, with how to close it (``parts.own`` on the engine's stack)."""
 
 
 class PaymentDefaults(Protocol):

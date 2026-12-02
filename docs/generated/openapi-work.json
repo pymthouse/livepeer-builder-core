@@ -777,6 +777,45 @@
             "title": "Running Jobs",
             "type": "integer"
           },
+          "usage_events_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Events At"
+          },
+          "usage_events_error": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unavailable",
+                  "refused",
+                  "store_error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Events Error"
+          },
+          "usage_events_parked": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Events Parked"
+          },
           "version": {
             "title": "Version",
             "type": "string"
@@ -1047,6 +1086,13 @@
             },
             "title": "Attempts",
             "type": "array"
+          },
+          "attributes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Attributes",
+            "type": "object"
           },
           "capability": {
             "anyOf": [
