@@ -313,4 +313,16 @@ usage_events = Table(
 Index("lpb_usage_events_due", usage_events.c.sent_at, usage_events.c.parked, usage_events.c.created_at)
 Index("lpb_usage_events_job", usage_events.c.job_id)
 
+# -- 0019: tenants a work engine serves beside its own (D89, proposed) ----------------------------------
+
+# The secret-store reference of each tenant admin key the engine's admin registered. The key itself is
+# in the secret store; the engine's own tenant is a setting and has no row.
+served_tenants = Table(
+    "lpb_served_tenants",
+    metadata,
+    Column("tenant_id", String(ID), primary_key=True),
+    Column("secret_ref", Text, nullable=False),
+    Column("registered_at", UTCDateTime, nullable=False),
+)
+
 VERSION_TABLE = "lpb_alembic_version"

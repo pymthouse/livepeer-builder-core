@@ -55,6 +55,7 @@ from livepeer_builder.contracts import (
     Reconciliation,
     Role,
     Runner,
+    ServedTenant,
     SyncReport,
     TenantGrant,
     TenantState,
@@ -222,6 +223,18 @@ class OwnAllocationsApi(Protocol):
     async def get(self, admin: ActorContext, actor_id: str) -> AllocationRead: ...
 
 
+class ServedTenantsApi(Protocol):
+    """The tenants an engine in its ``work`` role serves at its clearinghouse beside its own (D89,
+    proposed): present only in that role. ``register`` keeps a tenant's admin key once the clearinghouse
+    has confirmed it, ``forget`` deletes it, and ``allocations`` is the T41 allotment with that tenant
+    fixed, so the methods it offers take no tenant. A clearinghouse admin of this engine only."""
+
+    async def register(self, admin: ActorContext, tenant_id: str, key: str) -> ServedTenant: ...
+    async def forget(self, admin: ActorContext, tenant_id: str) -> None: ...
+    async def served(self, admin: ActorContext) -> list[ServedTenant]: ...
+    def allocations(self, tenant_id: str) -> OwnAllocationsApi: ...
+
+
 class WorkApi(ActorApi, Protocol):
     """The work half: jobs, runners, streaming and the cost of each job, with the engine's own access
     keys, reconciliation and cost sync. Of payments it offers the allowance read, and, on an engine in
@@ -239,6 +252,8 @@ class WorkApi(ActorApi, Protocol):
     def sessions(self) -> SessionManager: ...
     @property
     def own_allocations(self) -> OwnAllocationsApi | None: ...
+    @property
+    def served_tenants(self) -> ServedTenantsApi | None: ...
 
 
 # -- the clearinghouse half ------------------------------------------------------------------------
@@ -377,6 +392,7 @@ __all__ = [
     "PaymentsAdminApi",
     "PaymentsApi",
     "RunnerListApi",
+    "ServedTenantsApi",
     "StreamingApi",
     "TenantUsageApi",
     "TenantsApi",

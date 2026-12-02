@@ -27,6 +27,7 @@ from livepeer_builder.protocols import (
     RunnerTransport,
     SecretStore,
     SelectionPolicy,
+    ServedTenantKeys,
     SessionManager,
     UsageEventSink,
     UsageSource,
@@ -85,7 +86,9 @@ class EngineParts:
     # None is the engine's own, the payment key in its secret store and the allowance at its provider.
     credentials: CredentialResolver | None = None
     allowances: AllowanceReader | None = None
-    usage_sink: UsageEventSink | None = None  # None: no job event is sent (LPB_USAGE_EVENTS_URL)
+    usage_sink: UsageEventSink | None = None
+    # The tenants an engine in its work role serves beside its own (D89, proposed); None in other roles
+    served_tenants: ServedTenantKeys | None = None  # None: no job event is sent (LPB_USAGE_EVENTS_URL)
 
 
 @dataclass(frozen=True)
@@ -179,6 +182,9 @@ async def default_parts(
         sessions=_supplied(supply.sessions, ReservedSessions),
         credentials=_supplied(supply.credentials, defaults.credentials),
         allowances=_supplied(supply.allowances, defaults.allowances),
+        # They come with the default remote allocation manager, and only with it: a supplied one is not
+        # built over, and serves the tenants it serves.
+        served_tenants=defaults.served_tenants() if isinstance(supply.allocation_manager, _Unset) else None,
         usage_sink=_supplied(supply.usage_sink, lambda: default_usage_sink(settings, partial(own, stack))),
     )
 

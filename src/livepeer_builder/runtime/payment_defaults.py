@@ -31,11 +31,14 @@ from livepeer_builder.protocols import (
     CredentialResolver,
     RunnerTransport,
     SecretStore,
+    ServedTenantKeys,
+    ServedTenantRepo,
     UsageSource,
 )
 
 if TYPE_CHECKING:
     from livepeer_builder.adapters.clearinghouse import ClearinghousePorts
+    from livepeer_builder.adapters.clearinghouse_tenants import TenantWires
 
 Keep = Callable[[object, Callable[[], Awaitable[None]]], None]
 """Registers a resource the engine opened, with how to close it (``parts.own`` on the engine's stack)."""
@@ -51,6 +54,7 @@ class PaymentDefaults(Protocol):
     def credentials(self) -> CredentialResolver | None: ...
     def allowances(self) -> AllowanceReader | None: ...
     def transport(self) -> RunnerTransport: ...
+    def served_tenants(self) -> ServedTenantKeys | None: ...
 
 
 class _OwnSigning:
@@ -61,6 +65,10 @@ class _OwnSigning:
         self._settings = settings
 
     def credentials(self) -> CredentialResolver | None:
+        return None
+
+    def served_tenants(self) -> ServedTenantKeys | None:
+        """No tenants beside its own: only an engine in its ``work`` role serves several (D89)."""
         return None
 
     def transport(self) -> RunnerTransport:
@@ -136,6 +144,7 @@ class ThroughClearinghouse(_OwnSigning):
         self._actors = actors
         self._secrets = secrets
         self._built: ClearinghousePorts | None = None
+        self._wires: TenantWires | None = None
 
     def allocation_manager(self) -> AllocationManager | None:
         return self._ports().allocations
@@ -151,23 +160,31 @@ class ThroughClearinghouse(_OwnSigning):
     def allowances(self) -> AllowanceReader | None:
         return self._ports().allowances
 
+    def served_tenants(self) -> ServedTenantKeys | None:
+        """The tenants this engine serves beside its own, by their admin keys (D89, proposed)."""
+        self._ports()
+        return self._wires
+
     def _ports(self) -> "ClearinghousePorts":
         from livepeer_builder.adapters.clearinghouse import ClearinghousePorts
-        from livepeer_builder.adapters.clearinghouse_wire import ClearinghouseWire
+        from livepeer_builder.adapters.clearinghouse_tenants import TenantWires
 
         if self._built is None:
             settings = self._settings
             token = settings.clearinghouse_token
             if not settings.clearinghouse_url or token is None or not settings.clearinghouse_tenant_id:
-                raise ValueError("the clearinghouse settings are set together")  # config.py refuses a half
-            wire = ClearinghouseWire(
+                raise ValueError("the clearinghouse settings are set together")  # config refuses a half
+            store = self._actors if isinstance(self._actors, ServedTenantRepo) else None
+            self._wires = TenantWires(
                 settings.clearinghouse_url,
-                token.get_secret_value(),
                 settings.clearinghouse_tenant_id,
+                token.get_secret_value(),
+                secrets=self._secrets,
+                store=store,
                 timeout_s=settings.clearinghouse_timeout_s,
             )
-            self._keep(wire, wire.aclose)
-            self._built = ClearinghousePorts.over(wire, self._actors, self._secrets)
+            self._keep(self._wires, self._wires.aclose)
+            self._built = ClearinghousePorts.serving(self._wires, self._actors, self._secrets)
         return self._built
 
 

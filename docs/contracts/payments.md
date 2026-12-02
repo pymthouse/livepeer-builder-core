@@ -1727,6 +1727,37 @@ the key to that caller, so the engine has no record of the actor ([below](#the-k
   work route: an embedding app calls `engine.payments` for them, as before.
   `tests/structure/test_two_halves.py` holds `OwnAllocationsApi` to the allotment and the read.
 
+### Serving several tenants
+
+**An engine in its `work` role may serve tenants of its clearinghouse beside its own** (D89, proposed: on
+`pymthouse/livepeer-builder-core` for Mike's review, not accepted). Its own tenant stays
+`LPB_CLEARINGHOUSE_TENANT_ID`, with `LPB_CLEARINGHOUSE_TOKEN`, and its runner list is read with that key.
+Its clearinghouse admin registers each other tenant by that tenant's admin key:
+
+| Route | What |
+| --- | --- |
+| `GET /v1/served-tenants` | The engine's own tenant (`home: true`) and each one registered, with when. No key is in the answer |
+| `PUT /v1/served-tenants/{tenant_id}`, body `{key}` | Serve the tenant. The clearinghouse reads the tenant's grant with the key first: a key it refuses, or one it answers for another tenant, is 400 and nothing is kept. The key goes to the engine's `SecretStore`, never to an answer or a log; one registered before is replaced, and its secret deleted |
+| `DELETE /v1/served-tenants/{tenant_id}` | Serve it no more: its key is deleted. Its actors' records stay, and their commands are 402 `not_provisioned` until it is registered again |
+| `POST` and `GET /v1/served-tenants/{tenant_id}/actors/{actor_id}/allocation` | The allotment and read of [above](#allotting-at-the-enterprises-engine), for that tenant: `ServedTenantsApi.allocations(tenant_id)` is `OwnAllocationsApi` with the tenant fixed, so nothing that takes a tenant is reached from a route that names none |
+
+- **Who.** This engine's `clearinghouse_admin` alone registers, forgets and lists (`admin.tenants`). The
+  routes are served on each listener, as T41's are, and each listener admits that key by its own rule
+  ([access.md](access.md#listeners)).
+- **A request's tenant is its caller's**: a JWT's tenant claim (`LPB_JWT_TENANT_CLAIM`), or the tenant of
+  an engine API key. Its jobs pay with its actors' allocations, allotted from its grant.
+- **One wire for each tenant.** Each is held to its tenant as the one wire was: it sends nothing until the
+  clearinghouse has said whose key it holds, and takes no answer about another. They share one HTTP client.
+  A served tenant's key is read from the store at its wire's first request, and again after a 401, so a
+  key registered or rotated on another replica is picked up.
+- **Cost sync reads every tenant under one checkpoint.** Each page reads one page of each tenant served,
+  and its cursor holds each tenant's position, so a tenant registered later starts from its first row. A
+  tenant whose key the clearinghouse refuses is left out of that page, with its position kept and
+  `costs.tenant_skipped` logged, and the others go on. The cursor an engine stored before it served
+  more is read as its own tenant's.
+- **What changed for a supplied allocation manager.** `ReadyBeforeCommands.ready_for_commands` takes the
+  command's tenant.
+
 ### The key an enterprise's engine is handed
 
 The clearinghouse hands an actor's key over once, in the answer to an allotment or a rotation, and keeps

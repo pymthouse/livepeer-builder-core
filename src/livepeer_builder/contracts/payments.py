@@ -100,6 +100,16 @@ class TenantGrant(Contract):
     allocated_unspent: Money
 
 
+class ServedTenant(Contract):
+    """A tenant an engine in its ``work`` role serves at its payment clearinghouse (D89, proposed): its
+    own (``LPB_CLEARINGHOUSE_TENANT_ID``, ``home``), or one whose tenant admin key its admin registered.
+    The key is in the engine's secret store and in no answer."""
+
+    tenant_id: str
+    home: bool
+    registered_at: datetime | None  # None for the home tenant, whose key is a setting
+
+
 class OnboardedTenant(Contract):
     """The answer to onboarding a tenant (D83, #165): the tenant, whose id is the id of the grant the
     provider created for it, and its first tenant admin key. The key's token is in the answer to the

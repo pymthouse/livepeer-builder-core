@@ -15,8 +15,8 @@ from livepeer_builder.adapters.batteries import BatteriesClient, BatteriesUsageS
 from livepeer_builder.adapters.clearinghouse import (
     ClearinghouseAllocations,
     ClearinghouseAllowances,
-    ClearinghouseUsage,
 )
+from livepeer_builder.adapters.clearinghouse_tenants import ServedTenantsUsage
 from livepeer_builder.adapters.sdk import SdkRunnerTransport
 from livepeer_builder.runtime.payment_defaults import ThroughClearinghouse
 from livepeer_builder.store import SqlStore
@@ -38,7 +38,7 @@ async def test_the_clearinghouse_settings_point_three_payment_ports_at_the_clear
     async with parts_of(with_clearinghouse()) as parts:
         assert isinstance(parts.allocation_manager, ClearinghouseAllocations)
         assert parts.grants_manager is parts.allocation_manager  # it reads the grant, and refuses the rest
-        assert isinstance(parts.usage_source, ClearinghouseUsage)
+        assert isinstance(parts.usage_source, ServedTenantsUsage)  # every tenant it serves (D89)
         assert isinstance(parts.allowances, ClearinghouseAllowances)
         assert TOKEN not in repr(parts)
 

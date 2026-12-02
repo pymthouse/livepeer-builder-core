@@ -19,6 +19,7 @@ from livepeer_builder.adapters.clearinghouse import (
     ClearinghouseAllowances,
     ClearinghouseUsage,
 )
+from livepeer_builder.adapters.clearinghouse_tenants import TenantWires
 from livepeer_builder.adapters.clock import SystemClock
 from livepeer_builder.adapters.jwt import JwtBearerAuthenticator
 from livepeer_builder.adapters.runner_call import SdkRunnerStream
@@ -89,6 +90,8 @@ DEFAULTS: dict[str, tuple[type, ...]] = {
     "UsageOnceRepo": (SqlStore,),
     "UsageSetAsideRepo": (SqlStore,),
     "UsageEventRepo": (SqlStore,),
+    "ServedTenantKeys": (TenantWires,),
+    "ServedTenantRepo": (SqlStore,),
     "UsageEventSink": (CloudEventsSink,),
     "CostSnapshot": (SqlCostSnapshot,),
     "AllocationCostSnapshot": (SqlCostSnapshot,),

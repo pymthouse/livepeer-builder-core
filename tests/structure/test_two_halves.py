@@ -89,6 +89,7 @@ WORK = {
     "services/usage_events.py",  # the publisher of job events
     "http/job_handles.py",  # an async job's result and its cancel (ISS-26)
     "http/own_allocations.py",  # an enterprise engine's allotment of its own tenant's actors (T41)
+    "http/served_tenants.py",  # the tenants a work engine serves beside its own, and their actors (D89)
     "http/streaming.py",
     "http/work.py",
 }
@@ -101,6 +102,7 @@ CLEARINGHOUSE = {
     "services/grants.py",
     "services/payment_key_records.py",  # what a payment-key command's record notes, and its readers (#158)
     "services/own_allocations.py",  # PaymentsService.allot with the work engine's tenant fixed (T41)
+    "services/served_tenants.py",  # the tenant admin keys a work engine serves (D89, proposed)
     "services/payment_keys.py",
     "services/payments.py",
     "services/runner_list.py",  # the list a clearinghouse publishes: it reaches no work module
@@ -156,7 +158,12 @@ PORTS = SIGNING_INSIDE | {"CredentialResolver", "AllocationManager", "AllowanceR
 # ConditionalAllocationFund is how an allocation manager has its provider refuse a top-up for any
 # allocation but the one the request names: at a clearinghouse, whose routes name an actor. The top-up
 # asks it of the manager it already holds, and it reaches nothing new.
+# ServedTenantKeys and ServedTenantRepo are where an engine in its work role keeps the admin keys of the
+# tenants it serves beside its own (D89, proposed): credentials, which the work half never reaches. The
+# clearinghouse half's ServedTenants registers them, and the work routes reach it through ServedTenantsApi.
 BEHIND_THE_PORTS = {
+    "ServedTenantKeys",
+    "ServedTenantRepo",
     "ConditionalAllocationFund",
     "SecretStore",
     "WritableSecretStore",
@@ -406,6 +413,20 @@ def test_the_work_half_allots_only_its_own_tenants_actors() -> None:
         )
 
 
+def test_the_work_half_serves_other_tenants_only_through_their_own_fixed_allotment() -> None:
+    """D89 (proposed): an engine in its work role may serve tenants beside its own. Their actors are
+    allotted through the T41 facade with the tenant fixed (``ServedTenantsApi.allocations``), so no
+    allotment method takes a tenant, and the facade offers keys and that allotment, nothing more."""
+    offered = typing.get_type_hints(api.WorkApi.served_tenants.fget)["return"]
+    assert offered == api.ServedTenantsApi | None
+    assert members(api.ServedTenantsApi) == {"register", "forget", "served", "allocations"}, (
+        f"ServedTenantsApi offers {sorted(members(api.ServedTenantsApi))}. {FIVE} A work engine registers "
+        "the tenants it serves and allots their actors through OwnAllocationsApi (D89, proposed), and "
+        "nothing more: any other allocation command is a clearinghouse command, on ClearinghouseApi."
+    )
+    assert typing.get_type_hints(api.ServedTenantsApi.allocations)["return"] is api.OwnAllocationsApi
+
+
 def test_the_clearinghouse_half_of_the_facade_offers_no_work() -> None:
     work_only = {"jobs", "discovery", "costs", "events", "sessions"}
     assert work_only <= members(api.WorkApi)
@@ -513,11 +534,12 @@ def test_an_engine_in_its_work_role_holds_no_adapter_that_reaches_batteries() ->
     as every role that pays does (``_OwnSigning``). The other two roles hold no remote adapter: a
     clearinghouse is nobody's tenant."""
     remote = adapters_named_in("ThroughClearinghouse")
-    assert remote == {"clearinghouse", "clearinghouse_wire"}, (
+    assert remote == {"clearinghouse", "clearinghouse_tenants"}, (
         f"ThroughClearinghouse (runtime/payment_defaults.py) builds adapters from {sorted(remote)}. "
         f"{FIVE} For an engine in its work role allotment, the allowance and usage reach the payment "
         "clearinghouse: the remote adapters (adapters/clearinghouse.py, over "
-        "adapters/clearinghouse_wire.py). It holds no address or credential of Batteries."
+        "adapters/clearinghouse_wire.py, one for each tenant it serves: adapters/clearinghouse_tenants.py). "
+        "It holds no address or credential of Batteries."
     )
     signing = adapters_named_in("_OwnSigning")
     assert signing == {"sdk"}, (

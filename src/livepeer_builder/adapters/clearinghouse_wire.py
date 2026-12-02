@@ -34,7 +34,7 @@ locals.
 """
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Literal
 
 import httpx
@@ -44,6 +44,7 @@ from livepeer_builder.adapters.clean_errors import raised
 from livepeer_builder.errors import (
     CursorMismatch,
     EngineError,
+    NotProvisioned,
     ProviderError,
     ProviderOutcomeUnknown,
     ProviderUnavailable,
@@ -61,22 +62,43 @@ _APPLIED_OR_NOT = (
 Method = Literal["GET", "POST"]
 
 
+def shared_client(timeout_s: float) -> httpx.AsyncClient:
+    """One client for the wires of every tenant an engine serves (D89): one connection pool. The caller
+    closes it; each wire borrows it."""
+    return httpx.AsyncClient(timeout=timeout_s)
+
+
+# Where a served tenant's admin key comes from when its first request is sent (D89): the engine's store,
+# or ``None`` when the engine holds no key for that tenant.
+KeySource = Callable[[], Awaitable[str | None]]
+
+
 class ClearinghouseWire:
     """Requests to one clearinghouse as one tenant's admin. ``tenant_id`` is that tenant, whose id is its
-    grant's id (D83). A ``client`` passed in is borrowed and never closed."""
+    grant's id (D83). A ``client`` passed in is borrowed and never closed.
+
+    The key is ``token``, or, for a tenant the engine serves beside its own (D89), read from ``key`` when
+    the first request is sent, so building a wire reads nothing. A key the clearinghouse refuses (401) is
+    read again for the next request: it may have been rotated. A tenant with no key is refused before
+    anything is sent, ``NotProvisioned``."""
 
     def __init__(
         self,
         base_url: str,
-        token: str,
+        token: str | None,
         tenant_id: str,
         client: httpx.AsyncClient | None = None,
         *,
         timeout_s: float = 30.0,
+        key: KeySource | None = None,
     ) -> None:
+        if token is None and key is None:
+            raise ValueError("a clearinghouse wire needs a key, or where to read one")
         self.tenant_id = tenant_id
         self._base_url = base_url.rstrip("/")
-        self._token = SecretStr(token)  # never a plain attribute: ``vars`` and ``repr`` show no key
+        # never a plain attribute: ``vars`` and ``repr`` show no key
+        self._token = SecretStr(token) if token is not None else None
+        self._key = key
         self._client = client or httpx.AsyncClient(timeout=timeout_s)
         self._owns_client = client is None
         self._timeout_s = timeout_s
@@ -116,13 +138,18 @@ class ClearinghouseWire:
     ) -> "httpx.Response | EngineError":
         """One request, sent once: the answer, or the error its failure means. The error is returned and
         never raised here, where the request, with the tenant admin key in its headers, is a local."""
+        token = await self._current_token()
+        if token is None:
+            return NotProvisioned(
+                f"this engine holds no admin key of tenant {self.tenant_id!r}; nothing was sent"
+            )
         request = self._client.build_request(
             method,
             self._base_url + path,
             params=params,
             json=body,
             headers={
-                "Authorization": f"Bearer {self._token.get_secret_value()}",
+                "Authorization": f"Bearer {token.get_secret_value()}",
                 "Accept": "application/json",
             },
         )
@@ -135,6 +162,12 @@ class ClearinghouseWire:
             failure.__cause__ = _named(error)  # its type alone: httpx's own error holds the request
             return failure
         return self._answered(method, response)
+
+    async def _current_token(self) -> SecretStr | None:
+        if self._token is None and self._key is not None:
+            read = await self._key()
+            self._token = SecretStr(read) if read else None
+        return self._token
 
     def _failed(self, method: Method, error: Exception) -> ProviderUnavailable:
         if isinstance(error, _NEVER_SENT):
@@ -154,7 +187,11 @@ class ClearinghouseWire:
         """What an error status means, each kind of failure by its own error."""
         status = response.status_code
         message, code = _problem(response)
-        message = message.replace(self._token.get_secret_value(), "[the tenant admin key]")[:BODY_LIMIT]
+        if self._token is not None:
+            message = message.replace(self._token.get_secret_value(), "[the tenant admin key]")
+        message = message[:BODY_LIMIT]
+        if status == 401 and self._key is not None:  # rotated, perhaps: the next request reads it again
+            self._token = None
         if status == 400 and code == _CURSOR_MISMATCH:
             return CursorMismatch(message)
         if status == 409 and code == _STILL_RUNNING:

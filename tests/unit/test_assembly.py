@@ -68,10 +68,12 @@ class Recording:
 
 
 def test_engine_supply_names_the_parts_a_caller_can_replace() -> None:
-    """Discovery is always ``HttpDiscoverySource`` (D63). Callers wrap it through decorate, not supply."""
+    """Discovery is always ``HttpDiscoverySource`` (D63). Callers wrap it through decorate, not supply.
+    The tenants a work engine serves come with its default allocation manager (D89, proposed): a caller
+    that supplies an allocation manager supplies the tenants it serves with it."""
     parts = [field.name for field in dataclasses.fields(EngineParts)]
     supply = [field.name for field in dataclasses.fields(EngineSupply)]
-    assert supply == [name for name in parts if name != "discovery_source"]
+    assert supply == [name for name in parts if name not in ("discovery_source", "served_tenants")]
     assert all(getattr(EngineSupply(), name) is UNSET for name in supply)
 
 

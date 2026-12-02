@@ -7,7 +7,7 @@ on each. They are re-exported from ``livepeer_builder.protocols``.
 
 from typing import Protocol, runtime_checkable
 
-from livepeer_builder.contracts import EscrowAccount, SignerReadiness, UsagePage
+from livepeer_builder.contracts import EscrowAccount, ServedTenant, SignerReadiness, UsagePage
 
 
 @runtime_checkable
@@ -59,3 +59,20 @@ class SignerProbe(Protocol):
     that cannot ask) the engine serves no wallet report: the wallet route is absent."""
 
     async def signer_readiness(self) -> SignerReadiness: ...
+
+
+@runtime_checkable
+class ServedTenantKeys(Protocol):
+    """Optional for the allocation manager of an engine in its ``work`` role: the tenants it serves at its
+    clearinghouse beside its own, by their tenant admin keys (D89, proposed). The remote adapter has it.
+
+    ``register`` sends nothing until the clearinghouse has confirmed the key is ``tenant_id``'s (its grant
+    is read with it), then stores the key in the engine's secret store; a key already registered for the
+    tenant is replaced. ``forget`` deletes it. The key is in no answer, error or log. Without it the engine
+    serves its own tenant alone."""
+
+    async def register(self, tenant_id: str, key: str) -> ServedTenant: ...
+
+    async def forget(self, tenant_id: str) -> None: ...
+
+    async def served(self) -> list[ServedTenant]: ...

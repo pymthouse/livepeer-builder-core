@@ -34,6 +34,7 @@ from livepeer_builder.contracts import (
 )
 from livepeer_builder.protocols.clearinghouse import DiscoveryDocumentSource as DiscoveryDocumentSource
 from livepeer_builder.protocols.clearinghouse import EscrowSource as EscrowSource
+from livepeer_builder.protocols.clearinghouse import ServedTenantKeys as ServedTenantKeys
 from livepeer_builder.protocols.clearinghouse import SignerProbe as SignerProbe
 from livepeer_builder.protocols.clearinghouse import TenantUsageSource as TenantUsageSource
 from livepeer_builder.protocols.conditional_writes import ActorCommandRepo as ActorCommandRepo
@@ -47,6 +48,7 @@ from livepeer_builder.protocols.persistence import JobRepo as JobRepo
 from livepeer_builder.protocols.persistence import KeyRepo as KeyRepo
 from livepeer_builder.protocols.persistence import OperationRepo as OperationRepo
 from livepeer_builder.protocols.persistence import SecretRepo as SecretRepo
+from livepeer_builder.protocols.persistence import ServedTenantRepo as ServedTenantRepo
 from livepeer_builder.protocols.persistence import StoreMaintenance as StoreMaintenance
 from livepeer_builder.protocols.persistence import UsageSetAsideRepo as UsageSetAsideRepo
 from livepeer_builder.protocols.usage_events import UsageEventRepo as UsageEventRepo
@@ -338,9 +340,10 @@ class ReadyBeforeCommands(Protocol):
     ``ClearinghouseAllocations`` has it: whose tenant admin key the engine holds, which it reads from
     the clearinghouse once in a process. ``BatteriesClient`` does not, and nothing is awaited for it or
     for a supplied manager without it. A manager is never relied on to have been asked: one whose
-    command arrives unready must still be safe by itself."""
+    command arrives unready must still be safe by itself. ``tenant_id`` is the tenant the command is
+    for: an engine that serves several tenants (D89, proposed) learns each one's key on its own."""
 
-    async def ready_for_commands(self) -> None: ...
+    async def ready_for_commands(self, tenant_id: str) -> None: ...
 
 
 class UsageSource(Protocol):

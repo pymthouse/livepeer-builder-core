@@ -2105,6 +2105,57 @@
         "title": "SecretRef",
         "type": "object"
       },
+      "ServedTenant": {
+        "additionalProperties": false,
+        "description": "A tenant an engine in its ``work`` role serves at its payment clearinghouse (D89, proposed): its\nown (``LPB_CLEARINGHOUSE_TENANT_ID``, ``home``), or one whose tenant admin key its admin registered.\nThe key is in the engine's secret store and in no answer.",
+        "properties": {
+          "home": {
+            "title": "Home",
+            "type": "boolean"
+          },
+          "registered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered At"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "home",
+          "registered_at"
+        ],
+        "title": "ServedTenant",
+        "type": "object"
+      },
+      "ServedTenantKeyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "format": "password",
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "ServedTenantKeyBody",
+        "type": "object"
+      },
       "Session": {
         "additionalProperties": false,
         "description": "A persistent runner session. The engine proxies all traffic; clients never see the app URL.",
@@ -3604,6 +3655,262 @@
           }
         ],
         "summary": "Runners",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/served-tenants": {
+      "get": {
+        "description": "The tenants this engine serves: its own (`home`, `LPB_CLEARINGHOUSE_TENANT_ID`), then each one\nregistered, with when. No key is in the answer.",
+        "operationId": "list_served_tenants_v1_served_tenants_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ServedTenant"
+                  },
+                  "title": "Response List Served Tenants V1 Served Tenants Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Served Tenants",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/served-tenants/{tenant_id}": {
+      "delete": {
+        "description": "Serve the tenant no more: its key is deleted. Its actors' records stay.",
+        "operationId": "forget_served_tenant_v1_served_tenants__tenant_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Forget Served Tenant",
+        "tags": [
+          "work half"
+        ]
+      },
+      "put": {
+        "description": "Serve the tenant whose admin key `key` is. The clearinghouse reads the tenant's grant with it\nfirst: a key of another tenant is 403, one it refuses is its own refusal, and nothing is kept.\nThe key goes to the engine's secret store and is in no answer. A key registered before for the\ntenant is replaced.",
+        "operationId": "register_served_tenant_v1_served_tenants__tenant_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServedTenantKeyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServedTenant"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Register Served Tenant",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/served-tenants/{tenant_id}/actors/{actor_id}/allocation": {
+      "get": {
+        "description": "The allocation of a served tenant's actor: its record here, and as `allowance` what the\nclearinghouse reports for it now. No key is in it.",
+        "operationId": "get_served_allocation_v1_served_tenants__tenant_id__actors__actor_id__allocation_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "actor_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Actor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllocationRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Served Allocation",
+        "tags": [
+          "work half"
+        ]
+      },
+      "post": {
+        "description": "Allot a served tenant's actor from that tenant's grant at the clearinghouse. The key it hands\nover is stored in this engine's secret store and is in no answer. A repeat of `operation_ref` is\nanswered as the first was (`Idempotent-Replayed: true`). A tenant the engine serves no more is\n402 `not_provisioned`.",
+        "operationId": "allot_served_actor_v1_served_tenants__tenant_id__actors__actor_id__allocation_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "actor_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Actor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AllotBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActorAllocation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Allot Served Actor",
         "tags": [
           "work half"
         ]

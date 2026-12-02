@@ -3,7 +3,7 @@
 import json
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, field_validator
 
 from livepeer_builder import contracts
 from livepeer_builder.contracts import AllocationStatus, CredentialKind, OperationRef, TenantStatus
@@ -46,6 +46,12 @@ class AllotBody(Body):
     amount: AllotAmount  # as AllotRequest: a 422 before money moves (#112, C11)
     label: StoredText = ""  # ActorAllocation.label; a 422 before money moves
     operation_ref: OperationRef  # required (D57, Q4)
+
+
+# A tenant admin key, which the engine keeps in its secret store (D89, proposed). Never echoed: a 422 says
+# the field is wrong without its value.
+class ServedTenantKeyBody(Body):
+    key: Annotated[SecretStr, Field(min_length=1, max_length=16_384)]
 
 
 class OnboardBody(Body):

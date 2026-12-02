@@ -559,7 +559,7 @@ async def test_one_commands_manager_goes_by_the_engines_one_answer_of_whose_key_
     assert command.for_actor(ports.tenant_id, "alice")._wire is command._wire  # type: ignore[attr-defined]
     ports.requests.clear()
 
-    await command.ready_for_commands()  # type: ignore[attr-defined]
+    await command.ready_for_commands(ports.tenant_id)  # type: ignore[attr-defined]
     assert (await command.read_grant(ports.tenant_id)).tenant_id == ports.tenant_id
 
     assert shared._confirmed and ports.sent("GET") == [GRANT, GRANT]

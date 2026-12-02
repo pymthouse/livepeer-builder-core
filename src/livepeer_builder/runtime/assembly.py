@@ -57,6 +57,7 @@ from livepeer_builder.services.ledger import OperationLedger
 from livepeer_builder.services.own_allocations import OwnTenantAllocations
 from livepeer_builder.services.payments import PaymentsService
 from livepeer_builder.services.runner_list import RunnerList
+from livepeer_builder.services.served_tenants import ServedTenants
 from livepeer_builder.services.sightings import SightingRecorder
 from livepeer_builder.services.streams import StreamLimits
 from livepeer_builder.services.tenant_usage import TenantUsage
@@ -95,6 +96,7 @@ class EngineServices:
     keys: KeyService | None
     runner_list: RunnerList | None  # None: the discovery source holds no document to serve (#166)
     own_allocations: OwnTenantAllocations | None  # None: the engine is no clearinghouse's tenant (T41)
+    served_tenants: ServedTenants | None  # None: it serves no tenant beside its own (D89, proposed)
     admission: AdmissionLimiter
     events: EventFeed
     sessions: SessionManager
@@ -209,6 +211,9 @@ def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
         keys=keys,
         runner_list=runner_list,
         own_allocations=own_allocations,
+        served_tenants=(
+            ServedTenants(parts.served_tenants, payments, parts.policy) if parts.served_tenants else None
+        ),
         admission=admission,
         events=parts.events,
         sessions=parts.sessions,

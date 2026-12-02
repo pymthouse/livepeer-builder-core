@@ -76,6 +76,7 @@ from livepeer_builder.http.clearinghouse import (
     mount_tenant_routes,
 )
 from livepeer_builder.http.own_allocations import mount_own_allocation_routes
+from livepeer_builder.http.served_tenants import mount_served_tenant_routes
 from livepeer_builder.http.work import mount_work_routes
 
 ListenerName = Literal["only", "public", "private"]
@@ -110,6 +111,9 @@ ROUTE_GROUPS: tuple[RouteGroup, ...] = (
     # an enterprise engine's allotment of its own tenant's actors, which stores each key (T41). It adds a
     # route only on an engine that is a clearinghouse's tenant: the work role
     RouteGroup(mount_own_allocation_routes, WORK_HALF),
+    # the tenants a work engine serves beside its own, and their actors' allotment (D89, proposed). Its
+    # clearinghouse admin's, whose key each listener's own rule admits as for T41's routes
+    RouteGroup(mount_served_tenant_routes, WORK_HALF),
     # a tenant's own routes, which name no tenant: a tenant admin's or an auditor's, never on the private one
     RouteGroup(mount_tenant_routes, CLEARINGHOUSE_HALF, served_on="public", allots=True),
     # the same routes with the tenant in the path: a clearinghouse admin's, never on the public one

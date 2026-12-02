@@ -26,6 +26,7 @@ from livepeer_builder.contracts import (
     OperationRecord,
     PurgeReport,
     ResultRef,
+    SecretRef,
     SeenActor,
     SetAsideUsage,
     SyncCheckpoint,
@@ -370,3 +371,20 @@ class EngineStore(ActorRepo, KeyRepo, JobRepo, OperationRepo, CostRepo, SecretRe
         ...
 
     async def close(self) -> None: ...
+
+
+@runtime_checkable
+class ServedTenantRepo(Protocol):
+    """Optional store protocol: where an engine in its ``work`` role keeps the secret-store reference of
+    each tenant admin key it serves beside its own (D89, proposed). The packaged SQL store has it.
+
+    ``save_served_tenant`` replaces the tenant's reference and returns the one it replaced, which the
+    caller deletes from the secret store; ``forget_served_tenant`` returns the one it removed."""
+
+    async def served_tenant_ref(self, tenant_id: str) -> SecretRef | None: ...
+
+    async def save_served_tenant(self, tenant_id: str, ref: SecretRef, at: datetime) -> SecretRef | None: ...
+
+    async def forget_served_tenant(self, tenant_id: str) -> SecretRef | None: ...
+
+    async def served_tenants(self) -> list[tuple[str, datetime]]: ...

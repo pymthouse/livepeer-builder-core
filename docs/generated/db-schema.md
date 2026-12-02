@@ -135,6 +135,11 @@ erDiagram
         text ciphertext
         datetime created_at
     }
+    lpb_served_tenants {
+        string tenant_id PK
+        text secret_ref
+        datetime registered_at
+    }
     lpb_usage_events {
         string id PK
         string kind
@@ -362,6 +367,14 @@ Indexes:
 | `ref` | VARCHAR(64) | no | PK |
 | `ciphertext` | TEXT | no |  |
 | `created_at` | DATETIME | no |  |
+
+## `lpb_served_tenants`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `tenant_id` | VARCHAR(200) | no | PK |
+| `secret_ref` | TEXT | no |  |
+| `registered_at` | DATETIME | no |  |
 
 ## `lpb_usage_events`
 

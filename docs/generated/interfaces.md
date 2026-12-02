@@ -102,7 +102,7 @@ classDiagram
     }
     class ReadyBeforeCommands {
         <<interface>>
-        +async ready_for_commands() None
+        +async ready_for_commands(tenant_id) None
     }
     class UsageSource {
         <<interface>>
@@ -159,6 +159,19 @@ classDiagram
         +async usage_events_deferred(ids, until) None
         +async usage_events_parked(ids, reason) None
         +async usage_events_sent(ids, at) None
+    }
+    class ServedTenantKeys {
+        <<interface>>
+        +async forget(tenant_id) None
+        +async register(tenant_id, key) ServedTenant
+        +async served() ServedTenant[]
+    }
+    class ServedTenantRepo {
+        <<interface>>
+        +async forget_served_tenant(tenant_id) SecretRef?
+        +async save_served_tenant(tenant_id, ref, at) SecretRef?
+        +async served_tenant_ref(tenant_id) SecretRef?
+        +async served_tenants() tuple~str datetime~[]
     }
     class UsageEventSink {
         <<interface>>
@@ -217,6 +230,7 @@ classDiagram
     class SqlMaintenance
     class SqlStore
     class SystemClock
+    class TenantWires
     Authenticator <|.. ApiKeyAuthenticator
     Authenticator <|.. AuthenticatorChain
     Authenticator <|.. JwtBearerAuthenticator
@@ -251,6 +265,8 @@ classDiagram
     UsageOnceRepo <|.. SqlStore
     UsageSetAsideRepo <|.. SqlStore
     UsageEventRepo <|.. SqlStore
+    ServedTenantKeys <|.. TenantWires
+    ServedTenantRepo <|.. SqlStore
     UsageEventSink <|.. CloudEventsSink
     CostSnapshot <|.. SqlCostSnapshot
     AllocationCostSnapshot <|.. SqlCostSnapshot
@@ -285,18 +301,20 @@ classDiagram
 | `ConditionalAllocationFund` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
 | `ReadyBeforeCommands` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
 | `UsageSource` | `BatteriesUsageSource` | `livepeer_builder.adapters.batteries` |
-| `UsageSource` | `ClearinghouseUsage` | `livepeer_builder.adapters.clearinghouse` |
+| `UsageSource` | `ClearinghouseUsage` | `livepeer_builder.adapters.clearinghouse_reads` |
 | `TenantUsageSource` | `BatteriesUsageSource` | `livepeer_builder.adapters.batteries` |
 | `EscrowSource` | `BatteriesClient` | `livepeer_builder.adapters.batteries` |
 | `SignerProbe` | `SdkRunnerTransport` | `livepeer_builder.adapters.sdk` |
 | `AllowanceReader` | `PaymentsService` | `livepeer_builder.services.payments` |
-| `AllowanceReader` | `ClearinghouseAllowances` | `livepeer_builder.adapters.clearinghouse` |
+| `AllowanceReader` | `ClearinghouseAllowances` | `livepeer_builder.adapters.clearinghouse_reads` |
 | `EngineStore` | `SqlStore` | `livepeer_builder.store.sql` |
 | `StoreMaintenance` | `SqlMaintenance` | `livepeer_builder.store.maintenance` |
 | `ActorCommandRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageOnceRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageSetAsideRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageEventRepo` | `SqlStore` | `livepeer_builder.store.sql` |
+| `ServedTenantKeys` | `TenantWires` | `livepeer_builder.adapters.clearinghouse_tenants` |
+| `ServedTenantRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageEventSink` | `CloudEventsSink` | `livepeer_builder.adapters.usage_sink` |
 | `CostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
 | `AllocationCostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |

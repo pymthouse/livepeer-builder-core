@@ -89,7 +89,7 @@ async def manager_for_command(
     which (``AllocationsByActor``, #168), and an allotment's ``operation_ref`` with it. Batteries' client
     has neither, and is returned as it is."""
     if isinstance(manager, ReadyBeforeCommands):
-        await manager.ready_for_commands()
+        await manager.ready_for_commands(tenant_id)
     if isinstance(manager, AllocationsByActor):
         return manager.for_actor(tenant_id, actor_id, operation_ref)
     return manager
