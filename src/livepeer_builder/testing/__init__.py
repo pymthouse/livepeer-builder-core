@@ -21,6 +21,7 @@ from livepeer_builder.testing.fakes import (
 )
 from livepeer_builder.testing.scripts import Fails, Raises, Reply
 from livepeer_builder.testing.usage import FakeUsageSource
+from livepeer_builder.testing.usage_events import RecordingUsageSink
 
 __all__ = [
     "FAKE_DISCOVERY_URL",
@@ -33,6 +34,7 @@ __all__ = [
     "FixedClock",
     "MemorySecretStore",
     "Raises",
+    "RecordingUsageSink",
     "Reply",
     "ScriptedStream",
     "ScriptedStreamTransport",

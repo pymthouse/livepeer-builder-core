@@ -414,6 +414,7 @@ mode, with no code:
 | `credential_kind` | `clearinghouse_admin` when the token carries `LPB_JWT_ADMIN_SCOPE`; otherwise `auditor` when it carries `LPB_JWT_ADMIN_READ_SCOPE` (a dashboard's service account); otherwise `actor` |
 | `auth` | `AuthProvenance(method="jwt", issuer, credential_id=jti)`. The token itself is never kept or logged |
 | `display_name` | `LPB_JWT_NAME_CLAIM` (`preferred_username`), when it is text. Only for the operator's actor list (D48): never an identity, never copied onto records |
+| `attributes` | `LPB_JWT_ATTRIBUTE_CLAIMS`, `name=claim` pairs such as `client_id=azp,external_user_id=sub,billing_subject=billing_subject_key`: each claim the token carries as text of at most 200 characters, under its name. Any other is left out, never cut. Copied onto each job the actor creates (`Job.attributes`) and onto its [job events](engine.md#job-events). Labels for billing, never an identity and never a permission: put no secret in a claim named here |
 
 **Registration on first sign-in (D48).** An actor is the provider's `sub`, which an operator cannot
 guess. So the first time a builder's token reaches the engine, the engine records that actor in

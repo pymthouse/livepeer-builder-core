@@ -68,6 +68,7 @@ classDiagram
         +datetime created_at
         +datetime? completed_at
         +datetime? started_at
+        +map attributes
     }
     class Attempt {
         +UUID job_id

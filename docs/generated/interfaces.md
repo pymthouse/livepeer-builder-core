@@ -147,6 +147,19 @@ classDiagram
         +async count_set_aside_usage() int
         +async set_aside_usage(rows) SetAsideUsage[]
     }
+    class UsageEventRepo {
+        <<interface>>
+        +async due_usage_events(now, limit) UsageEventEntry[]
+        +async parked_usage_events() int
+        +async release_parked_usage_events() int
+        +async usage_events_deferred(ids, until) None
+        +async usage_events_parked(ids, reason) None
+        +async usage_events_sent(ids, at) None
+    }
+    class UsageEventSink {
+        <<interface>>
+        +async send(events) None
+    }
     class CostSnapshot {
         <<interface>>
         +async job_with_projection(job_id) tuple~Job JobCost?~?
@@ -184,6 +197,7 @@ classDiagram
     class ClearinghouseAllocations
     class ClearinghouseAllowances
     class ClearinghouseUsage
+    class CloudEventsSink
     class DefaultPolicy
     class EncryptedDbSecretStore
     class HttpDiscoverySource
@@ -231,6 +245,8 @@ classDiagram
     ActorCommandRepo <|.. SqlStore
     UsageOnceRepo <|.. SqlStore
     UsageSetAsideRepo <|.. SqlStore
+    UsageEventRepo <|.. SqlStore
+    UsageEventSink <|.. CloudEventsSink
     CostSnapshot <|.. SqlCostSnapshot
     AllocationCostSnapshot <|.. SqlCostSnapshot
     Clock <|.. SystemClock
@@ -274,6 +290,8 @@ classDiagram
 | `ActorCommandRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageOnceRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageSetAsideRepo` | `SqlStore` | `livepeer_builder.store.sql` |
+| `UsageEventRepo` | `SqlStore` | `livepeer_builder.store.sql` |
+| `UsageEventSink` | `CloudEventsSink` | `livepeer_builder.adapters.usage_sink` |
 | `CostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
 | `AllocationCostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
 | `Clock` | `SystemClock` | `livepeer_builder.adapters.clock` |

@@ -1,8 +1,8 @@
 """Providers layer: the extension protocols. Integrators swap an implementation here, never core source.
 
 Imports only ``contracts`` and ``errors``. See ARCHITECTURE.md#providers. The store's protocols are in
-``persistence`` and ``conditional_writes``, and what only the clearinghouse half needs in
-``clearinghouse``; every one is re-exported here, and this is where they are
+``persistence`` and ``conditional_writes``, what only the clearinghouse half needs in ``clearinghouse``,
+and job events in ``usage_events``; every one is re-exported here, and this is where they are
 imported from.
 """
 
@@ -49,6 +49,8 @@ from livepeer_builder.protocols.persistence import OperationRepo as OperationRep
 from livepeer_builder.protocols.persistence import SecretRepo as SecretRepo
 from livepeer_builder.protocols.persistence import StoreMaintenance as StoreMaintenance
 from livepeer_builder.protocols.persistence import UsageSetAsideRepo as UsageSetAsideRepo
+from livepeer_builder.protocols.usage_events import UsageEventRepo as UsageEventRepo
+from livepeer_builder.protocols.usage_events import UsageEventSink as UsageEventSink
 
 # -- time -------------------------------------------------------------------------------------------
 

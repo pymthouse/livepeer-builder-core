@@ -16,7 +16,8 @@ from pydantic import (
     model_validator,
 )
 
-from livepeer_builder.contracts import Contract, Currency, Role
+from livepeer_builder.config.events import UsageEventSettings
+from livepeer_builder.contracts import Currency, Role
 from livepeer_builder.contracts.access import reserved_scope
 from livepeer_builder.contracts.common import GrantId, without_input
 
@@ -62,7 +63,7 @@ def _runner_list_by_default(values: dict[str, Any]) -> dict[str, Any]:
     return {**values, "discovery_url": address.strip().rstrip("/") + CLEARINGHOUSE_RUNNER_LIST}
 
 
-class EngineSettings(Contract):
+class EngineSettings(UsageEventSettings):  # job events and kept claims: config/events.py
     # A refused value is never echoed: several settings are secrets, or may carry one (signer_url). This
     # hides it from str(error); _a_refusal_holds_no_value, below every rule, from every other form. That
     # keeps each rule's words, so no rule's words quote a value given: they name the setting and say what

@@ -272,6 +272,7 @@ def _job_values(job: Job) -> dict[str, Any]:
         "created_at": job.created_at,
         "completed_at": job.completed_at,
         "started_at": job.started_at,
+        "attributes": job.attributes or None,
     }
 
 

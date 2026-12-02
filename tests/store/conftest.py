@@ -34,11 +34,13 @@ async def database_url(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncI
     yield url
 
 
+# Columns a revision after 0017 added: 0018 keeps a job's attributes, for its events (job events).
+ADDED_SINCE_0017 = {"lpb_jobs": {"attributes"}}
 # Columns a revision after 0014 added, which neither 0014 nor any revision before it has: 0015 records an
-# actor's credential custody (#186 review), and 0016 an async job's claim (ISS-26).
+# actor's credential custody (#186 review), 0016 an async job's claim (ISS-26), and 0018 its attributes.
 ADDED_SINCE_0014 = {
     "lpb_actors": {"credential_custody"},
-    "lpb_jobs": {"started_at", "claims", "claims_given_back"},
+    "lpb_jobs": {"started_at", "claims", "claims_given_back"} | ADDED_SINCE_0017["lpb_jobs"],
 }
 
 

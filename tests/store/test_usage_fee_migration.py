@@ -49,7 +49,7 @@ from livepeer_builder.store import SqlStore, create_engine, current_revision, he
 from livepeer_builder.store import schema as t
 from livepeer_builder.store.migrate import MIGRATIONS_DIR, downgrade
 from livepeer_builder.testing import FakeUsageSource, FixedClock, make_engine
-from tests.store.conftest import make_attempt, make_job
+from tests.store.conftest import ADDED_SINCE_0017, make_attempt, make_job
 from tests.store.test_domain_language_names import interrupted
 
 ALLOCATION = "alloc_1"  # the first allocation the fake provider allots
@@ -114,8 +114,13 @@ async def project(sql: SqlStore, job: Job, clock: FixedClock) -> None:
 
 async def as_the_earlier_release_left_it(engine: AsyncEngine, clock: FixedClock) -> tuple[Job, Job]:
     """A database at revision 0016: a job whose session two rows with a fee past any amount are matched
-    to, projected when the first of them arrived, and a job with ordinary rows and its projection."""
-    await upgrade(engine, BEFORE)
+    to, projected when the first of them arrived, and a job with ordinary rows and its projection.
+
+    The rows are written by this release's store at the head, whose writes reach tables the earlier
+    release did not have, and the database is then taken down to 0016. The revisions after 0017 drop only
+    what they added, and 0017's downgrade changes no row, so what is left is what the earlier release
+    stored."""
+    await upgrade(engine)
     sql = SqlStore(engine)
     job, ordinary = await paid_job(sql, clock, "m-1"), await paid_job(sql, clock, "m-2")
     first = [ON_THE_JOB[0], *ORDINARY, NO_CHARGE]
@@ -124,10 +129,15 @@ async def as_the_earlier_release_left_it(engine: AsyncEngine, clock: FixedClock)
     await project(sql, job, clock)  # one such fee is a number: the projection was stored
     await project(sql, ordinary, clock)
     await sql.apply_usage([ON_THE_JOB[1], *UNCLAIMED], SyncCheckpoint(resume_cursor=None))
+    await downgrade(engine, BEFORE)
     return job, ordinary  # the second row is stored: from here on the job's fees could not be added
 
 
 async def table(engine: AsyncEngine, of: Any, *columns: Any) -> list[tuple[Any, ...]]:
+    """Every row of ``of``, in the columns named, or by default in the columns revision 0017 has: the
+    tests read tables on both sides of the revisions after it."""
+    added = ADDED_SINCE_0017.get(of.name, set())
+    columns = columns or tuple(each for each in of.columns if each.name not in added)
     async with engine.connect() as conn:
         found = await conn.execute(select(*(columns or (of,))).order_by(*of.primary_key.columns))
         return [tuple(row) for row in found]
@@ -198,7 +208,7 @@ async def test_each_such_row_is_set_aside_once_and_an_ordinary_row_and_its_proje
     with caplog.at_level(logging.WARNING):
         await upgrade(database)
 
-    assert await current_revision(database) == head_revision() == "0017"
+    assert await current_revision(database) == head_revision() == "0018"
     assert await table(database, t.usage_rows) == [row for row in before if row[0] in ("u3", "u7")]
     assert await set_aside(database) == REFUSED  # one record each, the replayed one included
     kept_record = await table(database, t.usage_set_aside, t.usage_set_aside.c.id, t.usage_set_aside.c.set_aside_at)  # fmt: skip
@@ -330,8 +340,9 @@ def one_attempt(fee_eth: Any, fee_usd: Any = None) -> list[dict[str, Any]]:
 async def after_retention_took_the_usage_rows(engine: AsyncEngine, clock: FixedClock) -> dict[str, Job]:
     """A database at revision 0016 where usage retention has deleted every usage row, and four jobs
     keep the projection that was computed from theirs. Three hold a fee past any amount: as a sum
-    writes it, as Python writes the fee itself, and in an attempt's fees alone."""
-    await upgrade(engine, BEFORE)
+    writes it, as Python writes the fee itself, and in an attempt's fees alone. Written at the head and
+    taken down to 0016, as ``as_the_earlier_release_left_it`` is."""
+    await upgrade(engine)
     sql = SqlStore(engine)
     jobs = {
         "a sum": await projected_from(sql, clock, 1, PAST_ANY_AMOUNT, "1"),
@@ -350,6 +361,7 @@ async def after_retention_took_the_usage_rows(engine: AsyncEngine, clock: FixedC
             await conn.execute(update(t.cost_projections).where(mine).values(values))
     report = await purge(engine, clock.now() + timedelta(days=1), None, 0)
     assert report.usage_rows_deleted == 5 and await table(engine, t.usage_rows) == []
+    await downgrade(engine, BEFORE)
     return jobs
 
 
@@ -482,7 +494,7 @@ def test_lpb_migrate_prints_the_content_of_each_row_it_removes(tmp_path: Path) -
     done = subprocess.run(  # noqa: S603 - this interpreter, a module of this repository
         command, env=os.environ | {"LPB_DATABASE_URL": url}, capture_output=True, text=True, check=True
     )
-    assert json.loads(done.stdout) == {"revision": "0017"}
+    assert json.loads(done.stdout) == {"revision": "0018"}
     printed = [line.split(": ", 2)[2] for line in done.stderr.splitlines() if "set aside and deleted" in line]
     assert [json.loads(content)["id"] for content in printed] == ["u1", "u2"]
     assert json.loads(printed[0]) | {"synced_at": None} == {

@@ -131,6 +131,7 @@ async def load_jobs(conn: AsyncConnection, rows: Sequence[Any]) -> list[Job]:
                 created_at=row["created_at"],
                 completed_at=row["completed_at"],
                 started_at=row["started_at"],
+                attributes=dict(row["attributes"] or {}),
             )
         )
     return jobs

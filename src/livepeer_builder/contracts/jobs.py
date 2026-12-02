@@ -256,6 +256,9 @@ class Job(Contract):
     # When a worker claimed an async job (ISS-26): its timeout_s counts from here. None while it is queued,
     # and for an immediate job, which starts when it is created.
     started_at: datetime | None = None
+    # The caller's attributes when the job was created (ActorContext.attributes, such as the claims of
+    # LPB_JWT_ATTRIBUTE_CLAIMS): non-secret labels the job's events carry. Never an identity.
+    attributes: dict[str, str] = Field(default_factory=dict)
 
 
 class RunnerReply(Contract):

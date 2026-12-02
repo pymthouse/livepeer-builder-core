@@ -34,9 +34,18 @@ def output(capsys: pytest.CaptureFixture[str]) -> dict[str, object]:
     return dict(json.loads(capsys.readouterr().out))
 
 
+def test_release_usage_events_makes_the_parked_ones_due_again(
+    db: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run("migrate") == 0
+    capsys.readouterr()
+    assert run("release-usage-events") == 0
+    assert output(capsys) == {"released": 0}
+
+
 def test_migrate_and_revision(db: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert run("migrate") == 0
-    assert output(capsys) == {"revision": "0017"}
+    assert output(capsys) == {"revision": "0018"}
     assert run("revision") == 0
     assert output(capsys)["up_to_date"] is True
 
@@ -49,7 +58,7 @@ def test_revision_reports_a_database_that_is_behind(db: Path, capsys: pytest.Cap
 
     asyncio.run(at_first_revision())
     assert run("revision") == 2
-    assert output(capsys) == {"database": "0001", "package_head": "0017", "up_to_date": False}
+    assert output(capsys) == {"database": "0001", "package_head": "0018", "up_to_date": False}
 
 
 def test_backup_verify_and_restore(db: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -82,7 +91,7 @@ def test_gen_secret_key_smoke_and_purge(db: Path, capsys: pytest.CaptureFixture[
     assert len(capsys.readouterr().out.strip()) == 44  # a Fernet key
     assert run("smoke") == 0
     smoke = output(capsys)
-    assert smoke["ok"] is True and smoke["schema_revision"] == "0017"
+    assert smoke["ok"] is True and smoke["schema_revision"] == "0018"
     assert run("purge") == 0
     assert output(capsys) == {"jobs_deleted": 0, "usage_rows_deleted": 0, "results_deleted": 0}  # ISS-26
 

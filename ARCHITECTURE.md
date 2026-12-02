@@ -50,7 +50,7 @@ edge and prints how to fix a violation.
 | Errors | `errors.py` | contracts |
 | Providers | `protocols/` | contracts, errors |
 | Facade | `api.py` (`ActorApi`, `WorkApi`, `ClearinghouseApi`, `EngineApi`) | contracts, errors, protocols |
-| Config | `config.py` | contracts, errors |
+| Config | `config/` | contracts, errors |
 | Service | `services/` | contracts, errors, protocols, config, utils |
 | Repo | `store/` | contracts, errors, protocols, config, utils |
 | Adapters | `adapters/` | contracts, errors, protocols, config, utils |
@@ -92,7 +92,7 @@ engine's role chooses (`LPB_ROLE`, #169), and `create_app` mounts the routes of 
 | `clearinghouse` | The clearinghouse half's routes, on a public and a private listener | Handed to the caller once; none stored (`http/listeners.py`) | Batteries | Nothing | Discovery alone: it runs no jobs (`runtime/engine.py`, `services/admission.py`) |
 
 The role is read in four places and nowhere else: the settings check that the other settings agree with
-it (`config.py`), `payment_defaults` chooses the adapters, `assemble` leaves out what the role does not
+it (`config/`), `payment_defaults` chooses the adapters, `assemble` leaves out what the role does not
 offer and asks for the secret store only where keys are stored, and the listener table mounts its routes
 and says who keeps the keys. What each role needs and refuses is in
 [RELIABILITY.md](docs/RELIABILITY.md#roles).

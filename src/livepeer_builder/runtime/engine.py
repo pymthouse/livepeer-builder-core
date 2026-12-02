@@ -53,6 +53,7 @@ class BuilderEngine:
         self.admission = services.admission
         self.events = services.events
         self.sessions = services.sessions
+        self.usage_events = services.usage_events  # None: the engine sends no job event
         self._own_authenticators = services.own_authenticators  # the deployment's, tried before API keys
         self._resources = resources or contextlib.AsyncExitStack()
         self._stopped = False
@@ -120,6 +121,8 @@ class BuilderEngine:
             self._run_loop(self._retention_loop(), "lpb-retention")
             # after recover_interrupted, which put back the jobs a restart left claimed (ISS-26)
             self._run_loop(self.jobs.worker.run(self._stop), "lpb-async-jobs")
+            if self.usage_events is not None:
+                self._run_loop(self.usage_events.run(self._stop), "lpb-usage-events")
         _LOG.info(
             "engine started",
             extra={
@@ -129,6 +132,7 @@ class BuilderEngine:
                 "api_keys": "on" if self.keys is not None else "off",
                 "own_authenticators": self._own_authenticators,
                 "tenant_desk": "on" if self.payments.tenants is not None else "off",
+                "usage_events": "on" if self.usage_events is not None else "off",
             },
         )
 
@@ -176,6 +180,9 @@ class BuilderEngine:
             running_jobs=self.admission.running,
             queued_jobs=self.jobs.worker.queued_jobs,
             oldest_queued_s=self.jobs.worker.oldest_queued_s,
+            usage_events_at=None if self.usage_events is None else self.usage_events.last_sent_at,
+            usage_events_error=None if self.usage_events is None else self.usage_events.last_error,
+            usage_events_parked=None if self.usage_events is None else self.usage_events.parked,
             version=package_version(),
         )
 

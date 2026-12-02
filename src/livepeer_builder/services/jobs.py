@@ -356,4 +356,5 @@ class JobService:
             usage=None,
             created_at=self._clock.now(),
             completed_at=None,
+            attributes=dict(actor.attributes),
         )
