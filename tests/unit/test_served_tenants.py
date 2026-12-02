@@ -168,3 +168,29 @@ async def test_a_forgotten_tenant_is_served_no_more(arrangement: Arrangement) ->
         f"{SERVED}/{house.two.id}/actors/carol/allocation", json=ALLOT, headers=house.enterprise_admin
     )
     assert unserved.status_code == 402, unserved.text
+
+
+async def test_an_allotment_asked_again_answers_the_same_allocation(arrangement: Arrangement) -> None:
+    """PymtHouse allots on first need under one reference per tenant and actor, and asks again after a lost
+    answer: the repeat answers the allocation the first made, and allots nothing more."""
+    house = arrangement
+    await serve_two(house)
+    first = await carol_of_two(house)
+    again = await house.work.post(
+        f"{SERVED}/{house.two.id}/actors/carol/allocation", json=ALLOT, headers=house.enterprise_admin
+    )
+    assert again.status_code in (200, 201), again.text
+    assert again.json()["allocation_id"] == first
+    assert [held for held, _, _ in house.provider.keys.values()].count(first) == 1
+
+
+async def test_the_home_tenant_is_allotted_through_the_same_route(arrangement: Arrangement) -> None:
+    """The engine's own tenant is served without a registration, so its actors are allotted at the same
+    path as a registered tenant's."""
+    house = arrangement
+    body = {"amount": {"amount": "0", "currency": "USD"}, "operation_ref": "allot-dave"}
+    allotted = await house.work.post(
+        f"{SERVED}/{house.one.id}/actors/dave/allocation", json=body, headers=house.enterprise_admin
+    )
+    assert allotted.status_code == 201, allotted.text
+    assert allotted.json()["tenant_id"] == house.one.id and allotted.json()["actor_id"] == "dave"
