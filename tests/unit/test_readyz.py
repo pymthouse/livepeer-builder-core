@@ -189,6 +189,9 @@ async def test_readyz_without_a_credential_serves_codes_not_exception_text(
         "queued_jobs",  # a count, and the age of the oldest in seconds (ISS-26)
         "oldest_queued_s",
         "running_jobs",
+        "usage_events_at",  # job events: when the sink last took a batch, the last failure's code and
+        "usage_events_error",  # the count of parked events, all null when the engine sends none
+        "usage_events_parked",
         "version",
     }  # no allocation_mode: per_actor is the only one (D82, #162)
     assert health["running_jobs"] == 0

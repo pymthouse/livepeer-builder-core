@@ -106,6 +106,7 @@ erDiagram
         datetime started_at
         integer claims
         integer claims_given_back
+        json attributes
     }
     lpb_operations {
         string tenant_id PK
@@ -134,6 +135,16 @@ erDiagram
         text ciphertext
         datetime created_at
     }
+    lpb_usage_events {
+        string id PK
+        string kind
+        string job_id FK
+        datetime created_at
+        integer attempts
+        datetime next_attempt_at
+        datetime sent_at
+        string parked
+    }
     lpb_usage_rows {
         string id PK
         string event_id
@@ -158,6 +169,7 @@ erDiagram
     }
     lpb_attempts ||--o{ lpb_payment_sessions : "attempt_number, job_id"
     lpb_jobs ||--o{ lpb_attempts : "job_id"
+    lpb_jobs ||--o{ lpb_usage_events : "job_id"
     lpb_jobs ||--o| lpb_cost_projections : "job_id"
     lpb_jobs ||--o| lpb_job_requests : "job_id"
     lpb_jobs ||--o| lpb_job_results : "job_id"
@@ -300,6 +312,7 @@ Indexes:
 | `started_at` | DATETIME | yes |  |
 | `claims` | INTEGER | no |  |
 | `claims_given_back` | INTEGER | no |  |
+| `attributes` | JSON | yes |  |
 
 Indexes:
 
@@ -347,6 +360,24 @@ Indexes:
 | `ref` | VARCHAR(64) | no | PK |
 | `ciphertext` | TEXT | no |  |
 | `created_at` | DATETIME | no |  |
+
+## `lpb_usage_events`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(64) | no | PK |
+| `kind` | VARCHAR(16) | no |  |
+| `job_id` | VARCHAR(36) | no | FK |
+| `created_at` | DATETIME | no |  |
+| `attempts` | INTEGER | no |  |
+| `next_attempt_at` | DATETIME | yes |  |
+| `sent_at` | DATETIME | yes |  |
+| `parked` | VARCHAR(64) | yes |  |
+
+Indexes:
+
+- `lpb_usage_events_due` (sent_at, parked, created_at)
+- `lpb_usage_events_job` (job_id)
 
 ## `lpb_usage_rows`
 

@@ -24,6 +24,7 @@ from livepeer_builder.adapters.jwt import JwtBearerAuthenticator
 from livepeer_builder.adapters.runner_call import SdkRunnerStream
 from livepeer_builder.adapters.sdk import HttpDiscoverySource, SdkRunnerTransport
 from livepeer_builder.adapters.secrets import EncryptedDbSecretStore, RoutingSecretStore
+from livepeer_builder.adapters.usage_sink import CloudEventsSink
 from livepeer_builder.contracts import (
     ActorAllocation,
     ActorContext,
@@ -87,6 +88,8 @@ DEFAULTS: dict[str, tuple[type, ...]] = {
     "ActorCommandRepo": (SqlStore,),
     "UsageOnceRepo": (SqlStore,),
     "UsageSetAsideRepo": (SqlStore,),
+    "UsageEventRepo": (SqlStore,),
+    "UsageEventSink": (CloudEventsSink,),
     "CostSnapshot": (SqlCostSnapshot,),
     "AllocationCostSnapshot": (SqlCostSnapshot,),
     "Clock": (SystemClock,),

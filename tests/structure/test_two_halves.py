@@ -55,7 +55,7 @@ from livepeer_builder import EngineSettings, api, protocols
 from livepeer_builder.http import listeners
 from livepeer_builder.http.clearinghouse import mount_clearinghouse_routes
 from livepeer_builder.http.work import mount_work_routes
-from livepeer_builder.protocols import clearinghouse, conditional_writes, persistence
+from livepeer_builder.protocols import clearinghouse, conditional_writes, persistence, usage_events
 from livepeer_builder.runtime import payment_defaults
 from livepeer_builder.services.costs import CostService, CostSyncWorker
 from livepeer_builder.services.dispatch import Dispatcher
@@ -85,6 +85,8 @@ WORK = {
     "services/streams.py",
     "services/usage_intake.py",
     "services/usage_reports.py",
+    "services/usage_event_shapes.py",  # what each job event says (job events)
+    "services/usage_events.py",  # the publisher of job events
     "http/job_handles.py",  # an async job's result and its cancel (ISS-26)
     "http/own_allocations.py",  # an enterprise engine's allotment of its own tenant's actors (T41)
     "http/streaming.py",
@@ -187,6 +189,8 @@ NOT_PAYMENTS = {
     "StoreMaintenance",
     "EventFeed",
     "SessionManager",
+    "UsageEventRepo",  # the outbox of job events: what the engine tells a sink about the jobs it ran
+    "UsageEventSink",
 }
 FIVE = (
     "The work half reaches payments only through five ports: signing inside RunnerTransport, "
@@ -268,7 +272,7 @@ def protocol_names(relative: str) -> set[str]:
 def declared_protocols() -> set[str]:
     return {
         name
-        for module in (protocols, clearinghouse, conditional_writes, persistence)
+        for module in (protocols, clearinghouse, conditional_writes, persistence, usage_events)
         for name, value in vars(module).items()
         if isinstance(value, type)
         and getattr(value, "_is_protocol", False)

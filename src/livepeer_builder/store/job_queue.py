@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from livepeer_builder.contracts import ActorContext, Failure, Job, JobRequest, JobState, ResultRef
 from livepeer_builder.errors import NoCapacity
 from livepeer_builder.store import schema as t
+from livepeer_builder.store import usage_events
 from livepeer_builder.store.rows import load_jobs
 
 QUEUED, RUNNING = "queued", "running"
@@ -106,11 +107,15 @@ async def end_running(
     claim: int | None = None,
 ) -> bool:
     """``running`` to an ended state, and the stored request deleted. ``False`` when it was not running,
-    or not under ``claim`` when one is named."""
+    or not under ``claim`` when one is named. A job that ends ``succeeded`` owes its ``delivered`` event,
+    in the same transaction (``store/usage_events.py``)."""
     which = t.jobs.c.id == str(job_id)
     if claim is not None:
         which = and_(which, t.jobs.c.claims == claim)
-    return await _end(conn, which, RUNNING, state, failure, result, completed_at) == 1
+    ended = await _end(conn, which, RUNNING, state, failure, result, completed_at) == 1
+    if ended and state == "succeeded":
+        await usage_events.owe(conn, job_id, "delivered", completed_at)
+    return ended
 
 
 async def _end(

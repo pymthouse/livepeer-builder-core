@@ -24,6 +24,7 @@ import enum
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Final
 
 from livepeer_builder.adapters.auth import ApiKeyAuthenticator, AuthenticatorChain
@@ -49,9 +50,11 @@ from livepeer_builder.protocols import (
     SessionManager,
     SignerProbe,
     TenantUsageSource,
+    UsageEventSink,
     UsageSource,
 )
 from livepeer_builder.runtime.payment_defaults import payment_defaults
+from livepeer_builder.runtime.usage_events import default_usage_sink, usage_publisher
 from livepeer_builder.services.admission import AdmissionLimiter
 from livepeer_builder.services.async_jobs import AsyncJobWorker, AsyncLimits
 from livepeer_builder.services.costs import CostService, CostSyncWorker
@@ -69,6 +72,7 @@ from livepeer_builder.services.sightings import SightingRecorder
 from livepeer_builder.services.streams import StreamLimits
 from livepeer_builder.services.tenant_usage import TenantUsage
 from livepeer_builder.services.tenants import TenantDesk
+from livepeer_builder.services.usage_events import UsageEventPublisher
 from livepeer_builder.services.wallet import Wallet
 
 _LOG = logging.getLogger(__name__)
@@ -119,6 +123,7 @@ class EngineParts:
     # None is the engine's own, the payment key in its secret store and the allowance at its provider.
     credentials: CredentialResolver | None = None
     allowances: AllowanceReader | None = None
+    usage_sink: UsageEventSink | None = None  # None: no job event is sent (LPB_USAGE_EVENTS_URL)
 
 
 @dataclass(frozen=True)
@@ -140,6 +145,7 @@ class EngineSupply:
     sessions: SessionManager | _Unset = UNSET
     credentials: CredentialResolver | _Unset | None = UNSET
     allowances: AllowanceReader | _Unset | None = UNSET
+    usage_sink: UsageEventSink | _Unset | None = UNSET
 
 
 Decorate = Callable[[EngineParts], EngineParts]
@@ -211,6 +217,7 @@ async def default_parts(
         sessions=_supplied(supply.sessions, ReservedSessions),
         credentials=_supplied(supply.credentials, defaults.credentials),
         allowances=_supplied(supply.allowances, defaults.allowances),
+        usage_sink=_supplied(supply.usage_sink, lambda: default_usage_sink(settings, partial(own, stack))),
     )
 
 
@@ -289,6 +296,7 @@ class EngineServices:
     events: EventFeed
     sessions: SessionManager
     own_authenticators: int  # the deployment's, tried before API keys
+    usage_events: UsageEventPublisher | None = None  # None: the engine sends no job event
 
 
 def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
@@ -402,6 +410,7 @@ def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
         events=parts.events,
         sessions=parts.sessions,
         own_authenticators=len(parts.authenticators),
+        usage_events=usage_publisher(settings, parts.store, parts.usage_sink, parts.clock),
     )
 
 

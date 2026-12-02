@@ -662,6 +662,55 @@ packaged SQL store has it. With a supplied store without it, the engine checks t
 calls `set_usage`, which updates unconditionally: a repeat is answered as in the table, but two reports
 at the same moment can still both succeed, the later write replacing the earlier, as before.
 
+## Job events
+
+An engine that runs jobs can tell a billing system about each job it ran, as it happens. It sends two
+CloudEvents 1.0 per job at most, in batches, to the sink named by `LPB_USAGE_EVENTS_URL`
+([configuration](../RELIABILITY.md#configuration)), or to a sink the deployment supplies
+(`EngineSupply.usage_sink`, a `UsageEventSink`). The engine carries no prices: each event gives a
+quantity or the wholesale cost, and the billing system prices it. With OpenMeter as the sink, a meter
+counts or sums an event's data, and a merchant's rate card prices the meter.
+
+| Type | When | `time` | `data` |
+| --- | --- | --- | --- |
+| `livepeer.job.delivered` | The job ended `succeeded` | the job's end | `DeliveredJob`: the job, its tenant, actor and `attributes`, the app, capability, model and mode, `duration_ms` from its start (its claim, for an async job) to its end, the number of runner calls, the runner that delivered, and the job's measured usage when it was reported by then |
+| `livepeer.job.cost` | The job's cost was first stored `observed`, for a failed job too | when its cost was first observed | `JobCostReport`: the same job fields, its state, its cost status, `fees`, `billable` (the delivered attempts only, D52) and the fees by cost class. Money is an exact decimal sent as a string; a USD fee the provider did not price is `null`, never zero |
+
+**Identity.** An event's `id` is `job/<job id>/delivered` or `job/<job id>/cost`, and its `source` is
+`LPB_ENGINE_ID`. Both are the same on every send, so a sink that drops repeats by `id` and `source`, as
+OpenMeter does, counts each event once. `subject` is the value of the job attribute
+`LPB_USAGE_EVENTS_SUBJECT_ATTRIBUTE` names (for example `billing_subject`, the payer's customer at the
+billing system), or the job's actor.
+
+**Attributes.** A job keeps the caller's `ActorContext.attributes` from when it was created
+(`Job.attributes`). With JWT bearer, `LPB_JWT_ATTRIBUTE_CLAIMS` says which claims of the token they are
+([access.md](access.md#jwt-bearer)). An engine API key carries none, so its jobs' events name the actor
+alone.
+
+**Delivery: at least once, and never lost.** The event is recorded in the transaction that ends the job,
+or that first stores its observed cost, in the outbox table `lpb_usage_events`. No event is recorded
+twice, and a job that ended before revision 0018 owes none. Every event is recorded whether or not a sink
+is set: a sink set later receives what the engine kept, from the oldest. The engine reads the outbox and
+builds each event from the job and its cost as stored then.
+
+- A batch the sink took (any 2xx) is marked sent.
+- A batch it could not take now (no answer, a timeout, 408, 429, a 5xx, or any error a supplied sink
+  raises) is sent again later, after `LPB_USAGE_EVENTS_INTERVAL_S` doubled on each failure, up to five
+  minutes.
+- A batch it refused (any other status) is sent again one event at a time. An event refused on its own
+  is parked with the status as its reason, and is not sent again until an operator runs
+  `lpb release-usage-events`. A refusal never holds up the other events.
+
+`/readyz` shows when the sink last took a batch (`usage_events_at`), the last pass's failure as a code
+(`usage_events_error`: `unavailable`, `refused` or `store_error`) and the number of parked events
+(`usage_events_parked`). The failure's text is logged (`usage_events.deferred`, `usage_events.parked`,
+`usage_events.store_failed`). Events are deleted with their job by the job retention
+([persistence.md](persistence.md#retention)), sent or not.
+
+**Limits.** The cost event is sent once, when the cost is first observed. A later correction of that cost
+(`corrected`) is in the job's cost read and in reconciliation, not in a second event. The delivered event
+carries the job's measured usage only when it was reported before the event was sent.
+
 ## Async jobs
 
 A job that outlives the request that created it (D69, ISS-26). `jobs.submit(actor, request)` with

@@ -1,8 +1,8 @@
 """Configurable retention (docs/contracts/persistence.md#retention).
 
 - Completed jobs (``succeeded``/``failed``) older than ``retention_jobs_days`` are deleted with their
-  attempts, payment sessions and cost projections. ``uncertain`` jobs are kept until an operator resolves
-  them, because they may hold charges that still need reconciling.
+  attempts, payment sessions, cost projections and job events, sent or not. ``uncertain`` jobs are kept
+  until an operator resolves them, because they may hold charges that still need reconciling.
 - Cached usage rows older than ``retention_usage_days`` are deleted. Batteries remains the
   authoritative ledger; the engine copy is a cache for attribution.
 Both default to keeping everything.
@@ -43,6 +43,7 @@ async def purge(
                 await conn.execute(delete(t.cost_projections).where(t.cost_projections.c.job_id.in_(chunk)))
                 await conn.execute(delete(t.job_results).where(t.job_results.c.job_id.in_(chunk)))
                 await conn.execute(delete(t.job_requests).where(t.job_requests.c.job_id.in_(chunk)))
+                await conn.execute(delete(t.usage_events).where(t.usage_events.c.job_id.in_(chunk)))
                 await conn.execute(delete(t.jobs).where(t.jobs.c.id.in_(chunk)))
             jobs_deleted = len(ids)
         if usage_days is not None:

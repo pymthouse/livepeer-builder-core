@@ -45,6 +45,7 @@ from livepeer_builder.contracts.health import (
     ProbeOutcome,
     PurgeReport,
     Role,
+    UsageEventsFailureCode,
 )
 from livepeer_builder.contracts.jobs import (
     Attempt,
@@ -105,12 +106,22 @@ from livepeer_builder.contracts.payments import (
     WalletReport,
 )
 from livepeer_builder.contracts.reserved import EngineEvent, EventPage, Session, SessionRequest
+from livepeer_builder.contracts.usage_events import (
+    USAGE_EVENT_TYPES,
+    DeliveredJob,
+    JobCostReport,
+    UsageEvent,
+    UsageEventEntry,
+    UsageEventKind,
+    usage_event_id,
+)
 
 __all__ = [
     "CREDENTIAL_CUSTODIES",
     "DEFAULT_ACTOR_PERMISSIONS",
     "OPERATION_REPLAYED",
     "OPERATION_RESUMED",
+    "USAGE_EVENT_TYPES",
     "AccessKey",
     "ActorAllocation",
     "ActorContext",
@@ -133,6 +144,7 @@ __all__ = [
     "CredentialKind",
     "Currency",
     "DeliveredAllocation",
+    "DeliveredJob",
     "DiscoverySnapshot",
     "EngineEvent",
     "EngineHealth",
@@ -149,6 +161,7 @@ __all__ = [
     "IssuedKey",
     "Job",
     "JobCost",
+    "JobCostReport",
     "JobRequest",
     "JobResult",
     "JobState",
@@ -199,10 +212,15 @@ __all__ = [
     "TenantStatus",
     "TopUpRequest",
     "UnspentGrants",
+    "UsageEvent",
+    "UsageEventEntry",
+    "UsageEventKind",
+    "UsageEventsFailureCode",
     "UsagePage",
     "UsageRow",
     "WalletReport",
     "add_fees",
     "billable_fees",
     "reason_fits",
+    "usage_event_id",
 ]

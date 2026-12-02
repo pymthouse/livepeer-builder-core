@@ -24,7 +24,7 @@ from livepeer_builder.contracts import (
     SyncCheckpoint,
     UsageRow,
 )
-from livepeer_builder.store import actors, cost_reads
+from livepeer_builder.store import actors, cost_reads, usage_events
 from livepeer_builder.store import schema as t
 from livepeer_builder.store.job_queue import SqlJobQueue
 from livepeer_builder.store.jobs import SqlJobs
@@ -39,6 +39,7 @@ from livepeer_builder.store.matching import (
 from livepeer_builder.store.migrate import upgrade
 from livepeer_builder.store.operations import SqlOperations
 from livepeer_builder.store.rows import chunks, insert_once, load_jobs
+from livepeer_builder.store.usage_events import SqlUsageEvents
 
 _LOG = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ def create_engine(url: str) -> AsyncEngine:
     return engine
 
 
-class SqlStore(SqlJobs, SqlJobQueue, SqlKeys, SqlOperations, actors.SqlActorCommands):
+class SqlStore(SqlJobs, SqlJobQueue, SqlKeys, SqlOperations, actors.SqlActorCommands, SqlUsageEvents):
     def __init__(self, engine: AsyncEngine) -> None:
         self.engine = engine
         self.maintenance = SqlMaintenance(engine)
@@ -217,7 +218,9 @@ class SqlStore(SqlJobs, SqlJobQueue, SqlKeys, SqlOperations, actors.SqlActorComm
     async def save_projection(self, cost: JobCost, *, evidence_version: int) -> None:
         """Store the cost computed from ``evidence_version``. Never replaces one computed from newer evidence
         (a slower concurrent sync). Two syncs may store a job's first projection at once: one row is kept,
-        from the newer evidence of the two, and neither write fails."""
+        from the newer evidence of the two, and neither write fails. A cost stored ``observed`` or
+        ``corrected`` owes the job's cost event, in the same transaction and once
+        (``store/usage_events.py``)."""
         values = {
             "status": cost.status,
             "fee_eth": str(cost.fees.fee_eth),
@@ -232,12 +235,16 @@ class SqlStore(SqlJobs, SqlJobQueue, SqlKeys, SqlOperations, actors.SqlActorComm
         not_newer = t.cost_projections.c.evidence_version <= evidence_version
         over_an_older = update(t.cost_projections).where(key, not_newer).values(values)
         async with self.engine.begin() as conn:
-            if (await conn.execute(over_an_older)).rowcount:
-                return
-            first = insert_once(conn, t.cost_projections).values(job_id=str(cost.job_id), **values)
-            if not (await conn.execute(first)).rowcount:
+            stored = (await conn.execute(over_an_older)).rowcount
+            if not stored:
+                first = insert_once(conn, t.cost_projections).values(job_id=str(cost.job_id), **values)
+                stored = (await conn.execute(first)).rowcount
+            if not stored:
                 # A projection is there: a newer one, or one another sync stored since this one looked.
-                await conn.execute(over_an_older)
+                stored = (await conn.execute(over_an_older)).rowcount
+            if stored and cost.status in ("observed", "corrected"):  # the job's cost event, owed once
+                observed_at = cost.first_observed_at or datetime.now(UTC)
+                await usage_events.owe(conn, cost.job_id, "cost", observed_at)
 
     # -- secrets --------------------------------------------------------------------------------------
 

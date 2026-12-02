@@ -66,6 +66,7 @@ CONFINED: dict[str, tuple[str, ...]] = {
         "adapters/sdk.py",
         "adapters/clearinghouse_wire.py",
         "adapters/payment_probes.py",  # `lpb payments check`: GET requests only
+        "adapters/usage_sink.py",  # job events to a CloudEvents sink (LPB_USAGE_EVENTS_URL)
     ),
     "jwt": ("adapters/jwt.py",),
     "cryptography": ("adapters/secrets.py",),

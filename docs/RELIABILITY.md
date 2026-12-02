@@ -52,6 +52,10 @@ release ([what changes](contracts/index.md#upgrading-to-the-domain-language-name
 | `LPB_JWT_NAME_CLAIM` | `preferred_username` | The person's display name, recorded on first sign-in for the operator's actor list (D48); empty turns it off |
 | `LPB_JWT_ADMIN_READ_SCOPE` | unset | Makes an auditor, a read-only admin, for example a dashboard's service account; the admin scope wins when both are present. Like the admin scope, it may not be an operation, a standard OpenID scope, or the admin scope itself |
 | `LPB_JWT_LEEWAY_S` | `30` | Clock skew allowed on `exp` and `nbf` |
+| `LPB_JWT_ATTRIBUTE_CLAIMS` | unset | The claims a job keeps of its caller's token, as `name=claim` pairs separated by commas, such as `client_id=azp,external_user_id=sub` ([access.md](contracts/access.md#jwt-bearer)). Each name starts with a letter or `_` and has at most 64 letters, digits, `_`, `.` or `-`, once each |
+| `LPB_USAGE_EVENTS_URL`, `LPB_USAGE_EVENTS_TOKEN` | unset | Where an engine that runs jobs POSTs its [job events](contracts/engine.md#job-events), as batches of CloudEvents, and the bearer it sends (a secret; refused without the URL). The URL is `http://` or `https://` with a host and no userinfo, query or fragment, such as OpenMeter's `https://openmeter.cloud/api/v1/events`. Unset, no event is sent, and each is still recorded in the database: a sink set later receives the ones the engine kept |
+| `LPB_USAGE_EVENTS_SUBJECT_ATTRIBUTE` | unset | The job attribute whose value is each event's `subject`, such as `billing_subject`. Unset, or a job without it: the job's actor |
+| `LPB_USAGE_EVENTS_BATCH_SIZE`, `LPB_USAGE_EVENTS_INTERVAL_S`, `LPB_USAGE_EVENTS_TIMEOUT_S` | `100`, `5`, `10` | Events per POST (1 to 1000); how often the outbox is read when the last batch was not full, and the first step of the backoff after a failure (doubling, up to 5 minutes); each POST's timeout |
 | `LPB_HTTP_HOST`, `LPB_HTTP_PORT`, `LPB_LOG_JSON` | `127.0.0.1`, `8080`, `true` | Service and logging. With a private listener, this address is the public listener |
 | `LPB_CLEARINGHOUSE_URL`, `LPB_CLEARINGHOUSE_TOKEN`, `LPB_CLEARINGHOUSE_TENANT_ID` | unset | The payment clearinghouse of an engine in its `work` role (D84, #168, #169): the address of its public listener (a scheme, a host and an optional port, and nothing after them), the tenant admin key (a secret) and the tenant's id. Required with `LPB_ROLE=work`, set together, and refused at startup with any other role or beside a Batteries setting. Allotment, the allowance and usage then reach the clearinghouse, and `LPB_DISCOVERY_URL` defaults to its runner list ([payments.md](contracts/payments.md#the-remote-adapters)). `LPB_SIGNER_URL` names the clearinghouse's published signer, where the engine signs itself; unset, the engine does not pay. `LPB_SECRET_KEY` is still required: the engine keeps the key each allotment and rotation hands over |
 | `LPB_CLEARINGHOUSE_TIMEOUT_S` | `20` | Each request to the clearinghouse. `LPB_OPERATION_STALE_S` must be at least six times it: a command is cancelled at half the stale window, and the longest one makes three calls to the clearinghouse ([payments.md](contracts/payments.md#the-remote-adapters)) |
@@ -163,7 +167,10 @@ engine, so a health check may use either. The log line `http.listeners_bound` na
 Health is reported by `GET /readyz` (and `engine.health()`): the engine's role (#169), discovery
 freshness and errors, the last cost sync, its error and the count of usage rows it has set aside
 (`cost_sync_set_aside`), running jobs, the async jobs waiting (`queued_jobs`) and how long the oldest
-has waited in seconds (`oldest_queued_s`, `null` when none waits; ISS-26), and the version. Alert on
+has waited in seconds (`oldest_queued_s`, `null` when none waits; ISS-26), the job events (when the
+sink last took a batch, `usage_events_at`; the last failure's code, `usage_events_error`; and how many
+events the sink refused and wait for an operator, `usage_events_parked`; all `null` when the engine
+sends none, [job events](contracts/engine.md#job-events)), and the version. Alert on
 `oldest_queued_s`, not on the depth of the queue: a deep queue that drains is healthy, and one old
 job means nothing is being claimed. Both numbers are the worker's last count, read without a database
 call: a count under way when a job is queued is not kept, so for a moment they may say more than the

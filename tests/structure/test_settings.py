@@ -13,7 +13,7 @@ from livepeer_builder import EngineSettings
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "livepeer_builder"
 ENV_NAMES = {"environ", "environb", "getenv", "getenvb", "putenv", "unsetenv"}
-ALLOWED = {SRC / "config.py"}
+ALLOWED = {SRC / "config" / "__init__.py"}
 # The settings of the per_application mode, and the one D74 planned and D82 replaced before it was built.
 NOT_SETTINGS = ("allocation_mode", "shared_payment_key", "shared_allocation_id", "payment_operation")
 
@@ -45,7 +45,7 @@ def test_only_config_reads_the_environment() -> None:
         for line in env_reads(path)
     ]
     assert not offenders, (
-        "Settings are values: read the environment only in EngineSettings.from_env (config.py) "
+        "Settings are values: read the environment only in EngineSettings.from_env (config/__init__.py) "
         f"and pass EngineSettings in. Environment access found at: {offenders}"
     )
 

@@ -198,6 +198,14 @@ like a source checkout. Version table: `lpb_alembic_version`.
   database back to 0016 and migrate again: the step back changes no row, and the revision then runs
   again (`lpb` has no command for the step back;
   `livepeer_builder.store.migrate.downgrade(engine, "0016")` makes it).
+- **0018, job events:** it adds `lpb_jobs.attributes`, what a job kept of its caller's credential
+  (null for every job already stored), and the table `lpb_usage_events`, the outbox of
+  [job events](engine.md#job-events): one row per event the engine owes its sink, written in the
+  transaction that ends the job or first stores its observed cost, with when it was sent, when it is
+  due again and why the sink refused it. It changes no existing row, and no event is owed for a job
+  that ended before it. A downgrade drops the table, with any event not sent yet, and the column; the
+  release at 0017 reads neither. Replicas may be replaced one at a time across it, but a process of the
+  earlier release records no event for a job it ends or a cost it observes.
 - **Drift:** `tests/store/test_durability.py::test_migrations_match_the_schema` fails if `schema.py`
   and the migrations disagree.
 - **Retained records:** `test_upgrade_preserves_records_written_at_each_revision` writes rows at
@@ -207,7 +215,7 @@ like a source checkout. Version table: `lpb_alembic_version`.
 
 | Setting | Effect | Default |
 | --- | --- | --- |
-| `LPB_RETENTION_JOBS_DAYS` | Deletes `succeeded`/`failed` jobs (attempts, payment sessions, projections, and an async job's stored result and any request left beside it) completed before the cutoff. **`uncertain` jobs are kept** until resolved, and `queued` and `running` ones are never taken | keep forever |
+| `LPB_RETENTION_JOBS_DAYS` | Deletes `succeeded`/`failed` jobs (attempts, payment sessions, projections, job events sent or not, and an async job's stored result and any request left beside it) completed before the cutoff. **`uncertain` jobs are kept** until resolved, and `queued` and `running` ones are never taken | keep forever |
 | `LPB_RETENTION_USAGE_DAYS` | Deletes cached Batteries usage rows older than the cutoff | keep forever |
 | `LPB_RETENTION_RESULTS_DAYS` | Gives an async job's stored result an `expires_at` that many days after the job ended (ISS-26). The purge deletes the bytes once it has passed, and the result route answers 410 from that moment, purged or not. The job and its `ResultRef` stay until `LPB_RETENTION_JOBS_DAYS` takes the job. In code, `retention_results_days=None` keeps a result as long as its job | 7 days (D69 (6)) |
 

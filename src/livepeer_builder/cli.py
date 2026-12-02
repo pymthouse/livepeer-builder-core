@@ -68,6 +68,7 @@ def _parser() -> argparse.ArgumentParser:
     restore_cmd.add_argument("--yes", action="store_true", help="confirm overwriting the database")
     command("verify", _verify, "integrity-check a backup").add_argument("file", type=Path)
     command("purge", _purge, "apply configured retention now")
+    command("release-usage-events", _release_usage_events, "send again the job events the sink refused")
     command("bootstrap-admin", _bootstrap, "issue the first admin key").add_argument(
         "--label", default="bootstrap"
     )
@@ -162,6 +163,13 @@ async def _verify(args: argparse.Namespace) -> None:
 async def _purge(_: argparse.Namespace) -> None:
     async with _built_engine(_settings_that_allot_nothing()) as engine:
         _emit((await engine.purge()).model_dump())
+
+
+async def _release_usage_events(_: argparse.Namespace) -> None:
+    """The job events the sink refused are due again: for an operator who fixed what it refused. The
+    running engine sends them on its next pass (docs/contracts/engine.md#job-events)."""
+    async with _open_store() as store:
+        _emit({"released": await store.release_parked_usage_events()})
 
 
 async def _bootstrap(args: argparse.Namespace) -> None:

@@ -13,6 +13,11 @@ from livepeer_builder.contracts.payments import TenantGrant
 Role = Literal["both", "work", "clearinghouse"]
 
 
+# What /readyz says of the last failure to send job events (docs/contracts/engine.md#job-events): the sink
+# did not take a batch now, it refused an event, or the engine could not read or mark its own outbox.
+UsageEventsFailureCode = Literal["unavailable", "refused", "store_error"]
+
+
 class EngineHealth(Contract):
     role: Role = "both"  # the role this engine runs in (#169)
     ready: bool
@@ -30,6 +35,12 @@ class EngineHealth(Contract):
     # Counted when a job is submitted or cancelled and at each step of the worker.
     queued_jobs: int = 0
     oldest_queued_s: float | None = None
+    # Job events (docs/contracts/engine.md#job-events), all None when the engine sends none: when the sink
+    # last took a batch, the last failure's code, and how many events the sink refused and wait for an
+    # operator. Alert on the parked count and on an old usage_events_at while jobs run.
+    usage_events_at: datetime | None = None
+    usage_events_error: UsageEventsFailureCode | None = None
+    usage_events_parked: int | None = None
     version: str
 
 

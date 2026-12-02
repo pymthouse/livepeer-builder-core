@@ -65,5 +65,6 @@ left open is in [milestones.md](product-specs/milestones.md#carried-forward-to-m
 | --- | --- | --- |
 | ISS-31 The payment clearinghouse (P1 to P8, #162 to #169) | [completed/iss-31-payment-clearinghouse.md](exec-plans/completed/iss-31-payment-clearinghouse.md) | Mike |
 | ISS-26 Asynchronous jobs and durable recovery handles | [completed/iss-26-async-jobs.md](exec-plans/completed/iss-26-async-jobs.md) | John (Mike reviews) |
+| Job events to a CloudEvents sink (PymtHouse's OpenMeter export, Part 2) | [active/job-events.md](exec-plans/active/job-events.md) | John (Mike reviews) |
 
 Nothing closes without Mike's review. Josh reviews engine code.
