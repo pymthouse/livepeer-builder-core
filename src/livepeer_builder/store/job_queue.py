@@ -114,7 +114,7 @@ async def end_running(
         which = and_(which, t.jobs.c.claims == claim)
     ended = await _end(conn, which, RUNNING, state, failure, result, completed_at) == 1
     if ended and state == "succeeded":
-        await usage_events.owe(conn, job_id, "delivered", completed_at)
+        await usage_events.owe_delivered(conn, job_id, completed_at)
     return ended
 
 

@@ -47,7 +47,10 @@ async def test_a_batch_is_one_post_of_cloudevents_with_the_bearer() -> None:
     assert (request.method, str(request.url)) == ("POST", URL)
     assert request.headers["content-type"] == BATCH_CONTENT_TYPE
     assert request.headers["authorization"] == f"Bearer {TOKEN}"
-    assert [event["id"] for event in json.loads(request.content)] == [event.id for event in events]
+    sent = json.loads(request.content)
+    assert [event["id"] for event in sent] == [event.id for event in events]
+    assert "null" not in request.content.decode()  # OpenMeter refuses a null: a field without one is left out
+    assert "capability" not in sent[0]["data"] and sent[0]["data"]["app"] == "x"
     await sink.send([])  # nothing to send: no request
     assert len(seen) == 1
     await sink.aclose()

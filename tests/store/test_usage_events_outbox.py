@@ -68,7 +68,7 @@ async def test_a_job_that_ends_succeeded_owes_one_delivered_event(store: SqlStor
     assert (entry.job_id, entry.kind, entry.attempts) == (job.id, "delivered", 0)
 
 
-async def test_a_cost_owes_its_event_when_first_stored_observed_and_once(
+async def test_a_cost_owes_its_event_when_first_stored_observed_and_a_correction_its_difference(
     store: SqlStore, clock: FixedClock
 ) -> None:
     job = await a_running_job(store, clock)
@@ -77,9 +77,20 @@ async def test_a_cost_owes_its_event_when_first_stored_observed_and_once(
     await store.save_projection(pending, evidence_version=0)
     assert await owed(store) == []
     await store.save_projection(observed(job.id, clock), evidence_version=1)
-    await store.save_projection(observed(job.id, clock, "corrected"), evidence_version=2)
+    await store.save_projection(observed(job.id, clock, "corrected"), evidence_version=2)  # same figures
     await store.save_projection(observed(job.id, clock), evidence_version=1)  # older evidence: not stored
     assert await owed(store) == [(f"job/{job.id}/cost", "cost")]
+
+    grown = Fees(fee_eth=Decimal("0.35"), fee_usd=None, row_count=3)
+    corrected = observed(job.id, clock, "corrected").model_copy(update={"fees": grown, "billable": grown})
+    await store.save_projection(corrected, evidence_version=3)
+    await store.save_projection(corrected, evidence_version=4)  # nothing changed again
+    assert await owed(store) == [(f"job/{job.id}/cost", "cost"), (f"job/{job.id}/cost/2", "cost")]
+    first, second = await store.due_usage_events(clock.now(), 10)
+    assert (first.revision, second.revision) == (1, 2)
+    assert second.figures is not None and second.figures.fees == Fees(
+        fee_eth=Decimal("0.25"), fee_usd=None, row_count=2
+    )
 
 
 async def test_sent_deferred_and_parked_events_are_not_due(store: SqlStore, clock: FixedClock) -> None:

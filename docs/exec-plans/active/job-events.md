@@ -24,7 +24,8 @@ system ([contract](../../contracts/engine.md#job-events)).
 - [x] `LPB_JWT_ATTRIBUTE_CLAIMS` keeps the named claims of a caller's token as `ActorContext.attributes`,
   and a job keeps them (`Job.attributes`, column `lpb_jobs.attributes`).
 - [x] A job that ends `succeeded` owes one `delivered` event, and a cost first stored `observed` owes
-  one `cost` event. Each is recorded in the same transaction as the fact it reports.
+  one `cost` event; each correction that changes it owes another with the difference. Each is recorded
+  in the same transaction as the fact it reports.
 - [x] The publisher sends batches to `LPB_USAGE_EVENTS_URL` as `application/cloudevents-batch+json`. It
   retries what the sink could not take, with a backoff, and parks only the events the sink refuses on
   their own.
@@ -57,7 +58,10 @@ system ([contract](../../contracts/engine.md#job-events)).
   sent. The store only adds an outbox row inside a transaction it already runs; it never builds an event.
 - 2026-12-01 (John): every event is recorded whether or not a sink is set, so a sink set later receives
   the backlog. Events go with their job under job retention.
-- 2026-12-01 (John): one cost event per job, when the cost is first observed. A later correction is not
-  sent again ([T55](../tech-debt-tracker.md)); how to send one is open.
+- 2026-12-01 (John): a correction sends a second cost event that carries only the difference, under its own
+  id (`job/<id>/cost/<revision>`), so the sum of a job's cost events is its cost
+  ([T55](../tech-debt-tracker.md), closed). The difference is worked out in the transaction that stores
+  the correction, from the figures the earlier events recorded, so a cost event's money is fixed when it
+  is owed and not read again when it is sent.
 - 2026-12-01 (John): the delivered event carries the job's measured usage when it was reported. The
   signer's `billable_secs` and `pixels` arrive with Part 1, the clearinghouse usage feed (proposed D88).

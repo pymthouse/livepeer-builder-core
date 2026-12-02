@@ -9,8 +9,10 @@ such as the claims ``LPB_JWT_ATTRIBUTE_CLAIMS`` names), as JSON, or null when it
 already stored has none.
 
 ``lpb_usage_events`` is the outbox of job events (docs/contracts/engine.md#job-events): one row per event,
-written in the transaction that ended the job or stored its first observed cost, and deleted with its
-job. No row is written for a job that ended before this revision, so no event is owed for one.
+written in the transaction that ended the job or stored its cost, and deleted with its job. A cost event
+keeps the money it carries (``figures``) and its ``revision``: the first observation, then one per
+correction, which carries the difference. No row is written for a job that ended before this revision,
+so no event is owed for one.
 
 A downgrade drops the table, with any event not sent yet, and the column. The earlier release reads no
 attribute, and its contracts never see one: a job's attributes are read from this column alone.
@@ -37,6 +39,8 @@ def upgrade() -> None:
         sa.Column("id", sa.String(64), primary_key=True),
         sa.Column("kind", sa.String(16), nullable=False),
         sa.Column("job_id", sa.String(36), sa.ForeignKey("lpb_jobs.id", ondelete="CASCADE"), nullable=False),
+        sa.Column("revision", sa.Integer(), nullable=False, server_default=sa.text("1")),
+        sa.Column("figures", sa.JSON(), nullable=True),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("attempts", sa.Integer(), nullable=False, server_default=sa.text("0")),
         sa.Column("next_attempt_at", sa.DateTime(timezone=True), nullable=True),

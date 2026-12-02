@@ -2,7 +2,9 @@
 
 ``UsageEventSink`` over HTTP: one POST per batch, ``application/cloudevents-batch+json``, with
 ``LPB_USAGE_EVENTS_TOKEN`` as a bearer when it is set. OpenMeter's ingest route takes this as it is; so
-does any receiver of the CloudEvents HTTP binding's batched mode.
+does any receiver of the CloudEvents HTTP binding's batched mode. A field with no value (``None``, such
+as a USD fee the provider did not price) is left out of the event rather than sent as ``null``, which
+OpenMeter's ingest refuses ("Value is not nullable").
 
 - A 2xx is taken: every event of the batch.
 - No answer, a timeout, 408, 429 or a 5xx is ``ProviderUnavailable``: the batch is sent again later.
@@ -51,7 +53,7 @@ class CloudEventsSink:
         await self._client.aclose()
 
     async def _post(self, events: Sequence[UsageEvent]) -> Exception | None:
-        body = "[" + ",".join(event.model_dump_json() for event in events) + "]"
+        body = "[" + ",".join(event.model_dump_json(exclude_none=True) for event in events) + "]"
         try:
             response = await self._client.post(self._url, content=body.encode(), headers=self._headers)
         except httpx.HTTPError as error:  # not chained: it holds the request, with the token

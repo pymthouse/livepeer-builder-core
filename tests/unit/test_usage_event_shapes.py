@@ -10,10 +10,15 @@ import pytest
 from livepeer_builder.contracts import (
     Attempt,
     AttemptCost,
+    CostFigures,
     Fees,
     Job,
     JobCost,
     MeasuredUsage,
+    UsageEventEntry,
+    cost_difference,
+    cost_figures,
+    usage_event_id,
 )
 from livepeer_builder.services.usage_event_shapes import cost_event, delivered_event
 from livepeer_builder.testing import FixedClock
@@ -74,17 +79,30 @@ def test_only_a_succeeded_job_delivered() -> None:
         delivered_event(a_job("failed"), source="s", subject_attribute=None)
 
 
-def test_a_cost_event_gives_the_fees_by_class_as_exact_decimals_and_a_missing_usd_as_null() -> None:
-    job = a_job()
-    delivered = Fees(fee_eth=Decimal("0.000001"), fee_usd=Decimal("0.0025"), row_count=1)
-    failed_over = Fees(fee_eth=Decimal("0.000002"), fee_usd=None, row_count=1)
-    cost = JobCost(
-        job_id=job.id, status="observed", fees=Fees(fee_eth=Decimal("0.000003"), fee_usd=None, row_count=2),
+def a_cost(job: Job, delivered: Fees, failed_over: Fees) -> JobCost:
+    return JobCost(
+        job_id=job.id, status="observed", fees=Fees(fee_eth=delivered.fee_eth + failed_over.fee_eth, fee_usd=None, row_count=2),
         attempts=(AttemptCost(attempt_number=1, cost_class="failed_after_payment", fees=failed_over),
                   AttemptCost(attempt_number=2, cost_class="delivered", fees=delivered)),
-        first_observed_at=NOW + timedelta(seconds=30), updated_at=NOW + timedelta(seconds=30), billable=delivered,
+        first_observed_at=NOW, updated_at=NOW, billable=delivered,
     )  # fmt: skip
-    event = cost_event(job, cost, source="router", subject_attribute="billing_subject")
+
+
+def entry_for(job: Job, figures: CostFigures, revision: int = 1) -> UsageEventEntry:
+    return UsageEventEntry(
+        id=usage_event_id(job.id, "cost", revision), kind="cost", job_id=job.id,
+        created_at=NOW + timedelta(seconds=30 * revision), revision=revision, figures=figures,
+    )  # fmt: skip
+
+
+DELIVERED = Fees(fee_eth=Decimal("0.000001"), fee_usd=Decimal("0.0025"), row_count=1)
+FAILED_OVER = Fees(fee_eth=Decimal("0.000002"), fee_usd=None, row_count=1)
+
+
+def test_a_cost_event_gives_the_fees_by_class_as_exact_decimals_and_a_missing_usd_as_null() -> None:
+    job = a_job()
+    entry = entry_for(job, cost_figures(a_cost(job, DELIVERED, FAILED_OVER)))
+    event = cost_event(job, entry, source="router", subject_attribute="billing_subject")
     assert (event.id, event.type, event.subject, event.time) == (
         f"job/{job.id}/cost",
         "livepeer.job.cost",
@@ -98,13 +116,25 @@ def test_a_cost_event_gives_the_fees_by_class_as_exact_decimals_and_a_missing_us
         "delivered": {"fee_eth": "0.000001", "fee_usd": "0.0025", "row_count": 1},
         "failed_after_payment": {"fee_eth": "0.000002", "fee_usd": None, "row_count": 1},
     }
-    assert (data["state"], data["status"]) == ("succeeded", "observed")
+    assert (data["state"], data["status"], data["revision"]) == ("succeeded", "observed", 1)
 
 
-def test_a_cost_still_pending_makes_no_event() -> None:
+def test_a_correction_carries_the_difference_and_the_sum_of_the_events_is_the_cost() -> None:
     job = a_job()
-    pending = JobCost(
-        job_id=job.id, status="pending", fees=Fees(), attempts=(), first_observed_at=None, updated_at=None
-    )
-    with pytest.raises(ValueError, match="no observed cost"):
-        cost_event(job, pending, source="s", subject_attribute=None)
+    first = cost_figures(a_cost(job, DELIVERED, FAILED_OVER))
+    later_row = Fees(fee_eth=Decimal("0.000004"), fee_usd=Decimal("0.01"), row_count=1)
+    grown = Fees(fee_eth=DELIVERED.fee_eth + later_row.fee_eth, fee_usd=Decimal("0.0125"), row_count=2)
+    difference = cost_difference(cost_figures(a_cost(job, grown, FAILED_OVER)), [first])
+    assert difference.billable == later_row and difference.by_class["delivered"] == later_row
+    assert difference.by_class["failed_after_payment"] == Fees(fee_eth=Decimal(0), fee_usd=None, row_count=0)
+    assert difference.fees.fee_eth == later_row.fee_eth and difference.fees.fee_usd is None
+    event = cost_event(job, entry_for(job, difference, 2), source="router", subject_attribute=None)
+    assert (event.id, event.data.status, event.data.revision) == (f"job/{job.id}/cost/2", "corrected", 2)  # type: ignore[union-attr]
+    assert cost_difference(cost_figures(a_cost(job, grown, FAILED_OVER)), [first, difference]).is_zero()
+
+
+def test_only_a_recorded_cost_makes_a_cost_event() -> None:
+    job = a_job()
+    bare = UsageEventEntry(id=usage_event_id(job.id, "cost"), kind="cost", job_id=job.id, created_at=NOW)
+    with pytest.raises(ValueError, match="no recorded cost"):
+        cost_event(job, bare, source="s", subject_attribute=None)

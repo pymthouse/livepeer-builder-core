@@ -674,9 +674,14 @@ counts or sums an event's data, and a merchant's rate card prices the meter.
 | Type | When | `time` | `data` |
 | --- | --- | --- | --- |
 | `livepeer.job.delivered` | The job ended `succeeded` | the job's end | `DeliveredJob`: the job, its tenant, actor and `attributes`, the app, capability, model and mode, `duration_ms` from its start (its claim, for an async job) to its end, the number of runner calls, the runner that delivered, and the job's measured usage when it was reported by then |
-| `livepeer.job.cost` | The job's cost was first stored `observed`, for a failed job too | when its cost was first observed | `JobCostReport`: the same job fields, its state, its cost status, `fees`, `billable` (the delivered attempts only, D52) and the fees by cost class. Money is an exact decimal sent as a string; a USD fee the provider did not price is `null`, never zero |
+| `livepeer.job.cost` | The job's cost was first stored `observed`, for a failed job too (revision 1); then each time a correction changed it (`corrected`, revision 2 and on) | when that cost was stored | `JobCostReport`: the same job fields, its state, `status`, `revision`, `fees`, `billable` (the delivered attempts only, D52) and the fees by cost class. Revision 1 carries the whole cost and each later one the difference, so the sum of a job's cost events is its cost. Money is an exact decimal sent as a string, negative in a correction that lowered it; a USD fee the provider did not price has no figure, never zero, and neither has a difference with an unpriced side |
 
-**Identity.** An event's `id` is `job/<job id>/delivered` or `job/<job id>/cost`, and its `source` is
+**No nulls on the wire.** The HTTP sink leaves out every field that has no value (a model, a runner, a
+USD fee the provider did not price) instead of sending `null`, which OpenMeter's ingest refuses. A
+supplied sink receives the `UsageEvent` itself, where such a field is `None`.
+
+**Identity.** An event's `id` is `job/<job id>/delivered`, `job/<job id>/cost`, or
+`job/<job id>/cost/<revision>` for a correction, and its `source` is
 `LPB_ENGINE_ID`. Both are the same on every send, so a sink that drops repeats by `id` and `source`, as
 OpenMeter does, counts each event once. `subject` is the value of the job attribute
 `LPB_USAGE_EVENTS_SUBJECT_ATTRIBUTE` names (for example `billing_subject`, the payer's customer at the
@@ -688,7 +693,9 @@ billing system), or the job's actor.
 alone.
 
 **Delivery: at least once, and never lost.** The event is recorded in the transaction that ends the job,
-or that first stores its observed cost, in the outbox table `lpb_usage_events`. No event is recorded
+or that stores its cost, in the outbox table `lpb_usage_events`. A cost event's money is fixed there:
+the transaction works out the difference from what the job's earlier cost events carry, so two cost syncs
+at once never report one change twice, and a save that changes nothing owes nothing. No event is recorded
 twice, and a job that ended before revision 0018 owes none. Every event is recorded whether or not a sink
 is set: a sink set later receives what the engine kept, from the oldest. The engine reads the outbox and
 builds each event from the job and its cost as stored then.
@@ -707,9 +714,9 @@ builds each event from the job and its cost as stored then.
 `usage_events.store_failed`). Events are deleted with their job by the job retention
 ([persistence.md](persistence.md#retention)), sent or not.
 
-**Limits.** The cost event is sent once, when the cost is first observed. A later correction of that cost
-(`corrected`) is in the job's cost read and in reconciliation, not in a second event. The delivered event
-carries the job's measured usage only when it was reported before the event was sent.
+**Limits.** The delivered event carries the job's measured usage only when it was reported before the
+event was sent. A sink that sums cost events by class or by `billable` reaches the job's cost; one that
+reads a single cost event as the job's whole cost reads only its first revision.
 
 ## Async jobs
 

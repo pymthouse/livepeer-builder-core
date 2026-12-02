@@ -219,8 +219,8 @@ class SqlStore(SqlJobs, SqlJobQueue, SqlKeys, SqlOperations, actors.SqlActorComm
         """Store the cost computed from ``evidence_version``. Never replaces one computed from newer evidence
         (a slower concurrent sync). Two syncs may store a job's first projection at once: one row is kept,
         from the newer evidence of the two, and neither write fails. A cost stored ``observed`` or
-        ``corrected`` owes the job's cost event, in the same transaction and once
-        (``store/usage_events.py``)."""
+        ``corrected`` owes the job's cost event, or a correction's when its figures changed, in the same
+        transaction (``store/usage_events.py``)."""
         values = {
             "status": cost.status,
             "fee_eth": str(cost.fees.fee_eth),
@@ -242,9 +242,9 @@ class SqlStore(SqlJobs, SqlJobQueue, SqlKeys, SqlOperations, actors.SqlActorComm
             if not stored:
                 # A projection is there: a newer one, or one another sync stored since this one looked.
                 stored = (await conn.execute(over_an_older)).rowcount
-            if stored and cost.status in ("observed", "corrected"):  # the job's cost event, owed once
-                observed_at = cost.first_observed_at or datetime.now(UTC)
-                await usage_events.owe(conn, cost.job_id, "cost", observed_at)
+            if stored and cost.status in ("observed", "corrected"):  # its cost event, or a correction's
+                at = cost.updated_at or cost.first_observed_at or datetime.now(UTC)
+                await usage_events.owe_cost(conn, cost, at)
 
     # -- secrets --------------------------------------------------------------------------------------
 

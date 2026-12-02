@@ -133,9 +133,10 @@ async def test_any_other_error_of_a_supplied_sink_is_tried_again(store: SqlStore
     assert entry.attempts == 1
 
 
-async def test_an_engine_sends_a_paid_jobs_delivered_and_cost_events(
-    make_engine: EngineFactory, admin: ActorContext, transport: ScriptedTransport, usage: FakeUsageSource
-) -> None:
+async def test_an_engine_sends_a_paid_jobs_delivered_and_cost_events_and_a_correction(
+    make_engine: EngineFactory, admin: ActorContext, transport: ScriptedTransport, usage: FakeUsageSource,
+    clock: FixedClock,
+) -> None:  # fmt: skip
     sink = RecordingUsageSink()
     engine = await make_engine(
         supply=EngineSupply(usage_sink=sink),
@@ -165,6 +166,16 @@ async def test_an_engine_sends_a_paid_jobs_delivered_and_cost_events(
     await drain(engine)
     cost = sink.events[f"job/{job.id}/cost"].data
     assert (cost.billable.fee_eth, cost.billable.fee_usd) == (Decimal("0.5"), Decimal("1.25"))
+
+    clock.advance(60)  # a usage row that arrives after the cost was observed corrects it
+    usage.rows.append(row("u2", "sess-1", "0.25", usd="0.5", allocation=allocation, manifest="m-carol"))
+    await engine.costs.sync_once()
+    await drain(engine)
+    correction = sink.events[f"job/{job.id}/cost/2"].data
+    assert (correction.status, correction.revision) == ("corrected", 2)  # type: ignore[union-attr]
+    assert (correction.billable.fee_eth, correction.billable.fee_usd) == (Decimal("0.25"), Decimal("0.5"))  # type: ignore[union-attr]
+    total = await engine.costs.for_job(carol, job.id)
+    assert total.billable.fee_eth == cost.billable.fee_eth + correction.billable.fee_eth  # type: ignore[union-attr]
     health = engine.health()
     assert (health.usage_events_error, health.usage_events_parked) == (None, 0)
     assert health.usage_events_at is not None
