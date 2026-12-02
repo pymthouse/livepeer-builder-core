@@ -201,8 +201,8 @@ like a source checkout. Version table: `lpb_alembic_version`.
 - **0018, job events:** it adds `lpb_jobs.attributes`, what a job kept of its caller's credential
   (null for every job already stored), and the table `lpb_usage_events`, the outbox of
   [job events](engine.md#job-events): one row per event the engine owes its sink, written in the
-  transaction that ends the job or first stores its observed cost, with when it was sent, when it is
-  due again and why the sink refused it. It changes no existing row, and no event is owed for a job
+  transaction that ends the job or stores its cost (a cost event with the money it carries and its
+  revision), with when it was sent, when it is due again and why the sink refused it. It changes no existing row, and no event is owed for a job
   that ended before it. A downgrade drops the table, with any event not sent yet, and the column; the
   release at 0017 reads neither. Replicas may be replaced one at a time across it, but a process of the
   earlier release records no event for a job it ends or a cost it observes.

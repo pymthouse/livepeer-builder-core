@@ -1,24 +1,22 @@
-"""What each job event says (docs/contracts/engine.md#job-events): pure functions from a job, and its
-cost, to the CloudEvent the publisher sends. No I/O, no clock.
+"""What each job event says (docs/contracts/engine.md#job-events): pure functions from a job, and the
+outbox entry of its cost, to the CloudEvent the publisher sends. No I/O, no clock.
 
 - ``livepeer.job.delivered``: the job's caller, what ran, for how long, and on which runner.
 - ``livepeer.job.cost``: what the job's attempts cost the allocation, by cost class, and the billable
-  part (D52). A fee the provider gave no USD price for stays ``null``, never zero.
+  part (D52), as its outbox entry recorded it: the whole cost first, then each correction's difference.
+  A fee the provider gave no USD price for stays ``null``, never zero.
 """
 
 from datetime import datetime
 
 from livepeer_builder.contracts import (
     USAGE_EVENT_TYPES,
-    CostClass,
     DeliveredJob,
-    Fees,
     Job,
-    JobCost,
     JobCostReport,
     UsageEvent,
+    UsageEventEntry,
     UsageEventKind,
-    add_fees,
     usage_event_id,
 )
 
@@ -47,13 +45,11 @@ def delivered_event(job: Job, *, source: str, subject_attribute: str | None) -> 
     return _event(job, "delivered", job.completed_at, data, source, subject_attribute)
 
 
-def cost_event(job: Job, cost: JobCost, *, source: str, subject_attribute: str | None) -> UsageEvent:
-    """The ``cost`` event of a job whose cost was observed. ``time`` is when it was first observed."""
-    if cost.status not in ("observed", "corrected") or cost.job_id != job.id:
-        raise ValueError(f"job {job.id} has no observed cost")
-    by_class: dict[CostClass, list[Fees]] = {}
-    for attempt in cost.attempts:
-        by_class.setdefault(attempt.cost_class, []).append(attempt.fees)
+def cost_event(job: Job, entry: UsageEventEntry, *, source: str, subject_attribute: str | None) -> UsageEvent:
+    """A cost event, with the money its outbox entry recorded: the whole cost for revision 1, the
+    difference a correction made for a later one. ``time`` is when that cost was stored."""
+    if entry.kind != "cost" or entry.figures is None or entry.job_id != job.id:
+        raise ValueError(f"job {job.id} has no recorded cost for {entry.id}")
     data = JobCostReport(
         job_id=job.id,
         tenant_id=job.tenant_id,
@@ -63,13 +59,13 @@ def cost_event(job: Job, cost: JobCost, *, source: str, subject_attribute: str |
         capability=job.capability,
         model=job.model,
         state=job.state,
-        status=cost.status,
-        fees=cost.fees,
-        billable=cost.billable,
-        by_class={cls: add_fees(fees) for cls, fees in sorted(by_class.items())},
+        status="observed" if entry.revision == 1 else "corrected",
+        revision=entry.revision,
+        fees=entry.figures.fees,
+        billable=entry.figures.billable,
+        by_class=entry.figures.by_class,
     )
-    at = cost.first_observed_at or cost.updated_at or job.completed_at or job.created_at
-    return _event(job, "cost", at, data, source, subject_attribute)
+    return _event(job, "cost", entry.created_at, data, source, subject_attribute, entry.revision)
 
 
 def _event(
@@ -79,10 +75,11 @@ def _event(
     data: DeliveredJob | JobCostReport,
     source: str,
     subject_attribute: str | None,
+    revision: int = 1,
 ) -> UsageEvent:
     named = job.attributes.get(subject_attribute) if subject_attribute else None
     return UsageEvent(
-        id=usage_event_id(job.id, kind),
+        id=usage_event_id(job.id, kind, revision),
         source=source,
         type=USAGE_EVENT_TYPES[kind],
         subject=named or job.actor_id,

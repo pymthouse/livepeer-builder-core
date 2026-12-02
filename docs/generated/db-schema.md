@@ -139,6 +139,8 @@ erDiagram
         string id PK
         string kind
         string job_id FK
+        integer revision
+        json figures
         datetime created_at
         integer attempts
         datetime next_attempt_at
@@ -368,6 +370,8 @@ Indexes:
 | `id` | VARCHAR(64) | no | PK |
 | `kind` | VARCHAR(16) | no |  |
 | `job_id` | VARCHAR(36) | no | FK |
+| `revision` | INTEGER | no |  |
+| `figures` | JSON | yes |  |
 | `created_at` | DATETIME | no |  |
 | `attempts` | INTEGER | no |  |
 | `next_attempt_at` | DATETIME | yes |  |

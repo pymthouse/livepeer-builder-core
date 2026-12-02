@@ -1,5 +1,6 @@
 """The publisher of job events (docs/contracts/engine.md#job-events): reads the outbox, builds each event
-from its job and cost as they are now, and sends them to the sink in batches.
+from its job as it is now (a cost event's money is what its entry recorded), and sends them to the sink
+in batches.
 
 - A batch the sink took is marked sent.
 - A batch the sink could not take now (``ProviderUnavailable``) is due again after a backoff that doubles
@@ -24,15 +25,15 @@ from typing import Protocol
 
 from livepeer_builder.contracts import UsageEvent, UsageEventEntry, UsageEventsFailureCode
 from livepeer_builder.errors import ProviderError, ProviderUnavailable
-from livepeer_builder.protocols import Clock, CostRepo, JobRepo, UsageEventRepo, UsageEventSink
+from livepeer_builder.protocols import Clock, JobRepo, UsageEventRepo, UsageEventSink
 from livepeer_builder.services.usage_event_shapes import cost_event, delivered_event
 
 _LOG = logging.getLogger(__name__)
 MAX_BACKOFF_S = 300.0
 
 
-class UsageEventStore(UsageEventRepo, JobRepo, CostRepo, Protocol):
-    """What the publisher needs from persistence: the outbox, and the jobs and costs it reports."""
+class UsageEventStore(UsageEventRepo, JobRepo, Protocol):
+    """What the publisher needs from persistence: the outbox, and the jobs it reports on."""
 
 
 @dataclass(frozen=True)
@@ -91,27 +92,20 @@ class UsageEventPublisher:
             raise
 
     async def _build(self, entries: Sequence[UsageEventEntry]) -> tuple[list[UsageEvent], list[str]]:
-        """Each entry's event, from its job and cost as stored now. An entry whose job or cost cannot make
-        its event (no release writes one) is returned apart, to be parked: it would never send."""
+        """Each entry's event, from its job as stored now. An entry that cannot make its event (no release
+        writes one) is returned apart, to be parked: it would never send."""
         events: list[UsageEvent] = []
         unbuildable: list[str] = []
-        limits = self._limits
+        source, subject = self._limits.source, self._limits.subject_attribute
         for entry in entries:
             job = await self._store.get_job(entry.job_id)
-            cost = await self._store.get_projection(entry.job_id) if entry.kind == "cost" else None
             try:
                 if job is None:
                     raise ValueError(f"job {entry.job_id} is gone")
                 if entry.kind == "delivered":
-                    event = delivered_event(
-                        job, source=limits.source, subject_attribute=limits.subject_attribute
-                    )
+                    event = delivered_event(job, source=source, subject_attribute=subject)
                 else:
-                    if cost is None:
-                        raise ValueError(f"job {entry.job_id} has no stored cost")
-                    event = cost_event(
-                        job, cost, source=limits.source, subject_attribute=limits.subject_attribute
-                    )
+                    event = cost_event(job, entry, source=source, subject_attribute=subject)
             except ValueError as exc:
                 _LOG.warning(
                     "a job event cannot be built and is parked",

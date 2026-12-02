@@ -107,11 +107,14 @@ from livepeer_builder.contracts.payments import (
 from livepeer_builder.contracts.reserved import EngineEvent, EventPage, Session, SessionRequest
 from livepeer_builder.contracts.usage_events import (
     USAGE_EVENT_TYPES,
+    CostFigures,
     DeliveredJob,
     JobCostReport,
     UsageEvent,
     UsageEventEntry,
     UsageEventKind,
+    cost_difference,
+    cost_figures,
     usage_event_id,
 )
 
@@ -136,6 +139,7 @@ __all__ = [
     "CallTimings",
     "Contract",
     "CostClass",
+    "CostFigures",
     "CostStatus",
     "CostSummary",
     "CredentialCustody",
@@ -219,6 +223,8 @@ __all__ = [
     "WalletReport",
     "add_fees",
     "billable_fees",
+    "cost_difference",
+    "cost_figures",
     "reason_fits",
     "usage_event_id",
 ]
