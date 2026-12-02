@@ -21,6 +21,7 @@ from tests.unit.test_work_through_a_clearinghouse import PROMPT, Arrangement, be
 # The arrangement and the network it pays on are that module's fixtures, used here by name
 arrangement = through.arrangement
 net = through.net
+work_settings = through.work_settings
 
 SERVED = "/v1/served-tenants"
 ALLOT = {"amount": {"amount": "5", "currency": "USD"}, "operation_ref": "allot-carol"}

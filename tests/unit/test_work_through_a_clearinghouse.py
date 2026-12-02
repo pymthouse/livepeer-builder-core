@@ -113,7 +113,13 @@ class Arrangement:
 
 
 @pytest.fixture
-async def arrangement(net: Net, tmp_path: Path) -> AsyncIterator[Arrangement]:
+def work_settings() -> dict[str, Any]:
+    """What the enterprise's engine adds to its settings: nothing here; a module that needs more overrides it."""
+    return {}
+
+
+@pytest.fixture
+async def arrangement(net: Net, tmp_path: Path, work_settings: dict[str, Any]) -> AsyncIterator[Arrangement]:
     provider, usage = FakeAllocationManager(), FakeUsageSource()
     # The clearinghouse's engine signs nothing: it is given no signer address and no paying transport.
     house_secrets, enterprise_secrets = MemorySecretStore(), MemorySecretStore()
@@ -160,6 +166,7 @@ async def arrangement(net: Net, tmp_path: Path) -> AsyncIterator[Arrangement]:
                 "clearinghouse_tenant_id": one.id,
                 "signer_url": net.url,  # the clearinghouse's published signer
             }
+            | work_settings
         )
         enterprise = await BuilderEngine.create(
             settings, supply=EngineSupply(clock=FixedClock(), secret_store=enterprise_secrets)
