@@ -530,3 +530,43 @@ def test_the_live_runner_transport_pays_only_with_a_signer() -> None:
     """With no LPB_SIGNER_URL a credential is never used to pay, so paid jobs are not re-ordered (#77 review)."""
     assert SdkRunnerTransport("https://signer.example").pays
     assert not SdkRunnerTransport(None).pays
+
+
+TOKEN_STREAM = (
+    b'data: {"id":"c1","model":"m","choices":[{"delta":{"content":"hi"}}],'
+    b'"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n'
+    b'data: {"id":"c1","choices":[{"delta":{},"finish_reason":"stop"}],'
+    b'"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n'
+    b"data: [DONE]\n\n"
+)
+
+
+async def test_a_token_priced_call_streams_signs_token_counts_and_answers_one_completion(net: Net) -> None:
+    """D88 end to end: the runner is asked to stream with usage, the signer is sent a tokens payment with
+    the exact pair ceiling, and a caller that did not stream gets one chat completion and its usage."""
+    runner = net.runner().model_copy(
+        update={
+            "price_info": PriceInfo(
+                price=Decimal(2),
+                currency="wei",
+                unit="tokens",
+                prices={"input_tokens": Decimal(1), "output_tokens": Decimal(2)},
+            )
+        }
+    )
+    net.replies = [Reply(chunks=(TOKEN_STREAM,), content_type="text/event-stream")]
+    body = b'{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":8}'
+    request = JobRequest(app=APP, path="/v1/chat/completions", raw_body=body, content_type="application/json")
+    reply = await call(net, request, runner=runner)
+    sent = net.signer_requests[0]
+    assert (sent["type"], sent["tokens"]["output"]) == ("tokens", 256)
+    assert sent["maxPrice"]["prices"] == {"input_tokens": 1.012, "output_tokens": 2.024}  # numbers, padded
+    assert net.bodies[-1]["stream"] is True
+    assert net.bodies[-1]["stream_options"] == {"include_usage": True, "continuous_usage_stats": True}
+    assert reply.content_type == "application/json"
+    answer = json.loads(reply.content)
+    assert (answer["object"], answer["choices"][0]["message"]["content"]) == ("chat.completion", "hi")
+    assert answer["usage"] == {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+    assert reply.usage is not None
+    assert reply.usage.quantities == {"input_tokens": 3, "output_tokens": 2}
+    assert reply.usage.metered_wei == Decimal(3 * 1 + 2 * 2)

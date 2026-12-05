@@ -67,8 +67,11 @@ async def test_offered_rates_carry_their_source_and_age(api: tuple[httpx.AsyncCl
     client, _ = api
     (offering,) = (await client.get("/v1/offerings")).json()
     assert set(offering["rate_low"]) == {
-        "amount", "currency", "unit", "price_usd", "source", "observed_at", "observed_by",
+        "amount", "currency", "unit", "price_usd", "source", "observed_at", "observed_by", "components",
     }  # fmt: skip
+    assert (
+        offering["rate_low"]["components"] is None
+    )  # only a tokens rate has its input and output rates (D88)
     assert (offering["rate_low"]["source"], offering["rate_low"]["observed_by"]) == ("orchestrator", "engine")
     assert (offering["rate_status"], offering["stale"]) == ("available", False)
     assert offering["rate_low"]["observed_at"] == offering["observed_at"]  # the fixture runner has no stamp

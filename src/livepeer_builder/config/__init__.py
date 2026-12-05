@@ -96,6 +96,9 @@ class EngineSettings(UsageEventSettings):  # job events and kept claims: config/
     # keeps price_info as advertised, and this age is catalog policy.
     rate_max_age_s: float = Field(default=600.0, gt=0)
     max_payment_challenge_retries: int = Field(default=3, ge=0)
+    # The app a work engine's OpenAI routes run (POST /v1/chat/completions and /v1/completions), such as
+    # blueclaw/chat/qwen3.8-27b. Unset: those routes do not exist (docs/contracts/engine.md#openai-routes).
+    openai_app: str | None = Field(default=None, min_length=1, max_length=256)
 
     # admission (checked before any payment)
     max_concurrent_jobs: int | None = Field(default=64, ge=1)

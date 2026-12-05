@@ -254,6 +254,8 @@ class WorkApi(ActorApi, Protocol):
     def own_allocations(self) -> OwnAllocationsApi | None: ...
     @property
     def served_tenants(self) -> ServedTenantsApi | None: ...
+    @property
+    def openai_app(self) -> str | None: ...  # the app the OpenAI routes run; None: no such routes
 
 
 # -- the clearinghouse half ------------------------------------------------------------------------

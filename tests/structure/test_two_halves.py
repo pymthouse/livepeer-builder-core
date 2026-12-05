@@ -92,6 +92,7 @@ WORK = {
     "http/served_tenants.py",  # the tenants a work engine serves beside its own, and their actors (D89)
     "http/streaming.py",
     "http/work.py",
+    "http/openai.py",  # the OpenAI routes: each a job on LPB_OPENAI_APP
 }
 # Tenants, grants, allocations, payment keys, usage and the runner list.
 CLEARINGHOUSE = {

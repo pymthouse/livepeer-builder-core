@@ -8,9 +8,11 @@ meter, and tops the session up one output chunk at a time. It does not follow re
 import asyncio
 import json
 import re
+import secrets
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
+from urllib.parse import urlsplit
 
 import aiohttp
 from livepeer_gateway.errors import LivepeerHTTPError, PaymentError, SignerRefreshRequired
@@ -19,10 +21,10 @@ from livepeer_gateway.remote_signer import GetPaymentResponse
 from livepeer_builder.adapters.reply_body import ReplyBody
 from livepeer_builder.adapters.runner_address import origin
 from livepeer_builder.contracts import MeasuredUsage
+from livepeer_builder.contracts.openai import COMPLETIONS_PATH
 
 OUTPUT_CHUNK = 256
-_MARK = "\u0000dec:"
-_NUMBER = re.compile(r'"\u0000dec:(-?(?:0|[1-9]\d*)(?:\.\d+)?)"')
+_DIGITS = r"(-?(?:0|[1-9]\d*)(?:\.\d+)?)"
 SEGMENT = "Livepeer-Segment"
 PAYMENT = "Livepeer-Payment"
 
@@ -38,8 +40,10 @@ class TokenJob:
         output_cap: int | None,
         input_rate: Decimal,
         output_rate: Decimal,
+        text: bool = False,
     ) -> None:
         self.caller_streams = caller_streams
+        self.text = text  # a text completion (/v1/completions), not a chat completion
         self.input_tokens = input_tokens
         self.output_chunk = output_chunk
         self.output_cap = output_cap
@@ -51,15 +55,20 @@ class TokenJob:
 
 
 def dumps_exact(value: object) -> bytes:
-    """JSON whose decimals are their decimal digits, never a binary float."""
+    """JSON whose decimals are their decimal digits, never a binary float.
+
+    Each ``Decimal`` is first written as a string under a marker made for this call, then unquoted. The
+    marker is plain hex, so JSON writes it as it is, and no string the caller sent can carry it.
+    """
+    mark = secrets.token_hex(16)
 
     def convert(item: object) -> str:
         if isinstance(item, Decimal):
-            return _MARK + format(item, "f")
+            return f"{mark}:{item:f}"
         raise TypeError(type(item))
 
     text = json.dumps(value, default=convert, separators=(",", ":"))
-    return _NUMBER.sub(r"\1", text).encode()
+    return re.sub(f'"{mark}:{_DIGITS}"', r"\1", text).encode()
 
 
 def context_limit(metadata: str | None) -> int | None:
@@ -94,6 +103,7 @@ def prepare_token_request(request: Any) -> None:
         output_cap=cap,
         input_rate=rate.components["input_tokens"],
         output_rate=rate.components["output_tokens"],
+        text=urlsplit(request.url).path.endswith(COMPLETIONS_PATH),
     )
 
 
@@ -155,7 +165,8 @@ async def sign_token_payment(request: Any, session: Any) -> GetPaymentResponse:
 
 
 async def finish_token_reply(request: Any, body: ReplyBody, content_type: str) -> tuple[ReplyBody, str]:
-    """Read the metered usage. A caller that did not ask to stream gets one chat completion."""
+    """Read the metered usage. A caller that did not ask to stream gets one completion: a text completion
+    for ``/v1/completions``, else a chat completion."""
     job: TokenJob | None = request._tokens
     if job is None:
         return body, content_type
@@ -264,8 +275,7 @@ def _input_estimate(body: bytes, max_context: int | None) -> int:
 
 
 def _assemble(raw: bytes, job: TokenJob) -> tuple[bytes, MeasuredUsage]:
-    content: list[str] = []
-    usage: dict[str, Any] | None = None
+    reply = _Reply()
     for event in raw.decode().split("\n\n"):
         data = _event_data(event)
         if data is None or data == "[DONE]":
@@ -275,16 +285,9 @@ def _assemble(raw: bytes, job: TokenJob) -> tuple[bytes, MeasuredUsage]:
             message = payload["error"]
             text = message.get("message") if isinstance(message, dict) else None
             raise ValueError(text or "the orchestrator stopped the token stream")
-        if not isinstance(payload, dict):
-            continue
-        choices = payload.get("choices")
-        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-            delta = choices[0].get("delta")
-            if isinstance(delta, dict) and isinstance(delta.get("content"), str):
-                content.append(delta["content"])
-        reported = payload.get("usage")
-        if isinstance(reported, dict):
-            usage = reported
+        if isinstance(payload, dict):
+            reply.read(payload)
+    usage = reply.usage
     if usage is None:
         raise ValueError("completion did not report token usage")
     prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
@@ -297,11 +300,56 @@ def _assemble(raw: bytes, job: TokenJob) -> tuple[bytes, MeasuredUsage]:
         reported_at=datetime.now(UTC),
         metered_wei=metered,
     )
-    reply = {
-        "choices": [{"message": {"role": "assistant", "content": "".join(content)}}],
-        "usage": {"prompt_tokens": prompt, "completion_tokens": completion},
-    }
-    return dumps_exact(reply), measured
+    counts = {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+    return dumps_exact(reply.completion(job.text, counts)), measured
+
+
+class _Reply:
+    """What a stream of completion chunks adds up to: its id, model and time, the text, why it ended,
+    and the usage of its last chunk that reports one."""
+
+    def __init__(self) -> None:
+        self.head: dict[str, Any] = {}
+        self.content: list[str] = []
+        self.reasoning: list[str] = []
+        self.finish_reason: object = None
+        self.usage: dict[str, Any] | None = None
+
+    def read(self, chunk: dict[str, Any]) -> None:
+        for name in ("id", "created", "model", "system_fingerprint"):
+            if name not in self.head and chunk.get(name) is not None:
+                self.head[name] = chunk[name]
+        choices = chunk.get("choices")
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            choice = choices[0]
+            delta = choice.get("delta")
+            if isinstance(delta, dict):  # a chat chunk
+                self._add(self.content, delta.get("content"))
+                self._add(self.reasoning, delta.get("reasoning_content", delta.get("reasoning")))
+            self._add(self.content, choice.get("text"))  # a text completion chunk
+            if choice.get("finish_reason") is not None:
+                self.finish_reason = choice["finish_reason"]
+        reported = chunk.get("usage")
+        if isinstance(reported, dict):
+            self.usage = reported
+
+    @staticmethod
+    def _add(parts: list[str], value: object) -> None:
+        if isinstance(value, str):
+            parts.append(value)
+
+    def completion(self, text: bool, usage: dict[str, int]) -> dict[str, Any]:
+        choice: dict[str, Any] = {"index": 0}
+        if text:
+            choice["text"] = "".join(self.content)
+        else:
+            message: dict[str, Any] = {"role": "assistant", "content": "".join(self.content)}
+            if self.reasoning:
+                message["reasoning_content"] = "".join(self.reasoning)
+            choice["message"] = message
+        choice["finish_reason"] = self.finish_reason
+        kind = "text_completion" if text else "chat.completion"
+        return {**self.head, "object": kind, "choices": [choice], "usage": usage}
 
 
 def _event_data(event: str) -> str | None:

@@ -973,6 +973,29 @@ while the job is `queued` or `running`. There is no long poll and no webhook. `G
 request id that lets a late result be collected, are ISS-48's. The job record and the `ResultRef` leave
 room for that id without a new table.
 
+## OpenAI routes
+
+A work engine with `LPB_OPENAI_APP` set adds `POST /v1/chat/completions` and `POST /v1/completions`.
+Each is a job, authenticated, paid and recorded as `POST /v1/jobs` is (`http/openai.py`):
+
+- The app is `LPB_OPENAI_APP`. The path is the route's own, appended to the runner's URL, so the runner
+  (an OpenAI server behind an orchestrator) reads the body it was written for.
+- The body is the caller's OpenAI body. It must be a JSON object, else 400 before any job. It is sent as
+  it came, except that a chat request whose `chat_template_kwargs` has no `enable_thinking` is sent with
+  `enable_thinking: false`: a thinking model otherwise puts its whole answer in `reasoning` and leaves
+  `content` empty. A caller that sets it keeps its own value. `model`, when it is text, is the job's model.
+- The answer is the runner's status, content type and body, with `Livepeer-Job-Id`, as a job's.
+
+**A token-priced runner** (D88, [token payments](../exec-plans/active/token-payments.md)). The engine asks
+the runner to stream with usage on every chunk, and tops the payment up from the orchestrator's meter
+while it does. It reads the stream whole before it answers, so the job's usage and cost are settled
+first. A caller that set `stream: true` then gets the whole event stream at once, not as it arrives. One
+that did not gets one completion assembled from the chunks: `chat.completion` with the assistant's
+`message` (and `reasoning_content` when the model thought aloud) for a chat request, and
+`text_completion` with `text` for `/v1/completions`, each with the stream's `id`, `created` and
+`model`, the `finish_reason`, and `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`). The
+job's measured usage is `input_tokens` and `output_tokens` from the same counts.
+
 ## Persistent sessions
 
 Reserved for M4 (ISS-27). `sessions.open(actor, SessionRequest)` reserves a runner session through
