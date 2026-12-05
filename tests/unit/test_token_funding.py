@@ -130,6 +130,11 @@ def job(**changes: Any) -> TokenJob:
     return made
 
 
+def started(**changes: Any) -> TokenJob:
+    """A job whose first payment, the input estimate and one chunk, is signed."""
+    return job(input_signed=10, output_signed=OUTPUT_CHUNK, segment="seg-0", **changes)
+
+
 def call(net: Orchestra, tokens: TokenJob | None = None, **changes: Any) -> SimpleNamespace:
     made = SimpleNamespace(
         _tokens=tokens or job(),
@@ -184,8 +189,21 @@ async def test_the_first_payment_signs_the_input_estimate_and_one_chunk_with_exa
     )
 
 
+async def test_the_first_payment_of_a_capped_job_signs_no_more_output_than_the_cap(
+    orchestra: Orchestra,
+) -> None:
+    request = call(orchestra, job(output_cap=16))
+    await sign_token_payment(request, session(orchestra))
+    assert orchestra.signed[0]["tokens"] == {"input": 10, "output": 16}
+    assert (request._tokens.input_signed, request._tokens.output_signed, request._tokens.at_cap) == (
+        10,
+        16,
+        True,
+    )
+
+
 async def test_a_later_payment_signs_only_more_output(orchestra: Orchestra) -> None:
-    request = call(orchestra, job(output_signed=256))
+    request = call(orchestra, started())
     await sign_token_payment(request, session(orchestra))
     assert orchestra.signed[0]["tokens"] == {"input": 0, "output": OUTPUT_CHUNK}
     assert "app" not in orchestra.signed[0] and "state" not in orchestra.signed[0]
@@ -223,9 +241,23 @@ async def test_a_signer_url_with_no_usable_origin_is_refused(orchestra: Orchestr
 
 
 def test_a_job_at_its_output_budget_signs_no_more() -> None:
-    assert _next_counts(job(output_signed=100, output_cap=300)) == {"input": 0, "output": 200}
+    assert _next_counts(job(input_signed=10, output_signed=100, output_cap=300)) == {
+        "input": 0,
+        "output": 200,
+    }
     with pytest.raises(PaymentError, match="output budget"):
-        _next_counts(job(output_signed=300, output_cap=300))
+        _next_counts(job(input_signed=10, output_signed=300, output_cap=300))
+
+
+@pytest.mark.parametrize(("cap", "chunks"), [(1000, [256, 256, 256, 232]), (512, [256, 256])])
+def test_payments_after_the_first_fill_the_cap_and_stop_on_it(cap: int, chunks: list[int]) -> None:
+    made, signed = job(output_cap=cap), []
+    while not made.at_cap:
+        counts = _next_counts(made)
+        signed.append(counts["output"])
+        made.input_signed += counts["input"]
+        made.output_signed += counts["output"]
+    assert signed == chunks
 
 
 def test_a_pair_needs_a_prices_object() -> None:
@@ -244,7 +276,7 @@ async def test_the_funding_tops_up_when_output_waits_and_stops_when_the_meter_go
         (200, {"waiting_wei": "12", "balance_wei": 0}),  # output is waiting: top up
         (404, b""),  # the session is over
     ]
-    request = call(orchestra, job(output_signed=256, segment="seg-0"))
+    request = call(orchestra, started())
     await _fund(request, session(orchestra))
     assert orchestra.metered == ["seg-0", "seg-0", "seg-1"]
     assert orchestra.signed[0]["tokens"] == {"input": 0, "output": OUTPUT_CHUNK}
@@ -253,11 +285,53 @@ async def test_the_funding_tops_up_when_output_waits_and_stops_when_the_meter_go
     assert request._tokens.released
 
 
-async def test_the_funding_stops_at_the_job_s_output_cap(orchestra: Orchestra) -> None:
-    orchestra.meters = [(200, {"waiting_wei": 5, "balance_wei": 0})]
-    request = call(orchestra, job(output_signed=256, output_cap=256, segment="seg-0"))
+async def test_at_the_cap_the_funding_watches_the_meter_and_signs_nothing_while_nothing_waits(
+    orchestra: Orchestra,
+) -> None:
+    orchestra.meters = [
+        (200, {"waiting_wei": 0, "balance_wei": 3}),
+        (404, b""),
+    ]  # a reply that ends at its cap
+    request = call(orchestra, started(output_cap=OUTPUT_CHUNK))
     await _fund(request, session(orchestra))
-    assert orchestra.signed == [] and request._tokens.released
+    assert orchestra.signed == [] and len(orchestra.metered) == 2 and request._tokens.released
+
+
+async def test_output_held_back_at_the_cap_is_an_input_shortfall_paid_once(orchestra: Orchestra) -> None:
+    orchestra.meters = [
+        (
+            200,
+            {"waiting_wei": "7", "balance_wei": 0},
+        ),  # the input estimate fell short: 7 wei at 2 wei a token
+        (200, {"waiting_wei": 0, "balance_wei": 1}),  # paid
+        (404, b""),
+    ]
+    request = call(orchestra, started(output_cap=OUTPUT_CHUNK, input_rate=Decimal("2")))
+    await _fund(request, session(orchestra))
+    assert [sent["tokens"] for sent in orchestra.signed] == [{"input": 4, "output": 0}]
+    assert orchestra.paid == [("ticket", "seg-1")]
+    assert (request._tokens.input_signed, request._tokens.output_signed) == (14, OUTPUT_CHUNK)
+
+
+async def test_output_held_back_again_after_the_shortfall_ends_the_funding(orchestra: Orchestra) -> None:
+    orchestra.meters = [
+        (200, {"waiting_wei": 1, "balance_wei": 0}),
+        (200, {"waiting_wei": 1, "balance_wei": 0}),
+    ]
+    request = call(orchestra, started(output_cap=OUTPUT_CHUNK))
+    await _fund(request, session(orchestra))
+    assert len(orchestra.signed) == 1 and len(orchestra.metered) == 2 and request._tokens.released
+
+
+async def test_a_payment_the_signer_s_carried_credit_covers_counts_as_signed(orchestra: Orchestra) -> None:
+    orchestra.signs = [(482, b"no tickets needed")]
+    orchestra.meters = [(200, {"waiting_wei": 1, "balance_wei": 0}), (404, b"")]
+    request = call(orchestra, started())
+    await _fund(request, session(orchestra))
+    assert orchestra.paid == []  # nothing to post: the orchestrator already holds that credit
+    assert request._tokens.output_signed == 2 * OUTPUT_CHUNK
+    assert request._events.log == ["remember manifest-1"]
+    assert len(orchestra.metered) == 2  # it went on reading the meter
 
 
 @pytest.mark.parametrize(
@@ -270,7 +344,7 @@ async def test_a_failed_top_up_releases_the_job(
 ) -> None:
     orchestra.signs, orchestra.payments = signs, payments
     orchestra.meters = [(200, {"waiting_wei": 1, "balance_wei": 0})]
-    request = call(orchestra, job(output_signed=256, segment="seg-0"))
+    request = call(orchestra, started())
     await _fund(request, session(orchestra))
     assert request._tokens.released
     assert len(orchestra.metered) == 1  # it did not read the meter again
@@ -381,6 +455,20 @@ def test_a_tokens_request_that_is_not_an_object_is_refused(body: bytes) -> None:
 def test_a_cap_that_is_not_a_positive_count_is_no_cap() -> None:
     for cap in ("10", True, 0):
         assert _streaming_body(json.dumps({"max_tokens": cap}).encode())[2] is None
+        assert _streaming_body(json.dumps({"max_completion_tokens": cap}).encode())[2] is None
+
+
+@pytest.mark.parametrize(
+    ("body", "cap"),
+    [
+        ({"max_completion_tokens": 16}, 16),
+        ({"max_tokens": 8, "max_completion_tokens": 16}, 16),
+        ({"max_tokens": 16, "max_completion_tokens": 8}, 16),
+        ({"max_tokens": 16, "max_completion_tokens": "8"}, 16),
+    ],
+)
+def test_the_cap_is_the_larger_of_the_two_output_limits(body: dict[str, Any], cap: int) -> None:
+    assert _streaming_body(json.dumps(body).encode())[2] == cap
 
 
 async def test_a_streaming_caller_gets_the_stream_and_the_call_its_usage() -> None:

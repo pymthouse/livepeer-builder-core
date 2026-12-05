@@ -996,6 +996,11 @@ that did not gets one completion assembled from the chunks: `chat.completion` wi
 `model`, the `finish_reason`, and `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`). The
 job's measured usage is `input_tokens` and `output_tokens` from the same counts.
 
+The first payment is the input estimate and one output chunk, but never more output than the call's cap:
+the larger of `max_tokens` and `max_completion_tokens`. Top-ups stop at the cap. At the cap the engine
+keeps reading the meter, and output held back there is paid once, as the input the estimate fell short
+of (D88).
+
 ## Persistent sessions
 
 Reserved for M4 (ISS-27). `sessions.open(actor, SessionRequest)` reserves a runner session through

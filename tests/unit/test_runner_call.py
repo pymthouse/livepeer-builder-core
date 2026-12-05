@@ -559,7 +559,7 @@ async def test_a_token_priced_call_streams_signs_token_counts_and_answers_one_co
     request = JobRequest(app=APP, path="/v1/chat/completions", raw_body=body, content_type="application/json")
     reply = await call(net, request, runner=runner)
     sent = net.signer_requests[0]
-    assert (sent["type"], sent["tokens"]["output"]) == ("tokens", 256)
+    assert (sent["type"], sent["tokens"]["output"]) == ("tokens", 8)  # the first chunk stops at max_tokens
     assert sent["maxPrice"]["prices"] == {"input_tokens": 1.012, "output_tokens": 2.024}  # numbers, padded
     assert net.bodies[-1]["stream"] is True
     assert net.bodies[-1]["stream_options"] == {"include_usage": True, "continuous_usage_stats": True}

@@ -2,11 +2,14 @@
 
 The SDK's payment request sends a type and a single ceiling. A tokens payment also sends the input
 and output counts and a pair of ceilings, so this module posts that body, reads the orchestrator's
-meter, and tops the session up one output chunk at a time. It does not follow redirects.
+meter, and tops the session up one output chunk at a time. No payment signs output past the job's cap
+(``max_completion_tokens`` or ``max_tokens``); at the cap, output the meter still holds back is an input
+estimate that fell short, paid once. It does not follow redirects.
 """
 
 import asyncio
 import json
+import math
 import re
 import secrets
 from datetime import UTC, datetime
@@ -27,10 +30,14 @@ OUTPUT_CHUNK = 256
 _DIGITS = r"(-?(?:0|[1-9]\d*)(?:\.\d+)?)"
 SEGMENT = "Livepeer-Segment"
 PAYMENT = "Livepeer-Payment"
+NO_TICKETS = 482  # the signer's answer when the session's carried credit already covers a payment
 
 
 class TokenJob:
-    """The counts one token-priced call has signed for, and whether its meter gave up."""
+    """The counts one token-priced call has signed for, and whether its meter gave up.
+
+    ``output_cap`` is the most output the call can produce, from its body; ``None`` when the body sets
+    none. ``shortfall_paid`` is set once the one payment for an input estimate that fell short is made."""
 
     def __init__(
         self,
@@ -49,9 +56,16 @@ class TokenJob:
         self.output_cap = output_cap
         self.input_rate = input_rate
         self.output_rate = output_rate
+        self.input_signed = 0
         self.output_signed = 0
+        self.shortfall_paid = False
         self.released = False
         self.segment = ""
+
+    @property
+    def at_cap(self) -> bool:
+        """Every output token the call can produce is signed for."""
+        return self.output_cap is not None and self.output_signed >= self.output_cap
 
 
 def dumps_exact(value: object) -> bytes:
@@ -132,13 +146,16 @@ async def stop_funding(task: asyncio.Task[Any] | None) -> None:
         task.exception()
 
 
-async def sign_token_payment(request: Any, session: Any) -> GetPaymentResponse:
-    """One signer request for the next token chunk. Nothing is posted without the pair ceiling."""
+async def sign_token_payment(
+    request: Any, session: Any, counts: dict[str, int] | None = None
+) -> GetPaymentResponse:
+    """One signer request for ``counts``, by default the next token chunk. Nothing is posted without the
+    pair ceiling."""
     job: TokenJob = request._tokens
     ceiling = request._max_price
     if not _has_pair(ceiling):
         raise PaymentError("token payment requires an input and output ceiling")
-    counts = _next_counts(job)
+    counts = counts or _next_counts(job)
     payload: dict[str, Any] = {
         "orchestrator": session._challenge.payment_params,
         "type": "tokens",
@@ -157,10 +174,7 @@ async def sign_token_payment(request: Any, session: Any) -> GetPaymentResponse:
         raise PaymentError("remote signer response is missing payment state")
     session._state = state
     job.segment = segment
-    if counts["input"] == 0:
-        job.output_signed += counts["output"]
-    else:
-        job.output_signed = counts["output"]
+    _count_signed(job, counts)
     return GetPaymentResponse(payment=payment, seg_creds=segment)
 
 
@@ -181,6 +195,10 @@ async def finish_token_reply(request: Any, body: ReplyBody, content_type: str) -
 
 
 async def _fund(request: Any, session: Any) -> None:
+    """Top the session up from its meter until the meter goes. Below the cap, output that waits or a
+    balance under half a chunk buys the next chunk. At the cap the meter is watched, since it waits for a
+    change while nothing is held back; output held back there is paid for once, and held back again ends
+    the funding, since the meter would then answer at once, again and again."""
     job: TokenJob = request._tokens
     half = job.output_rate * job.output_chunk / 2
     while not job.released:
@@ -191,16 +209,27 @@ async def _fund(request: Any, session: Any) -> None:
         waiting, balance = meter
         if waiting <= 0 and balance >= half:
             continue
-        if job.output_cap is not None and job.output_signed >= job.output_cap:
+        if not job.at_cap:
+            await _top_up(request, session, job, _next_counts(job))
+        elif waiting > 0 and not job.shortfall_paid:
+            job.shortfall_paid = True
+            await _top_up(request, session, job, _shortfall_counts(job, waiting))
+        elif waiting > 0:
             job.released = True
-            return
-        await _top_up(request, session, job)
 
 
-async def _top_up(request: Any, session: Any, job: TokenJob) -> None:
+async def _top_up(request: Any, session: Any, job: TokenJob, counts: dict[str, int]) -> None:
+    """Sign ``counts`` and post the payment. A signer that answers that the session's carried credit
+    covers them has already paid the orchestrator for them: they count as signed."""
     try:
         await request._events.remember(session.manifest_id)
-        signed = await sign_token_payment(request, session)
+        try:
+            signed = await sign_token_payment(request, session, counts)
+        except LivepeerHTTPError as error:
+            if error.status_code != NO_TICKETS:
+                raise
+            _count_signed(job, counts)
+            return
         await request._events.confirmed(session.manifest_id)
         await _post_payment(session._challenge.payment_url, signed)
     except SignerRefreshRequired:
@@ -237,14 +266,23 @@ def _has_pair(ceiling: object) -> bool:
 
 
 def _next_counts(job: TokenJob) -> dict[str, int]:
-    if job.output_signed == 0:
-        return {"input": job.input_tokens, "output": job.output_chunk}
+    """The next chunk of output, within the cap. The first payment adds the input estimate."""
     room = job.output_chunk
     if job.output_cap is not None:
         room = min(room, job.output_cap - job.output_signed)
     if room <= 0:
         raise PaymentError("token payment is over the job's output budget")
-    return {"input": 0, "output": room}
+    return {"input": job.input_tokens if job.input_signed == 0 else 0, "output": room}
+
+
+def _shortfall_counts(job: TokenJob, waiting: Decimal) -> dict[str, int]:
+    """Enough input tokens to pay what the meter holds back: input the estimate fell short of."""
+    return {"input": max(1, math.ceil(waiting / job.input_rate)), "output": 0}
+
+
+def _count_signed(job: TokenJob, counts: dict[str, int]) -> None:
+    job.input_signed += counts["input"]
+    job.output_signed += counts["output"]
 
 
 def _streaming_body(raw: bytes) -> tuple[bytes, bool, int | None]:
@@ -262,9 +300,19 @@ def _streaming_body(raw: bytes) -> tuple[bytes, bool, int | None]:
     options["include_usage"] = True
     options["continuous_usage_stats"] = True
     payload["stream_options"] = options
-    cap = payload.get("max_tokens")
-    limit = cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else None
-    return dumps_exact(payload), streams, limit
+    return dumps_exact(payload), streams, _output_cap(payload)
+
+
+def _output_cap(payload: dict[str, Any]) -> int | None:
+    """The most output a call can produce. A chat body may set ``max_completion_tokens`` beside
+    ``max_tokens``; runners differ on which one wins, so the larger is the cap and no payment stops
+    short of what the runner produces."""
+    caps = [
+        cap
+        for cap in (payload.get("max_tokens"), payload.get("max_completion_tokens"))
+        if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0
+    ]
+    return max(caps) if caps else None
 
 
 def _input_estimate(body: bytes, max_context: int | None) -> int:
