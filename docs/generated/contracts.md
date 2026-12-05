@@ -104,6 +104,7 @@ classDiagram
         +map quantities
         +enum source
         +datetime reported_at
+        +Decimal? metered_wei
     }
     class JobResult {
         +Job job
@@ -136,12 +137,15 @@ classDiagram
         +Decimal? price_usd
         +str? currency
         +str? unit
+        +map? prices
+        +map? prices_usd
     }
     class NetworkRate {
         +Decimal amount
         +str currency
         +str unit
         +Decimal? price_usd
+        +map? components
         +enum source
     }
     class ObservedRate {
@@ -149,6 +153,7 @@ classDiagram
         +str currency
         +str unit
         +Decimal? price_usd
+        +map? components
         +enum source
         +datetime observed_at
         +enum observed_by

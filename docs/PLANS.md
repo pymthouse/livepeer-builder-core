@@ -67,5 +67,6 @@ left open is in [milestones.md](product-specs/milestones.md#carried-forward-to-m
 | ISS-26 Asynchronous jobs and durable recovery handles | [completed/iss-26-async-jobs.md](exec-plans/completed/iss-26-async-jobs.md) | John (Mike reviews) |
 | Job events to a CloudEvents sink (PymtHouse's OpenMeter export, Part 2) | [active/job-events.md](exec-plans/active/job-events.md) | John (Mike reviews) |
 | One work engine for several tenants (D89, proposed) | [active/served-tenants.md](exec-plans/active/served-tenants.md) | John (Mike reviews) |
+| Token-priced payments (D88; extends D62 and D53) | [active/token-payments.md](exec-plans/active/token-payments.md) | Mike reviews |
 
 Nothing closes without Mike's review. Josh reviews engine code.
