@@ -64,6 +64,7 @@ from livepeer_builder.contracts import (
     UsagePage,
     WalletReport,
 )
+from livepeer_builder.contracts.openai import OpenAIApps
 from livepeer_builder.protocols import Authenticator, EventFeed, SessionManager
 
 # -- the actor API -------------------------------------------------------------------------------
@@ -255,7 +256,7 @@ class WorkApi(ActorApi, Protocol):
     @property
     def served_tenants(self) -> ServedTenantsApi | None: ...
     @property
-    def openai_app(self) -> str | None: ...  # the app the OpenAI routes run; None: no such routes
+    def openai_apps(self) -> OpenAIApps | None: ...  # the app each OpenAI request runs; None: no such routes
 
 
 # -- the clearinghouse half ------------------------------------------------------------------------

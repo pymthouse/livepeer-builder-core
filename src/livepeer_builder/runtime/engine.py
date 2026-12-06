@@ -52,7 +52,7 @@ class BuilderEngine:
         self.runner_list = services.runner_list
         self.own_allocations = services.own_allocations  # the work role's own tenant (T41)
         self.served_tenants = services.served_tenants  # the tenants it serves beside its own (D89)
-        self.openai_app = settings.openai_app  # None: the OpenAI routes are not mounted
+        self.openai_apps = settings.openai_apps()  # None: the OpenAI routes are not mounted
         self.admission = services.admission
         self.events = services.events
         self.sessions = services.sessions

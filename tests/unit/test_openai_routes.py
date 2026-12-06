@@ -1,8 +1,10 @@
 """The OpenAI routes of a work engine (docs/contracts/engine.md#openai-routes).
 
 ``POST /v1/chat/completions`` and ``POST /v1/completions`` run the caller's body as a job at the same path
-on the runner of ``LPB_OPENAI_APP``. A chat request that does not say whether the model thinks is sent
-with thinking off. Without the setting the routes do not exist.
+on the runner of the app its model names (``LPB_OPENAI_MODELS``), or of ``LPB_OPENAI_APP``. A model the map
+does not name runs nothing. ``GET /v1/models`` lists the mapped models whose app has a runner. A chat
+request that does not say whether the model thinks is sent with thinking off. Without either setting the
+routes do not exist.
 """
 
 import json
@@ -13,7 +15,7 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from livepeer_builder import BuilderEngine
+from livepeer_builder import BuilderEngine, EngineSettings
 from livepeer_builder.contracts import (
     ActorContext,
     AllotRequest,
@@ -23,12 +25,21 @@ from livepeer_builder.contracts import (
     Runner,
     RunnerReply,
 )
-from livepeer_builder.contracts.openai import CHAT_PATH, COMPLETIONS_PATH, openai_job
+from livepeer_builder.contracts.openai import (
+    CHAT_PATH,
+    COMPLETIONS_PATH,
+    MODELS_PATH,
+    OpenAIApps,
+    UnknownModel,
+    openai_job,
+)
 from livepeer_builder.http import create_app
 from livepeer_builder.testing import ScriptedStreamTransport
 from tests.conftest import EngineFactory
 
 APP = "example/echo"  # the app of the default test runner
+ONE = OpenAIApps(app=APP)
+MAPPED = OpenAIApps(models={"Qwen4-35B-A3B": APP, "gemma4:26b": "example/absent"})
 CHAT = {"model": "Qwen4-35B-A3B", "messages": [{"role": "user", "content": "hi"}], "temperature": 0.7}
 
 Sent = list[JobRequest]
@@ -69,7 +80,7 @@ async def api(
 
 
 def test_a_chat_request_that_says_nothing_of_thinking_is_sent_with_thinking_off() -> None:
-    job = openai_job(APP, CHAT_PATH, json.dumps(CHAT).encode())
+    job = openai_job(ONE, CHAT_PATH, json.dumps(CHAT).encode())
     assert (job.app, job.path, job.content_type, job.model) == (
         APP,
         CHAT_PATH,
@@ -83,36 +94,36 @@ def test_a_chat_request_that_says_nothing_of_thinking_is_sent_with_thinking_off(
 @pytest.mark.parametrize("thinking", [True, False])
 def test_a_chat_request_that_sets_thinking_is_sent_as_written(thinking: bool) -> None:
     raw = json.dumps({**CHAT, "chat_template_kwargs": {"enable_thinking": thinking}}).encode()
-    assert openai_job(APP, CHAT_PATH, raw).raw_body == raw
+    assert openai_job(ONE, CHAT_PATH, raw).raw_body == raw
 
 
 def test_other_chat_template_options_are_kept_beside_thinking_off() -> None:
     raw = json.dumps({**CHAT, "chat_template_kwargs": {"custom": 1}}).encode()
-    body = openai_job(APP, CHAT_PATH, raw).raw_body
+    body = openai_job(ONE, CHAT_PATH, raw).raw_body
     assert body is not None
     assert json.loads(body)["chat_template_kwargs"] == {"custom": 1, "enable_thinking": False}
 
 
 def test_a_completions_request_is_sent_byte_for_byte() -> None:
     raw = b'{"model": "Qwen4-35B-A3B", "prompt": "The capital of France is", "max_tokens": 4}'
-    job = openai_job(APP, COMPLETIONS_PATH, raw)
+    job = openai_job(ONE, COMPLETIONS_PATH, raw)
     assert (job.path, job.raw_body) == (COMPLETIONS_PATH, raw)
 
 
 @pytest.mark.parametrize("raw", [b"", b"[]", b'"text"', b"{", b"\xff"])
 def test_a_body_that_is_not_a_json_object_is_refused(raw: bytes) -> None:
     with pytest.raises(ValueError, match="JSON object"):
-        openai_job(APP, CHAT_PATH, raw)
+        openai_job(ONE, CHAT_PATH, raw)
 
 
 def test_chat_template_options_that_are_not_an_object_are_refused() -> None:
     with pytest.raises(ValueError, match="chat_template_kwargs"):
-        openai_job(APP, CHAT_PATH, json.dumps({**CHAT, "chat_template_kwargs": []}).encode())
+        openai_job(ONE, CHAT_PATH, json.dumps({**CHAT, "chat_template_kwargs": []}).encode())
 
 
 @pytest.mark.parametrize("model", [None, 3, ""])
 def test_a_model_that_is_not_text_names_no_model(model: object) -> None:
-    assert openai_job(APP, COMPLETIONS_PATH, json.dumps({"model": model}).encode()).model is None
+    assert openai_job(ONE, COMPLETIONS_PATH, json.dumps({"model": model}).encode()).model is None
 
 
 # -- the routes ------------------------------------------------------------------------------------------
@@ -184,3 +195,101 @@ async def test_a_token_reply_s_measured_usage_is_kept_on_the_job(
     job = (await client.get(f"/v1/jobs/{answer.headers['livepeer-job-id']}", headers=headers)).json()
     assert job["usage"]["quantities"] == {"input_tokens": 19, "output_tokens": 2}
     assert job["usage"]["source"] == "engine_meter"
+
+
+# -- which app a model runs on -----------------------------------------------------------------------
+
+
+def test_the_map_runs_each_model_on_its_app_and_sends_the_name_unchanged() -> None:
+    raw = json.dumps(CHAT).encode()
+    job = openai_job(MAPPED, COMPLETIONS_PATH, raw)
+    assert (job.app, job.model, job.raw_body) == (APP, "Qwen4-35B-A3B", raw)
+
+
+def test_a_model_the_map_does_not_name_is_unknown_and_one_app_takes_any_model() -> None:
+    with pytest.raises(UnknownModel, match="'gpt-4o' is not offered here"):
+        openai_job(MAPPED, CHAT_PATH, json.dumps({**CHAT, "model": "gpt-4o"}).encode())
+    assert openai_job(ONE, CHAT_PATH, json.dumps({**CHAT, "model": "gpt-4o"}).encode()).app == APP
+
+
+@pytest.mark.parametrize("body", [{"prompt": "hi"}, {"model": "", "prompt": "hi"}, {"model": 3}])
+def test_the_map_needs_the_body_to_name_a_model(body: dict) -> None:
+    with pytest.raises(ValueError, match="must name a model"):
+        openai_job(MAPPED, COMPLETIONS_PATH, json.dumps(body).encode())
+
+
+@pytest.mark.parametrize("fields", [{}, {"app": APP, "models": {"m": APP}}])
+def test_the_apps_are_one_app_or_a_map(fields: dict) -> None:
+    with pytest.raises(ValueError, match="not both"):
+        OpenAIApps(**fields)
+
+
+def test_the_map_comes_from_model_app_pairs_and_excludes_the_one_app() -> None:
+    pairs = "Qwen4-35B-A3B=blueclaw/chat/qwen4-35b-a3b, gemma4:26b = anlivepeer/chat/gemma4-26b"
+    settings = EngineSettings.from_env({"LPB_OPENAI_MODELS": pairs})
+    assert settings.openai_apps() == OpenAIApps(
+        models={"Qwen4-35B-A3B": "blueclaw/chat/qwen4-35b-a3b", "gemma4:26b": "anlivepeer/chat/gemma4-26b"}
+    )
+    assert EngineSettings.from_env({}).openai_apps() is None
+    assert EngineSettings.from_env({"LPB_OPENAI_APP": APP}).openai_apps() == ONE
+    with pytest.raises(ValueError, match="not both"):
+        EngineSettings.from_env({"LPB_OPENAI_APP": APP, "LPB_OPENAI_MODELS": f"m={APP}"})
+
+
+@pytest.mark.parametrize("pairs", ["Qwen4-35B-A3B", "m=a,m=b", "=a", "m=", f"m={'a' * 257}"])
+def test_a_map_that_is_not_model_app_pairs_is_refused(pairs: str) -> None:
+    with pytest.raises(ValueError, match="LPB_OPENAI_MODELS"):
+        EngineSettings.from_env({"LPB_OPENAI_MODELS": pairs})
+
+
+@pytest.fixture
+async def mapped(
+    make_engine: EngineFactory, admin: ActorContext
+) -> AsyncIterator[tuple[httpx.AsyncClient, dict]]:
+    engine = await make_engine(openai_models=MAPPED.models)
+    client, headers = await client_for(engine, admin)
+    async with client:
+        yield client, headers
+
+
+async def test_a_mapped_model_runs_on_its_app(
+    mapped: tuple[httpx.AsyncClient, dict], transport: ScriptedStreamTransport
+) -> None:
+    client, headers = mapped
+    sent: Sent = []
+    transport.steps = [answering(sent)]
+    assert (await client.post(CHAT_PATH, json=CHAT, headers=headers)).status_code == 200
+    assert [(job.app, job.model) for job in sent] == [(APP, "Qwen4-35B-A3B")]
+
+
+async def test_an_unknown_model_is_a_404_and_no_model_a_400_before_any_runner_is_asked(
+    mapped: tuple[httpx.AsyncClient, dict], transport: ScriptedStreamTransport
+) -> None:
+    client, headers = mapped
+    unknown = await client.post(CHAT_PATH, json={**CHAT, "model": "gpt-4o"}, headers=headers)
+    assert unknown.status_code == 404, unknown.text
+    assert "GET /v1/models" in unknown.json()["error"]
+    nameless = await client.post(COMPLETIONS_PATH, json={"prompt": "hi"}, headers=headers)
+    assert nameless.status_code == 400, nameless.text
+    assert transport.calls == []
+    jobs = (await client.get("/v1/jobs", headers=headers)).json()
+    assert jobs == [], "nothing ran, so nothing was recorded or paid"
+
+
+async def test_the_models_are_the_mapped_ones_whose_app_has_a_runner(
+    mapped: tuple[httpx.AsyncClient, dict],
+) -> None:
+    client, headers = mapped
+    answer = await client.get(MODELS_PATH, headers=headers)
+    assert answer.status_code == 200, answer.text
+    listed = answer.json()
+    assert listed["object"] == "list"
+    [model] = listed["data"]  # gemma4:26b's app has no runner
+    assert (model["id"], model["object"], model["owned_by"]) == ("Qwen4-35B-A3B", "model", APP)
+    assert isinstance(model["created"], int)
+    assert (await client.get(MODELS_PATH)).status_code == 401
+
+
+async def test_one_app_for_every_request_lists_no_models(api: tuple[httpx.AsyncClient, dict]) -> None:
+    client, headers = api
+    assert (await client.get(MODELS_PATH, headers=headers)).status_code == 404
