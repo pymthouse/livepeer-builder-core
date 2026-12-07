@@ -286,6 +286,28 @@ async def test_the_funding_tops_up_when_output_waits_and_stops_when_the_meter_go
     assert request._tokens.released
 
 
+async def test_held_back_input_past_one_chunk_is_paid_with_the_next_chunk_in_one_payment(
+    orchestra: Orchestra,
+) -> None:
+    # A prompt the estimate undercounted: the meter holds back 1,000 wei, a chunk pays 512 of it.
+    orchestra.meters = [(200, {"waiting_wei": "1000", "balance_wei": 0}), (404, b"")]
+    request = call(orchestra, started())
+    await _fund(request, session(orchestra))
+    assert [sent["tokens"] for sent in orchestra.signed] == [{"input": 488, "output": OUTPUT_CHUNK}]
+    assert orchestra.paid == [("ticket", "seg-1")]
+
+
+def test_a_chunk_that_pays_what_waits_adds_no_input() -> None:
+    assert _next_counts(started(), Decimal(2 * OUTPUT_CHUNK)) == {"input": 0, "output": OUTPUT_CHUNK}
+
+
+def test_free_input_adds_no_input_for_what_waits() -> None:
+    assert _next_counts(started(input_rate=Decimal(0)), Decimal(10_000)) == {
+        "input": 0,
+        "output": OUTPUT_CHUNK,
+    }
+
+
 async def test_at_the_cap_the_funding_watches_the_meter_and_signs_nothing_while_nothing_waits(
     orchestra: Orchestra,
 ) -> None:

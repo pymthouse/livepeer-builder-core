@@ -227,7 +227,7 @@ async def _fund(request: Any, session: Any) -> None:
         if waiting <= 0 and balance >= half:
             continue
         if not job.at_cap:
-            await _top_up(request, session, job, _next_counts(job))
+            await _top_up(request, session, job, _next_counts(job, waiting))
         elif waiting > 0 and not job.shortfall_paid:
             job.shortfall_paid = True
             await _top_up(request, session, job, _shortfall_counts(job, waiting))
@@ -282,19 +282,29 @@ def _has_pair(ceiling: object) -> bool:
     return "input_tokens" in prices and "output_tokens" in prices
 
 
-def _next_counts(job: TokenJob) -> dict[str, int]:
-    """The next chunk of output, within the cap. The first payment adds the input estimate."""
+def _next_counts(job: TokenJob, waiting: Decimal = Decimal(0)) -> dict[str, int]:
+    """The next chunk of output, within the cap. The first payment adds the input estimate. When the
+    meter holds back more than the chunk pays, the input the estimate fell short of is paid with it, in
+    the same payment: the orchestrator waits only a short grace, too short for chunk after chunk."""
     room = job.output_chunk
     if job.output_cap is not None:
         room = min(room, job.output_cap - job.output_signed)
     if room <= 0:
         raise PaymentError("token payment is over the job's output budget")
-    return {"input": job.input_tokens if job.input_signed == 0 else 0, "output": room}
+    first = job.input_tokens if job.input_signed == 0 else 0
+    behind = waiting - job.output_rate * room
+    extra = _input_for(job, behind) if behind > 0 and job.input_rate > 0 else 0
+    return {"input": first + extra, "output": room}
 
 
 def _shortfall_counts(job: TokenJob, waiting: Decimal) -> dict[str, int]:
     """Enough input tokens to pay what the meter holds back: input the estimate fell short of."""
-    return {"input": max(1, math.ceil(waiting / job.input_rate)), "output": 0}
+    return {"input": max(1, _input_for(job, waiting)), "output": 0}
+
+
+def _input_for(job: TokenJob, wei: Decimal) -> int:
+    """The fewest input tokens that pay ``wei``."""
+    return math.ceil(wei / job.input_rate)
 
 
 def _count_signed(job: TokenJob, counts: dict[str, int]) -> None:
