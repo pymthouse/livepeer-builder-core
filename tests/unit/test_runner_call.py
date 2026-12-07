@@ -13,9 +13,11 @@ from decimal import Decimal
 import livepeer_gateway.remote_signer as remote_signer
 import pytest
 
-from livepeer_builder.adapters.runner_call import PaidRequest, PaymentEvents, stop_funding
+from livepeer_builder.adapters.payment_events import PaymentEvents
+from livepeer_builder.adapters.runner_call import PaidRequest
 from livepeer_builder.adapters.runner_price import max_price, payment_type
 from livepeer_builder.adapters.sdk import SdkRunnerTransport
+from livepeer_builder.adapters.token_funding import stop_funding
 from livepeer_builder.contracts import JobRequest, NetworkRate, PriceInfo, Runner
 from livepeer_builder.errors import RunnerCallError
 from tests.unit.livepeer_net import Net, Reply, start

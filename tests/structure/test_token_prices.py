@@ -4,7 +4,7 @@ import ast
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "livepeer_builder"
-TOKEN_FUNCTIONS = {"_token_ceiling", "dumps_exact", "sign_token_payment", "_assemble"}
+TOKEN_FUNCTIONS = {"_token_ceiling", "dumps_exact", "sign_token_payment", "assemble"}
 
 
 def _functions(path: Path) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
@@ -13,7 +13,7 @@ def _functions(path: Path) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
 
 
 def test_token_prices_are_never_floats() -> None:
-    for name in ("adapters/token_funding.py", "adapters/runner_price.py"):
+    for name in ("adapters/token_funding.py", "adapters/token_reply.py", "adapters/runner_price.py"):
         for node in _functions(SRC / name):
             if node.name not in TOKEN_FUNCTIONS:
                 continue

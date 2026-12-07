@@ -20,23 +20,27 @@ from livepeer_gateway.errors import LivepeerHTTPError, PaymentError, SignerRefre
 
 from livepeer_builder.adapters.reply_body import ReplyBody
 from livepeer_builder.adapters.token_funding import (
-    OUTPUT_CHUNK,
     PAYMENT,
     SEGMENT,
-    TEMPLATE_TOKENS,
-    TokenJob,
-    TokenStream,
     _fund,
     _has_pair,
     _meter,
-    _next_counts,
-    _streaming_body,
     begin_funding,
-    context_limit,
-    finish_token_reply,
     prepare_token_request,
     sign_token_payment,
     stop_funding,
+)
+from livepeer_builder.adapters.token_job import (
+    OUTPUT_CHUNK,
+    TEMPLATE_TOKENS,
+    TokenJob,
+    context_limit,
+    next_counts,
+)
+from livepeer_builder.adapters.token_reply import (
+    TokenStream,
+    finish_token_reply,
+    streaming_body,
 )
 from livepeer_builder.contracts import NetworkRate
 
@@ -243,19 +247,19 @@ async def test_a_signer_url_with_no_usable_origin_is_refused(orchestra: Orchestr
 
 
 def test_a_job_at_its_output_budget_signs_no_more() -> None:
-    assert _next_counts(job(input_signed=10, output_signed=100, output_cap=300)) == {
+    assert next_counts(job(input_signed=10, output_signed=100, output_cap=300)) == {
         "input": 0,
         "output": 200,
     }
     with pytest.raises(PaymentError, match="output budget"):
-        _next_counts(job(input_signed=10, output_signed=300, output_cap=300))
+        next_counts(job(input_signed=10, output_signed=300, output_cap=300))
 
 
 @pytest.mark.parametrize(("cap", "chunks"), [(1000, [256, 256, 256, 232]), (512, [256, 256])])
 def test_payments_after_the_first_fill_the_cap_and_stop_on_it(cap: int, chunks: list[int]) -> None:
     made, signed = job(output_cap=cap), []
     while not made.at_cap:
-        counts = _next_counts(made)
+        counts = next_counts(made)
         signed.append(counts["output"])
         made.input_signed += counts["input"]
         made.output_signed += counts["output"]
@@ -299,7 +303,7 @@ async def test_held_back_input_past_one_chunk_is_paid_with_the_next_chunk_in_one
 
 
 def test_a_chunk_that_pays_what_waits_adds_no_input() -> None:
-    assert _next_counts(started(input_bound=10_000), Decimal(2 * OUTPUT_CHUNK)) == {
+    assert next_counts(started(input_bound=10_000), Decimal(2 * OUTPUT_CHUNK)) == {
         "input": 0,
         "output": OUTPUT_CHUNK,
     }
@@ -321,7 +325,7 @@ async def test_a_meter_that_overstates_what_it_holds_back_draws_no_input_past_th
 
 
 def test_a_job_with_no_bound_given_signs_no_input_past_its_estimate() -> None:
-    assert _next_counts(started(), Decimal(10**30)) == {"input": 0, "output": OUTPUT_CHUNK}
+    assert next_counts(started(), Decimal(10**30)) == {"input": 0, "output": OUTPUT_CHUNK}
 
 
 async def test_at_the_cap_the_shortfall_is_paid_within_the_bound(orchestra: Orchestra) -> None:
@@ -344,7 +348,7 @@ async def test_at_the_cap_with_no_input_left_to_pay_the_funding_ends_unpaid(
 
 
 def test_free_input_adds_no_input_for_what_waits() -> None:
-    assert _next_counts(started(input_rate=Decimal(0), input_bound=10**6), Decimal(10_000)) == {
+    assert next_counts(started(input_rate=Decimal(0), input_bound=10**6), Decimal(10_000)) == {
         "input": 0,
         "output": OUTPUT_CHUNK,
     }
@@ -534,8 +538,8 @@ def test_a_tokens_request_that_is_not_an_object_is_refused(body: bytes) -> None:
 
 def test_a_cap_that_is_not_a_positive_count_is_no_cap() -> None:
     for cap in ("10", True, 0):
-        assert _streaming_body(json.dumps({"max_tokens": cap}).encode())[2] is None
-        assert _streaming_body(json.dumps({"max_completion_tokens": cap}).encode())[2] is None
+        assert streaming_body(json.dumps({"max_tokens": cap}).encode())[2] is None
+        assert streaming_body(json.dumps({"max_completion_tokens": cap}).encode())[2] is None
 
 
 @pytest.mark.parametrize(
@@ -548,7 +552,7 @@ def test_a_cap_that_is_not_a_positive_count_is_no_cap() -> None:
     ],
 )
 def test_the_cap_is_the_larger_of_the_two_output_limits(body: dict[str, Any], cap: int) -> None:
-    assert _streaming_body(json.dumps(body).encode())[2] == cap
+    assert streaming_body(json.dumps(body).encode())[2] == cap
 
 
 async def test_a_streaming_caller_gets_the_stream_and_the_call_its_usage() -> None:
@@ -724,8 +728,8 @@ def test_a_relayed_stream_without_usage_fails_the_job() -> None:
 
 def test_the_caller_s_own_stream_options_are_remembered_and_the_engine_s_sent() -> None:
     raw = json.dumps({"stream": True, "stream_options": {"include_usage": True}}).encode()
-    body, caller, _ = _streaming_body(raw)
+    body, caller, _ = streaming_body(raw)
     assert (caller.streams, caller.usage, caller.continuous_usage) == (True, True, False)
     assert json.loads(body)["stream_options"] == {"include_usage": True, "continuous_usage_stats": True}
-    _, quiet, _ = _streaming_body(json.dumps({"stream_options": {"include_usage": True}}).encode())
+    _, quiet, _ = streaming_body(json.dumps({"stream_options": {"include_usage": True}}).encode())
     assert (quiet.streams, quiet.usage) == (False, False)  # stream_options without stream: true is moot
