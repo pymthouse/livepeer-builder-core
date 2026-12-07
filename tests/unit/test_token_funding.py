@@ -7,6 +7,7 @@ session are stand-ins with the attributes the module reads of ``runner_call``'s 
 
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -18,7 +19,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from livepeer_gateway.errors import LivepeerHTTPError, PaymentError, SignerRefreshRequired
 
-from livepeer_builder.adapters.reply_body import ReplyBody
+from livepeer_builder.adapters import token_funding
+from livepeer_builder.adapters.reply_body import ReplyBody, read_reply
 from livepeer_builder.adapters.token_funding import (
     PAYMENT,
     SEGMENT,
@@ -31,9 +33,12 @@ from livepeer_builder.adapters.token_funding import (
     stop_funding,
 )
 from livepeer_builder.adapters.token_job import (
+    DELIVERY_LOOKAHEAD,
+    MAX_OUTPUT_TOKENS,
     OUTPUT_CHUNK,
     TEMPLATE_TOKENS,
     TokenJob,
+    check_counts,
     context_limit,
     next_counts,
 )
@@ -130,7 +135,7 @@ class Events:
 
 
 def job(**changes: Any) -> TokenJob:
-    made = TokenJob(False, 10, OUTPUT_CHUNK, None, Decimal("1"), Decimal("2"))
+    made = TokenJob(False, 10, OUTPUT_CHUNK, MAX_OUTPUT_TOKENS, Decimal("1"), Decimal("2"))
     for name, value in changes.items():
         setattr(made, name, value)
     return made
@@ -166,6 +171,18 @@ def session(net: Orchestra, **changes: Any) -> SimpleNamespace:
     for name, value in changes.items():
         setattr(made, name, value)
     return made
+
+
+@pytest.fixture(autouse=True)
+def funding_log(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger=token_funding.__name__)
+
+
+def ended(caplog: pytest.LogCaptureFixture) -> str:
+    """The reason the funding logged for ending."""
+    records = [record for record in caplog.records if getattr(record, "event", "") == "token_funding.ended"]
+    assert len(records) == 1
+    return str(records[0].reason)
 
 
 # -- signing -----------------------------------------------------------------------------------------
@@ -251,8 +268,10 @@ def test_a_job_at_its_output_budget_signs_no_more() -> None:
         "input": 0,
         "output": 200,
     }
+    full = job(input_signed=10, output_signed=300, output_cap=300)
+    assert next_counts(full) is None
     with pytest.raises(PaymentError, match="output budget"):
-        next_counts(job(input_signed=10, output_signed=300, output_cap=300))
+        check_counts(full, {"input": 0, "output": 1})
 
 
 @pytest.mark.parametrize(("cap", "chunks"), [(1000, [256, 256, 256, 232]), (512, [256, 256])])
@@ -275,7 +294,7 @@ def test_a_pair_needs_a_prices_object() -> None:
 
 
 async def test_the_funding_tops_up_when_output_waits_and_stops_when_the_meter_goes(
-    orchestra: Orchestra,
+    orchestra: Orchestra, caplog: pytest.LogCaptureFixture
 ) -> None:
     orchestra.meters = [
         (200, {"waiting_wei": 0, "balance_wei": 10_000}),  # funded: read again
@@ -288,7 +307,7 @@ async def test_the_funding_tops_up_when_output_waits_and_stops_when_the_meter_go
     assert orchestra.signed[0]["tokens"] == {"input": 0, "output": OUTPUT_CHUNK}
     assert orchestra.paid == [("ticket", "seg-1")]
     assert request._events.log == ["remember manifest-1", "confirmed manifest-1"]
-    assert request._tokens.released
+    assert ended(caplog) == "meter_gone"
 
 
 async def test_held_back_input_past_one_chunk_is_paid_with_the_next_chunk_in_one_payment(
@@ -339,12 +358,13 @@ async def test_at_the_cap_the_shortfall_is_paid_within_the_bound(orchestra: Orch
     "changes", [{}, {"input_bound": 10_000, "input_rate": Decimal(0)}], ids=["no-room", "free"]
 )
 async def test_at_the_cap_with_no_input_left_to_pay_the_funding_ends_unpaid(
-    orchestra: Orchestra, changes: dict[str, Any]
+    orchestra: Orchestra, changes: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     orchestra.meters = [(200, {"waiting_wei": "7", "balance_wei": 0})]
     request = call(orchestra, started(output_cap=OUTPUT_CHUNK, **changes))
     await _fund(request, session(orchestra))
-    assert orchestra.signed == [] and request._tokens.released and len(orchestra.metered) == 1
+    assert orchestra.signed == [] and len(orchestra.metered) == 1
+    assert ended(caplog) == "over_cap"
 
 
 def test_free_input_adds_no_input_for_what_waits() -> None:
@@ -355,7 +375,7 @@ def test_free_input_adds_no_input_for_what_waits() -> None:
 
 
 async def test_at_the_cap_the_funding_watches_the_meter_and_signs_nothing_while_nothing_waits(
-    orchestra: Orchestra,
+    orchestra: Orchestra, caplog: pytest.LogCaptureFixture
 ) -> None:
     orchestra.meters = [
         (200, {"waiting_wei": 0, "balance_wei": 3}),
@@ -363,7 +383,8 @@ async def test_at_the_cap_the_funding_watches_the_meter_and_signs_nothing_while_
     ]  # a reply that ends at its cap
     request = call(orchestra, started(output_cap=OUTPUT_CHUNK))
     await _fund(request, session(orchestra))
-    assert orchestra.signed == [] and len(orchestra.metered) == 2 and request._tokens.released
+    assert orchestra.signed == [] and len(orchestra.metered) == 2
+    assert ended(caplog) == "meter_gone"
 
 
 async def test_output_held_back_at_the_cap_is_an_input_shortfall_paid_once(orchestra: Orchestra) -> None:
@@ -382,14 +403,17 @@ async def test_output_held_back_at_the_cap_is_an_input_shortfall_paid_once(orche
     assert (request._tokens.input_signed, request._tokens.output_signed) == (14, OUTPUT_CHUNK)
 
 
-async def test_output_held_back_again_after_the_shortfall_ends_the_funding(orchestra: Orchestra) -> None:
+async def test_output_held_back_again_after_the_shortfall_ends_the_funding(
+    orchestra: Orchestra, caplog: pytest.LogCaptureFixture
+) -> None:
     orchestra.meters = [
         (200, {"waiting_wei": 1, "balance_wei": 0}),
         (200, {"waiting_wei": 1, "balance_wei": 0}),
     ]
     request = call(orchestra, started(output_cap=OUTPUT_CHUNK, input_bound=100))
     await _fund(request, session(orchestra))
-    assert len(orchestra.signed) == 1 and len(orchestra.metered) == 2 and request._tokens.released
+    assert len(orchestra.signed) == 1 and len(orchestra.metered) == 2
+    assert ended(caplog) == "over_cap"
 
 
 async def test_a_payment_the_signer_s_carried_credit_covers_counts_as_signed(orchestra: Orchestra) -> None:
@@ -404,19 +428,27 @@ async def test_a_payment_the_signer_s_carried_credit_covers_counts_as_signed(orc
 
 
 @pytest.mark.parametrize(
-    ("signs", "payments"),
-    [([(480, b"refresh")], []), ([(500, b"down")], []), ([], [402])],
+    ("signs", "payments", "reason"),
+    [
+        ([(480, b"refresh")], [], "signer_refresh"),
+        ([(500, b"down")], [], "http_500"),
+        ([], [402], "http_402"),
+    ],
     ids=["signer-refresh", "signer-error", "payment-refused"],
 )
-async def test_a_failed_top_up_releases_the_job(
-    orchestra: Orchestra, signs: list[Answer], payments: list[int]
+async def test_a_failed_top_up_ends_the_funding_with_its_reason(
+    orchestra: Orchestra,
+    signs: list[Answer],
+    payments: list[int],
+    reason: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     orchestra.signs, orchestra.payments = signs, payments
     orchestra.meters = [(200, {"waiting_wei": 1, "balance_wei": 0})]
     request = call(orchestra, started())
     await _fund(request, session(orchestra))
-    assert request._tokens.released
     assert len(orchestra.metered) == 1  # it did not read the meter again
+    assert ended(caplog) == reason
 
 
 @pytest.mark.parametrize(
@@ -440,9 +472,173 @@ async def test_there_is_no_meter_before_a_segment_or_off_a_payment_url(orchestra
     assert orchestra.metered == []
 
 
-async def test_the_meter_s_figures_are_decimals(orchestra: Orchestra) -> None:
-    orchestra.meters = [(200, {"waiting_wei": "1.5", "balance_wei": 7})]
-    assert await _meter(session(orchestra), job(segment="seg-0")) == (Decimal("1.5"), Decimal(7))
+async def test_the_meter_s_figures_are_whole_wei(orchestra: Orchestra) -> None:
+    orchestra.meters = [(200, {"waiting_wei": "15", "balance_wei": 7})]
+    assert await _meter(session(orchestra), job(segment="seg-0")) == (Decimal(15), Decimal(7))
+
+
+@pytest.mark.parametrize("figure", ["1.5", "-1", "NaN", "Infinity", "1e30", " 1", "", 1.5, -1, True, None])
+async def test_a_meter_figure_that_is_not_whole_wei_is_no_meter(orchestra: Orchestra, figure: object) -> None:
+    orchestra.meters = [(200, {"waiting_wei": figure, "balance_wei": 7})]
+    assert await _meter(session(orchestra), job(segment="seg-0")) is None
+
+
+# -- what an orchestrator that lies can draw (D88 (11)) -----------------------------------------------
+
+
+def lying(reads: int) -> list[Answer]:
+    """A meter that holds back more than any job could owe on every read, then goes."""
+    return [(200, {"waiting_wei": str(10**30), "balance_wei": 0})] * reads + [(404, b"")]
+
+
+def totals(net: Orchestra) -> tuple[int, int]:
+    return (
+        sum(sent["tokens"]["input"] for sent in net.signed),
+        sum(sent["tokens"]["output"] for sent in net.signed),
+    )
+
+
+@pytest.fixture
+def quick_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(token_funding, "DELIVERY_WAIT_S", 0.001)
+
+
+@pytest.mark.usefixtures("quick_wait")
+async def test_a_lying_meter_with_nothing_delivered_draws_the_bound_and_the_lookahead_at_most(
+    orchestra: Orchestra, caplog: pytest.LogCaptureFixture
+) -> None:
+    orchestra.meters = lying(60)
+    request = call(orchestra, started(input_bound=1_000))  # no cap from the caller: the maximum
+    await _fund(request, session(orchestra))
+    paid_in, paid_out = totals(orchestra)
+    assert 10 + paid_in == 1_000  # the input bound, in the one payment allowed past the estimate
+    assert sum(1 for sent in orchestra.signed if sent["tokens"]["input"]) == 1
+    assert OUTPUT_CHUNK + paid_out == DELIVERY_LOOKAHEAD
+    assert len(orchestra.metered) == 61  # it waited for delivery and read again, and signed nothing more
+    assert ended(caplog) == "meter_gone"
+
+
+@pytest.mark.usefixtures("quick_wait")
+async def test_a_lying_meter_on_a_huge_cap_draws_no_more_than_on_none(orchestra: Orchestra) -> None:
+    orchestra.meters = lying(60)
+    capped = TokenJob(False, 10, OUTPUT_CHUNK, 10**9, Decimal("1"), Decimal("2"))  # its maximum applies
+    capped.input_signed, capped.output_signed, capped.segment = 10, OUTPUT_CHUNK, "seg-0"
+    assert capped.output_cap == MAX_OUTPUT_TOKENS
+    await _fund(call(orchestra, capped), session(orchestra))
+    assert OUTPUT_CHUNK + totals(orchestra)[1] == DELIVERY_LOOKAHEAD
+
+
+@pytest.mark.usefixtures("quick_wait")
+async def test_output_follows_delivery_and_stops_at_the_cap(orchestra: Orchestra) -> None:
+    orchestra.meters = lying(400)
+    request = call(orchestra, started(output_cap=6_000))
+    request._tokens.note_delivery(10**6, {"prompt_tokens": 10, "completion_tokens": 5_000})
+    await _fund(request, session(orchestra))
+    assert OUTPUT_CHUNK + totals(orchestra)[1] == 6_000  # delivered 5,000 + lookahead is past the cap
+    assert totals(orchestra)[0] == 0  # the prompt was settled before: no input past the estimate
+
+
+async def test_the_funding_waits_for_delivery_and_pays_again_when_it_comes(orchestra: Orchestra) -> None:
+    orchestra.meters = [(200, {"waiting_wei": 1, "balance_wei": 0})] * 2 + [(404, b"")]
+    request = call(orchestra, job(input_signed=10, output_signed=DELIVERY_LOOKAHEAD, segment="seg-0"))
+    funding = asyncio.create_task(_fund(request, session(orchestra)))
+    await asyncio.sleep(0.05)
+    assert orchestra.signed == [] and len(orchestra.metered) == 1  # waiting, not reading the meter
+    request._tokens.note_delivery(300, None)
+    await asyncio.wait_for(funding, 2)
+    assert [sent["tokens"] for sent in orchestra.signed] == [{"input": 0, "output": OUTPUT_CHUNK}]
+
+
+def test_input_past_the_estimate_is_signed_once_and_only_before_the_prompt_is_settled() -> None:
+    owed = Decimal(10**6)
+    fresh = started(input_bound=10**6)
+    assert next_counts(fresh, owed)["input"] > 0
+    topped = started(input_bound=10**6, input_topped=True)
+    assert next_counts(topped, owed) == {"input": 0, "output": OUTPUT_CHUNK}
+    settled = started(input_bound=10**6)
+    settled.note_delivery(0, {"prompt_tokens": 50, "completion_tokens": 0})
+    assert next_counts(settled, owed) == {"input": 0, "output": OUTPUT_CHUNK}
+    for made in (topped, settled):
+        with pytest.raises(PaymentError, match="settled"):
+            check_counts(made, {"input": 1, "output": 0})
+
+
+@pytest.mark.parametrize(
+    ("counts", "message"),
+    [
+        ({"input": 0, "output": 0}, "nothing"),
+        ({"input": -1, "output": 5}, "whole numbers"),
+        ({"input": 0, "output": True}, "whole numbers"),
+        ({"input": 0, "output": 1, "extra": 1}, "input and output only"),
+        ({"input": 0, "output": OUTPUT_CHUNK + 1}, "output budget"),
+        ({"input": 0, "output": DELIVERY_LOOKAHEAD}, "output budget"),
+        ({"input": 11, "output": 0}, "input bound"),
+    ],
+)
+async def test_a_payment_past_any_limit_is_refused_and_nothing_is_posted(
+    orchestra: Orchestra, counts: dict[str, int], message: str
+) -> None:
+    with pytest.raises(PaymentError, match=message):
+        await sign_token_payment(call(orchestra, job(input_bound=10)), session(orchestra), counts)
+    assert orchestra.signed == []
+
+
+def test_delivered_output_is_the_generated_bytes_lowered_to_the_stream_s_own_count() -> None:
+    made = job(caller_streams=True)
+    stream = TokenStream(made)
+    stream.feed(
+        sse(
+            delta({"content": "héllo", "reasoning_content": "ab"}),
+            delta({"tool_calls": [{"index": 0, "function": {"name": "f", "arguments": '{"x":1}'}}]}),
+        )
+    )
+    assert made.delivered_bytes == len("héllo".encode()) + 2 + 1 + 7
+    assert made.delivered == made.delivered_bytes and not made.input_settled
+    stream.feed(sse({"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 4}}))
+    assert (made.delivered, made.reported_input, made.input_settled) == (4, 9, True)
+    stream.feed(sse({"choices": [], "usage": {"prompt_tokens": 9, "completion_tokens": 10**6}}))
+    assert made.delivered == made.delivered_bytes  # a count past what arrived raises nothing
+
+
+async def test_a_reply_read_whole_is_handed_to_the_delivery_reader_as_it_arrives() -> None:
+    pieces = [b"data: {}\n\n", b"data: [DONE]\n\n"]
+
+    async def iter_any() -> AsyncIterator[bytes]:
+        for piece in pieces:
+            yield piece
+
+    response = SimpleNamespace(content=SimpleNamespace(iter_any=iter_any))
+    seen: list[bytes] = []
+    body = await read_reply(response, None, seen.append)
+    assert seen == pieces and body == ReplyBody(b"".join(pieces))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"n": 2},
+        {"best_of": 3},
+        {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]},
+        {"messages": [{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "input_audio"}]}]},
+        {"messages": [{"role": "user", "content": ["not a part"]}]},
+    ],
+    ids=["n", "best-of", "image", "audio", "not-a-part"],
+)
+def test_a_body_whose_tokens_the_engine_cannot_bound_is_refused_before_paying(body: dict[str, Any]) -> None:
+    request = SimpleNamespace(
+        _rate=tokens_rate(), _body=json.dumps(body).encode(), _max_context=None, _events=Events(), url=""
+    )
+    with pytest.raises(RuntimeError, match="payment_refused: a token priced request"):
+        prepare_token_request(request)
+
+
+def test_text_parts_and_one_completion_are_priced() -> None:
+    body = {
+        "n": 1,
+        "best_of": None,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "a"}]}],
+    }
+    assert streaming_body(json.dumps(body).encode())[2] == MAX_OUTPUT_TOKENS
 
 
 # -- which loop funds a call, and stopping it ----------------------------------------------------------
@@ -454,16 +650,17 @@ async def test_each_payment_type_gets_its_own_funding() -> None:
     async def run_payments() -> None:
         ran.append("live")
 
-    live = SimpleNamespace(run_payments=run_payments)
+    nowhere = SimpleNamespace(payment_url="http://127.0.0.1:9/live/payment")
+    live = SimpleNamespace(run_payments=run_payments, _challenge=nowhere)
     assert begin_funding(SimpleNamespace(_payment_type="tokens"), None) is None
     assert begin_funding(SimpleNamespace(_payment_type="per_request"), live) is None
     task = begin_funding(SimpleNamespace(_payment_type="live"), live)
     assert task is not None
     await task
     assert ran == ["live"]
-    tokens = begin_funding(SimpleNamespace(_payment_type="tokens", _tokens=job(released=True)), live)
+    tokens = begin_funding(SimpleNamespace(_payment_type="tokens", _tokens=job()), live)
     assert tokens is not None
-    await tokens  # a released job funds nothing
+    await tokens  # no segment yet, so no meter: it funds nothing
 
 
 async def test_stopping_the_funding_absorbs_its_own_failure() -> None:
@@ -536,10 +733,20 @@ def test_a_tokens_request_that_is_not_an_object_is_refused(body: bytes) -> None:
         prepare_token_request(request)
 
 
-def test_a_cap_that_is_not_a_positive_count_is_no_cap() -> None:
+def test_a_call_with_no_cap_is_paid_up_to_the_maximum_and_its_body_keeps_no_cap() -> None:
     for cap in ("10", True, 0):
-        assert streaming_body(json.dumps({"max_tokens": cap}).encode())[2] is None
-        assert streaming_body(json.dumps({"max_completion_tokens": cap}).encode())[2] is None
+        body, _, paid = streaming_body(json.dumps({"max_tokens": cap}).encode())
+        assert paid == MAX_OUTPUT_TOKENS and json.loads(body)["max_tokens"] == cap
+        assert streaming_body(json.dumps({"max_completion_tokens": cap}).encode())[2] == MAX_OUTPUT_TOKENS
+    body, _, paid = streaming_body(b"{}")
+    assert paid == MAX_OUTPUT_TOKENS and "max_tokens" not in json.loads(body)
+
+
+def test_a_cap_past_the_maximum_is_lowered_to_it_in_the_body() -> None:
+    body, _, paid = streaming_body(json.dumps({"max_tokens": 10**9, "max_completion_tokens": 50}).encode())
+    sent = json.loads(body)
+    assert paid == MAX_OUTPUT_TOKENS
+    assert (sent["max_tokens"], sent["max_completion_tokens"]) == (MAX_OUTPUT_TOKENS, 50)
 
 
 @pytest.mark.parametrize(

@@ -43,3 +43,22 @@ def test_a_token_payment_is_not_signed_without_the_pair_ceiling() -> None:
             if call == "_has_pair":
                 checks_pair = True
     assert checks_pair, "sign_token_payment must call _has_pair before it asks the signer to sign."
+
+
+def test_a_token_payment_is_not_signed_past_the_job_s_limits() -> None:
+    """Every signature passes ``check_counts`` (D88 (11)): the meter is the orchestrator's word, so what a
+    job may sign is checked against its own limits before the signer is asked."""
+    path = SRC / "adapters/token_funding.py"
+    sign = next(node for node in _functions(path) if node.name == "sign_token_payment")
+    checked = False
+    for statement in sign.body:
+        for child in ast.walk(statement):
+            call = child.func.id if isinstance(child, ast.Call) and isinstance(child.func, ast.Name) else ""
+            if call == "_post_json":
+                assert checked, (
+                    "sign_token_payment posts to the signer before check_counts. "
+                    "Check the counts against the job's input bound, output cap and delivery first."
+                )
+            if call == "check_counts":
+                checked = True
+    assert checked, "sign_token_payment must call check_counts before it asks the signer to sign."

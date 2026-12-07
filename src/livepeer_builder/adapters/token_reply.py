@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 
 from livepeer_builder.adapters.reply_body import ReplyBody
-from livepeer_builder.adapters.token_job import TokenJob, output_cap
+from livepeer_builder.adapters.token_job import TokenJob, limit_output, priceable
 from livepeer_builder.contracts import MeasuredUsage
 
 _DIGITS = r"(-?(?:0|[1-9]\d*)(?:\.\d+)?)"
@@ -41,13 +41,16 @@ class _CallerStream(NamedTuple):
     continuous_usage: bool
 
 
-def streaming_body(raw: bytes) -> tuple[bytes, _CallerStream, int | None]:
+def streaming_body(raw: bytes) -> tuple[bytes, _CallerStream, int]:
+    """The body the runner is sent, what the caller asked of the stream, and the most output the call is
+    paid for. A body the engine cannot price is a ``ValueError``, before anything is paid."""
     try:
         payload = json.loads(raw, parse_float=Decimal)
     except json.JSONDecodeError as error:
         raise ValueError("a token priced request must be a JSON object") from error
     if not isinstance(payload, dict):
         raise ValueError("a token priced request must be a JSON object")
+    priceable(payload)
     streams = payload.get("stream") is True
     payload["stream"] = True
     options = payload.get("stream_options")
@@ -61,7 +64,8 @@ def streaming_body(raw: bytes) -> tuple[bytes, _CallerStream, int | None]:
     options["include_usage"] = True
     options["continuous_usage_stats"] = True
     payload["stream_options"] = options
-    return dumps_exact(payload), caller, output_cap(payload)
+    cap = limit_output(payload)
+    return dumps_exact(payload), caller, cap
 
 
 def token_stream(request: Any) -> "TokenStream | None":
@@ -159,7 +163,7 @@ class TokenStream:
         return rest, measured
 
     def _relay(self, event: bytes) -> bytes:
-        text = event.decode()
+        text = event.decode(errors="replace")  # parsed only: the caller gets the runner's bytes
         try:
             payload = _chunk(_event_data(text))
         except ValueError as error:
@@ -169,7 +173,7 @@ class TokenStream:
             return event + b"\n\n"
         if payload is None:
             return event + b"\n\n"
-        self._reply.read(payload)
+        self._job.note_delivery(self._reply.read(payload), payload.get("usage"))
         if "usage" not in payload or self._job.caller_continuous_usage:
             return event + b"\n\n"
         if not payload.get("choices"):  # the closing usage chunk
@@ -190,7 +194,10 @@ class _Reply:
         self.usage: dict[str, Any] | None = None
         self.tool_calls: dict[int, dict[str, Any]] = {}  # by the index each delta names
 
-    def read(self, chunk: dict[str, Any]) -> None:
+    def read(self, chunk: dict[str, Any]) -> int:
+        """Add a chunk. Returns the bytes of text it generated: content, reasoning, a tool call's name and
+        arguments, a text completion's text."""
+        generated = 0
         for name in ("id", "created", "model", "system_fingerprint"):
             if name not in self.head and chunk.get(name) is not None:
                 self.head[name] = chunk[name]
@@ -199,30 +206,33 @@ class _Reply:
             choice = choices[0]
             delta = choice.get("delta")
             if isinstance(delta, dict):  # a chat chunk
-                self._add(self.content, delta.get("content"))
-                self._add(self.reasoning, delta.get("reasoning_content", delta.get("reasoning")))
+                generated += self._add(self.content, delta.get("content"))
+                generated += self._add(self.reasoning, delta.get("reasoning_content", delta.get("reasoning")))
                 calls = delta.get("tool_calls")
                 if isinstance(calls, list):
                     for call in calls:
                         if isinstance(call, dict):
-                            self._add_call(call)
-            self._add(self.content, choice.get("text"))  # a text completion chunk
+                            generated += self._add_call(call)
+            generated += self._add(self.content, choice.get("text"))  # a text completion chunk
             if choice.get("finish_reason") is not None:
                 self.finish_reason = choice["finish_reason"]
         reported = chunk.get("usage")
         if isinstance(reported, dict):
             self.usage = reported
+        return generated
 
     @staticmethod
-    def _add(parts: list[str], value: object) -> None:
-        if isinstance(value, str):
-            parts.append(value)
+    def _add(parts: list[str], value: object) -> int:
+        if not isinstance(value, str):
+            return 0
+        parts.append(value)
+        return len(value.encode())
 
-    def _add_call(self, delta: dict[str, Any]) -> None:
+    def _add_call(self, delta: dict[str, Any]) -> int:
         """One tool call delta: its id, type and name come once, and its arguments in pieces."""
         index = delta.get("index", len(self.tool_calls))
         if not isinstance(index, int):
-            return
+            return 0
         fresh: dict[str, Any] = {"id": None, "type": "function", "name": [], "arguments": []}
         call = self.tool_calls.setdefault(index, fresh)
         if isinstance(delta.get("id"), str):
@@ -230,9 +240,11 @@ class _Reply:
         if isinstance(delta.get("type"), str):
             call["type"] = delta["type"]
         function = delta.get("function")
-        if isinstance(function, dict):
-            self._add(call["name"], function.get("name"))
-            self._add(call["arguments"], function.get("arguments"))
+        if not isinstance(function, dict):
+            return 0
+        return self._add(call["name"], function.get("name")) + self._add(
+            call["arguments"], function.get("arguments")
+        )
 
     def _calls(self) -> list[dict[str, Any]]:
         return [

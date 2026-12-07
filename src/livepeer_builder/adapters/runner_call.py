@@ -124,8 +124,10 @@ class PaidRequest:
         async with self._session(aiohttp.ClientTimeout(total=timeout_s)) as session:
             with translated(self._events):
                 response, funding = await self._timed_answer(session)
+                # A token-priced reply is read as it arrives, so its funding sees the output delivered.
+                watch = token_stream(self)
                 try:
-                    body = await read_reply(response, max_bytes)  # whole, or in pieces with a bound
+                    body = await read_reply(response, max_bytes, None if watch is None else watch.feed)
                 finally:
                     await stop_funding(funding)
                     response.release()

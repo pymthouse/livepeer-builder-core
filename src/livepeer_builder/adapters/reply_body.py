@@ -11,7 +11,7 @@ whole: ``answer_text`` reads the part of it the engine uses and stops there.
 
 import hashlib
 import json
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Callable
 from typing import Any, NamedTuple, Protocol
 
 from livepeer_builder.utils import BODY_LIMIT
@@ -57,20 +57,27 @@ class ReplyBody(NamedTuple):
     sha256: str | None = None
 
 
-async def read_reply(response: Readable, max_bytes: int | None) -> ReplyBody:
+async def read_reply(
+    response: Readable, max_bytes: int | None, observe: Callable[[bytes], object] | None = None
+) -> ReplyBody:
     """The body of ``response``. With ``max_bytes``, at most that much of it is held at a time, beside
-    the piece being read: a reply that grows past the bound is read to its end and none of it is kept."""
-    if max_bytes is None:
+    the piece being read: a reply that grows past the bound is read to its end and none of it is kept.
+    ``observe`` is handed each piece as it arrives: a token-priced reply's funding is paced by it (D88)."""
+    if max_bytes is None and observe is None:
         return ReplyBody(await response.read())
     digest, size = hashlib.sha256(), 0
     kept: list[bytes] = []
     async for piece in response.content.iter_any():
+        if observe is not None:
+            observe(piece)
         size += len(piece)
         digest.update(piece)
-        if size <= max_bytes:
+        if max_bytes is None or size <= max_bytes:
             kept.append(piece)
         else:
             kept.clear()  # over the bound: what was kept goes now, not when the reply ends
+    if max_bytes is None:
+        return ReplyBody(b"".join(kept))
     return ReplyBody(b"".join(kept), size, digest.hexdigest())
 
 

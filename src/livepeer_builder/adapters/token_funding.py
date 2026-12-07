@@ -2,16 +2,17 @@
 
 The SDK's payment request sends a type and a single ceiling. A tokens payment also sends the input
 and output counts and a pair of ceilings, so this module posts that body, reads the orchestrator's
-meter, and tops the session up one output chunk at a time. No payment signs output past the job's cap
-(``max_completion_tokens`` or ``max_tokens``), and no job signs input past its bound: the most tokens its
-body can hold, never the orchestrator's word. What the meter holds back beyond a chunk is input the
-estimate fell short of, paid within that bound; at the cap it is paid once. It does not follow redirects.
+meter, and tops the session up one output chunk at a time. The meter is the orchestrator's word: it says
+when to pay, never how much may be paid. What a call may sign (its input bound, its output cap, and output
+no further ahead of delivery than the lookahead) is ``token_job``'s, and every signature passes its
+``check_counts``. It does not follow redirects.
 
-What a call may sign is ``token_job``'s, and the request and reply format ``token_reply``'s.
+The request and reply format is ``token_reply``'s.
 """
 
 import asyncio
 import json
+import logging
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
@@ -24,11 +25,11 @@ from livepeer_builder.adapters.runner_address import origin
 from livepeer_builder.adapters.token_job import (
     OUTPUT_CHUNK,
     TokenJob,
+    check_counts,
     count_signed,
     input_bound,
     input_estimate,
     next_counts,
-    shortfall_counts,
 )
 from livepeer_builder.adapters.token_reply import dumps_exact, streaming_body
 from livepeer_builder.contracts.openai import COMPLETIONS_PATH
@@ -36,6 +37,11 @@ from livepeer_builder.contracts.openai import COMPLETIONS_PATH
 SEGMENT = "Livepeer-Segment"
 PAYMENT = "Livepeer-Payment"
 NO_TICKETS = 482  # the signer's answer when the session's carried credit already covers a payment
+# How long the funding waits for more of the reply when its output is as far ahead of delivery as it may be,
+# before it reads the meter again.
+DELIVERY_WAIT_S = 5.0
+
+_LOG = logging.getLogger(__name__)
 
 
 def prepare_token_request(request: Any) -> None:
@@ -92,12 +98,15 @@ async def sign_token_payment(
     request: Any, session: Any, counts: dict[str, int] | None = None
 ) -> GetPaymentResponse:
     """One signer request for ``counts``, by default the next token chunk. Nothing is posted without the
-    pair ceiling."""
+    pair ceiling, or past any of the job's limits (``check_counts``)."""
     job: TokenJob = request._tokens
     ceiling = request._max_price
     if not _has_pair(ceiling):
         raise PaymentError("token payment requires an input and output ceiling")
     counts = counts or next_counts(job)
+    if counts is None:
+        raise PaymentError("token payment has nothing it may sign")
+    check_counts(job, counts)
     payload: dict[str, Any] = {
         "orchestrator": session._challenge.payment_params,
         "type": "tokens",
@@ -121,36 +130,48 @@ async def sign_token_payment(
 
 
 async def _fund(request: Any, session: Any) -> None:
-    """Top the session up from its meter until the meter goes. Below the cap, output that waits or a
-    balance under half a chunk buys the next chunk. At the cap the meter is watched, since it waits for a
-    change while nothing is held back; output held back there is paid for once, and held back again ends
-    the funding, since the meter would then answer at once, again and again."""
+    """Top the session up from its meter until the meter goes or the call ends. Output that waits, or a
+    balance under half a chunk, buys what ``next_counts`` allows. With nothing it may sign, the funding
+    waits for more of the reply while output is held to delivery, and ends when the meter holds back
+    output past the cap: the meter would then answer at once, again and again. Every end is logged with
+    its reason and counts, never the meter's words (D58)."""
     job: TokenJob = request._tokens
     half = job.output_rate * job.output_chunk / 2
-    while not job.released:
+    reason = "error"
+    try:
+        reason = await _funded(request, session, job, half)
+    except asyncio.CancelledError:
+        reason = "call_ended"
+        raise
+    finally:
+        _log_end(job, reason)
+
+
+async def _funded(request: Any, session: Any, job: TokenJob, half: Decimal) -> str:
+    """The funding loop. Returns why it ended."""
+    while True:
         meter = await _meter(session, job)
         if meter is None:
-            job.released = True
-            return
+            return "meter_gone"
         waiting, balance = meter
         if waiting <= 0 and balance >= half:
             continue
-        if not job.at_cap:
-            await _top_up(request, session, job, next_counts(job, waiting))
-        elif waiting > 0 and not job.shortfall_paid:
-            job.shortfall_paid = True
-            counts = shortfall_counts(job, waiting)
-            if counts is None:
-                job.released = True
-            else:
-                await _top_up(request, session, job, counts)
-        elif waiting > 0:
-            job.released = True
+        counts = next_counts(job, waiting)
+        if counts is not None:
+            failure = await _top_up(request, session, job, counts)
+            if failure is not None:
+                return failure
+        elif job.at_cap:
+            if waiting > 0:
+                return "over_cap"
+        else:
+            await job.wait_for_delivery(DELIVERY_WAIT_S)
 
 
-async def _top_up(request: Any, session: Any, job: TokenJob, counts: dict[str, int]) -> None:
-    """Sign ``counts`` and post the payment. A signer that answers that the session's carried credit
-    covers them has already paid the orchestrator for them: they count as signed."""
+async def _top_up(request: Any, session: Any, job: TokenJob, counts: dict[str, int]) -> str | None:
+    """Sign ``counts`` and post the payment; the reason the funding ends when that fails. A signer that
+    answers that the session's carried credit covers them has already paid the orchestrator for them: they
+    count as signed."""
     try:
         await request._events.remember(session.manifest_id)
         try:
@@ -159,13 +180,35 @@ async def _top_up(request: Any, session: Any, job: TokenJob, counts: dict[str, i
             if error.status_code != NO_TICKETS:
                 raise
             count_signed(job, counts)
-            return
+            return None
         await request._events.confirmed(session.manifest_id)
         await _post_payment(session._challenge.payment_url, signed)
     except SignerRefreshRequired:
-        job.released = True
-    except (PaymentError, LivepeerHTTPError, aiohttp.ClientError):
-        job.released = True
+        return "signer_refresh"
+    except PaymentError:
+        return "payment_refused"
+    except LivepeerHTTPError as error:
+        return f"http_{error.status_code}"
+    except aiohttp.ClientError:
+        return "network"
+    return None
+
+
+def _log_end(job: TokenJob, reason: str) -> None:
+    _LOG.info(
+        "token funding ended",
+        extra={
+            "event": "token_funding.ended",
+            "reason": reason,
+            "input_signed": job.input_signed,
+            "output_signed": job.output_signed,
+            "input_bound": job.input_bound,
+            "output_cap": job.output_cap,
+            "delivered_bytes": job.delivered_bytes,
+            "reported_input": job.reported_input,
+            "reported_output": job.reported_output,
+        },
+    )
 
 
 async def _meter(session: Any, job: TokenJob) -> tuple[Decimal, Decimal] | None:
@@ -178,12 +221,20 @@ async def _meter(session: Any, job: TokenJob) -> tuple[Decimal, Decimal] | None:
         return None
     if status != 200 or not isinstance(payload, dict):
         return None
-    try:
-        waiting = Decimal(str(payload["waiting_wei"]))
-        balance = Decimal(str(payload["balance_wei"]))
-    except (KeyError, ArithmeticError, ValueError):
+    waiting, balance = _wei(payload.get("waiting_wei")), _wei(payload.get("balance_wei"))
+    if waiting is None or balance is None:
         return None
     return waiting, balance
+
+
+def _wei(value: object) -> Decimal | None:
+    """A meter figure: a whole number of wei, from a JSON integer or a string of digits. Anything else (a
+    float, a sign, a fraction, NaN, infinity) is not a figure, and the meter is read as gone."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return Decimal(value) if value >= 0 else None
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        return Decimal(value)
+    return None
 
 
 def _has_pair(ceiling: object) -> bool:
