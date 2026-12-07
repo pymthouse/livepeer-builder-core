@@ -16,6 +16,7 @@ from livepeer_builder.contracts import (
     GrantPage,
     GrantRecord,
     JobRequest,
+    MeasuredUsage,
     Money,
     NewAllocationKey,
     PriceInfo,
@@ -124,6 +125,7 @@ class StreamScript:
     manifest_ids: tuple[str, ...] = ("manifest-1",)
     payment_sent: bool = True
     timings: CallTimings | None = None
+    usage: MeasuredUsage | None = None  # what a token-priced stream measured, once it ended
     open_delay_s: float = 0.0
     honors_deadline: bool = True
 
@@ -137,6 +139,10 @@ class ScriptedStream:
     @property
     def timings(self) -> CallTimings | None:
         return self._script.timings
+
+    @property
+    def usage(self) -> MeasuredUsage | None:
+        return self._script.usage
 
     @property
     def status_code(self) -> int:

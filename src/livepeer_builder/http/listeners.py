@@ -109,7 +109,7 @@ class RouteGroup:
 ROUTE_GROUPS: tuple[RouteGroup, ...] = (
     # the work half: jobs, the catalog, runners, costs, the allowance read and the engine's own keys
     RouteGroup(mount_work_routes, WORK_HALF),
-    # the OpenAI routes, each a job on the app LPB_OPENAI_APP names; none without it
+    # the OpenAI routes, each a job on the app LPB_OPENAI_APP or LPB_OPENAI_MODELS names; none without them
     RouteGroup(mount_openai_routes, WORK_HALF),
     # an enterprise engine's allotment of its own tenant's actors, which stores each key (T41). It adds a
     # route only on an engine that is a clearinghouse's tenant: the work role

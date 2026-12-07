@@ -437,7 +437,8 @@ the last kind alone.
 response back **as it arrives**: a `JobStream` with the `Job` (state `running` until the stream
 ends), the runner's `status_code` and `content_type`, and an async iterator of `bytes`. The engine
 moves bytes; it never interprets them, so server-sent events, ndjson and audio all ride the same
-path (D29). Streaming is a delivery choice, not an execution mode: `mode` stays `immediate`.
+path (D29). The one exception is a token-priced runner's reply ([OpenAI routes](#openai-routes), D88 (8)),
+whose events the engine reads on their way to record the job's usage. Streaming is a delivery choice, not an execution mode: `mode` stays `immediate`.
 `jobs.streaming` is `None` when the configured transport cannot stream (D33); the REST route then
 answers 400.
 
@@ -975,26 +976,55 @@ room for that id without a new table.
 
 ## OpenAI routes
 
-A work engine with `LPB_OPENAI_APP` set adds `POST /v1/chat/completions` and `POST /v1/completions`.
-Each is a job, authenticated, paid and recorded as `POST /v1/jobs` is (`http/openai.py`):
+A work engine with `LPB_OPENAI_APP` or `LPB_OPENAI_MODELS` set (one of them) adds
+`POST /v1/chat/completions` and `POST /v1/completions`. Each is a job, authenticated, paid and recorded as
+`POST /v1/jobs` is (`http/openai.py`):
 
-- The app is `LPB_OPENAI_APP`. The path is the route's own, appended to the runner's URL, so the runner
-  (an OpenAI server behind an orchestrator) reads the body it was written for.
+- **The app** is the one `LPB_OPENAI_MODELS` maps the body's `model` to (`model=app` pairs). The model is
+  the name the runner serves, such as `Qwen4-35B-A3B`, so the body is sent unchanged. A `model` the map
+  does not name is 404 and a body without one is 400, before any job, so nothing is recorded or paid.
+  With `LPB_OPENAI_APP` instead, every request runs on that one app, whatever its `model`.
+- **The path** is the route's own, appended to the runner's URL, so the runner (an OpenAI server behind an
+  orchestrator) reads the body it was written for.
 - The body is the caller's OpenAI body. It must be a JSON object, else 400 before any job. It is sent as
   it came, except that a chat request whose `chat_template_kwargs` has no `enable_thinking` is sent with
   `enable_thinking: false`: a thinking model otherwise puts its whole answer in `reasoning` and leaves
   `content` empty. A caller that sets it keeps its own value. `model`, when it is text, is the job's model.
-- The answer is the runner's status, content type and body, with `Livepeer-Job-Id`, as a job's.
+- The answer is the runner's status, content type and body, with `Livepeer-Job-Id`, as a job's. With
+  `stream: true` in the body it is a [streamed job](#streaming): the events are sent as they arrive. A
+  transport that cannot stream answers such a call whole.
+
+**`GET /v1/models`**, with `LPB_OPENAI_MODELS`, lists in OpenAI's shape (`{"object": "list", "data": [...]}`)
+each mapped model whose app has a runner in the engine's discovery snapshot: the runners a job would be
+sent to. Each entry is `{"id": <model>, "object": "model", "created": <when a runner was last seen, Unix
+seconds>, "owned_by": <its app>}`. It needs `discover`, like the runner list. With `LPB_OPENAI_APP` the engine
+knows no model's name, and the route does not exist.
+
+Errors keep the engine's own shape, `{"error": "<message>"}`, not OpenAI's
+`{"error": {"message", "type", "code"}}`. The statuses are the ones OpenAI clients act on: 401, 402, 404
+and 503.
 
 **A token-priced runner** (D88, [token payments](../exec-plans/active/token-payments.md)). The engine asks
 the runner to stream with usage on every chunk, and tops the payment up from the orchestrator's meter
-while it does. It reads the stream whole before it answers, so the job's usage and cost are settled
-first. A caller that set `stream: true` then gets the whole event stream at once, not as it arrives. One
-that did not gets one completion assembled from the chunks: `chat.completion` with the assistant's
-`message` (and `reasoning_content` when the model thought aloud) for a chat request, and
-`text_completion` with `text` for `/v1/completions`, each with the stream's `id`, `created` and
-`model`, the `finish_reason`, and `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`). The
-job's measured usage is `input_tokens` and `output_tokens` from the same counts.
+while it does. The job's measured usage is `input_tokens` and `output_tokens` from the last usage the
+stream reported. The engine owns this reply's format (D88 (8), an exception to D29):
+
+- A caller that set `stream: true` gets the runner's events as they arrive, each as the runner sent it but
+  for the usage the engine asked for: `usage` is taken off every chunk unless the caller set
+  `stream_options.continuous_usage_stats`, and the closing chunk with empty `choices` and the total usage
+  is sent only if it set `stream_options.include_usage`. Tool calls arrive as the runner streams them,
+  in `delta.tool_calls`. An error event, or a stream that ends without usage, fails the job (`runner_error`)
+  once the events before it were sent.
+- One that did not gets one completion assembled from the chunks: `chat.completion` with the assistant's
+  `message` for a chat request, and `text_completion` with `text` for `/v1/completions`, each with the
+  stream's `id`, `created` and `model`, the `finish_reason`, and `usage` (`prompt_tokens`,
+  `completion_tokens`, `total_tokens`). The message has `reasoning_content` when the model thought aloud,
+  and `tool_calls` when it called tools (D88 (9)): each call's `id`, `type` and `function.name`, and its
+  `function.arguments` joined from the pieces it streamed. `content` is `null` when the reply only calls
+  tools.
+
+Whether a model calls tools at all is the runner's: an OpenAI server started without tool parsing answers
+a `tools` request with text, or refuses it.
 
 The first payment is the input estimate and one output chunk, but never more output than the call's cap:
 the larger of `max_tokens` and `max_completion_tokens`. Top-ups stop at the cap. At the cap the engine

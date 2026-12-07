@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 
+from livepeer_builder.config.pairs import comma_pairs
 from livepeer_builder.contracts import Contract
 
 # An attribute's name, as a job keeps it and an event carries it: short, and safe in a JSON path such as
@@ -42,20 +43,8 @@ class UsageEventSettings(Contract):
     @classmethod
     def _pairs(cls, value: Any) -> Any:
         """``name=claim,name=claim`` from the environment; a mapping is taken as it is."""
-        if not isinstance(value, str):
-            return value
-        pairs: dict[str, str] = {}
-        for part in (part.strip() for part in value.split(",")):
-            if not part:
-                continue
-            name, sep, claim = (side.strip() for side in part.partition("="))
-            if not sep or name in pairs:
-                raise ValueError(
-                    "LPB_JWT_ATTRIBUTE_CLAIMS takes name=claim pairs separated by commas, each name once, "
-                    "such as client_id=azp,external_user_id=sub"
-                )
-            pairs[name] = claim
-        return pairs
+        example = "client_id=azp,external_user_id=sub"
+        return comma_pairs(value, "LPB_JWT_ATTRIBUTE_CLAIMS", "name=claim", example)
 
     @field_validator("jwt_attribute_claims")
     @classmethod

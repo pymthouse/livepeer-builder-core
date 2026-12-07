@@ -363,6 +363,39 @@ RULE_REFUSALS: dict[str, list[Refused]] = {
             ),
         ),
     ],
+    "_model_pairs": [
+        Refused(
+            "an OpenAI model that is no model=app pair",
+            {"openai_models": CREDENTIAL},
+            value_error(
+                "openai_models",
+                "LPB_OPENAI_MODELS takes model=app pairs separated by commas, each model once, such as "
+                "Qwen4-35B-A3B=blueclaw/chat/qwen4-35b-a3b",
+            ),
+        ),
+    ],
+    "_model_names": [
+        Refused(
+            "an OpenAI model's app longer than an app",
+            {"openai_models": f"m={CREDENTIAL * 20}"},
+            value_error(
+                "openai_models",
+                "each LPB_OPENAI_MODELS model is text of at most 200 characters, and each app text of at "
+                "most 256",
+            ),
+        ),
+    ],
+    "_one_way": [
+        Refused(
+            "both the one OpenAI app and a map of them",
+            {"openai_app": CREDENTIAL, "openai_models": f"m={CREDENTIAL}"},
+            value_error(
+                None,
+                "set LPB_OPENAI_APP (one app for every request) or LPB_OPENAI_MODELS (the app each model "
+                "runs on), not both",
+            ),
+        ),
+    ],
     "_names": [
         Refused(
             "an attribute name that starts with a digit",

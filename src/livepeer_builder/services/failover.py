@@ -13,6 +13,7 @@ from livepeer_builder.contracts import (
     Failure,
     FailureKind,
     JobState,
+    MeasuredUsage,
     Runner,
     reason_fits,
 )
@@ -159,6 +160,13 @@ def stream_timings(stream: object) -> CallTimings | None:
     application's own transport keeps working."""
     timings = getattr(stream, "timings", None)
     return timings if isinstance(timings, CallTimings) else None
+
+
+def stream_usage(stream: object) -> MeasuredUsage | None:
+    """A stream's measured usage once it ended, if its transport measures one (a token-priced reply).
+    Optional, like ``stream_timings``."""
+    usage = getattr(stream, "usage", None)
+    return usage if isinstance(usage, MeasuredUsage) else None
 
 
 def failure_of(error: RunnerCallError, paid: bool, tried: int = 1) -> Failure:

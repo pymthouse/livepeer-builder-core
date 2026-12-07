@@ -31,6 +31,11 @@ debited, and a missing meter figure is never reported as a cost of zero.
   `ChargeTokens`, the SSE meter, and the signer payment type.
 - [x] **4 December 2026.** Engine: discovery, the pair ceiling, chunked funding, measured usage.
 - [ ] Rollout beside go-livepeer on eliteprd4. SSH to the host did not connect from this session.
+- [x] **5 December 2026.** OpenAI routes (`POST /v1/chat/completions`, `/v1/completions`) as paid jobs on
+  `LPB_OPENAI_APP`, on the PymtHouse fork (`5aacd760`).
+- [x] **6 December 2026.** `LPB_OPENAI_MODELS` maps each model a request names to the app that serves it,
+  and adds `GET /v1/models`, for OpenAI-compatible editors (Cursor, opencode). An unmapped model is
+  refused before any job.
 
 ## Decision log
 
@@ -38,3 +43,9 @@ debited, and a missing meter figure is never reported as a cost of zero.
   chunks. The pair is frozen on the session and bound into the ticket HMAC only when it is non-zero.
   Source: the token-priced payments plan, extending D62 and D53. The chunk size, the pause, and the
   signer ceilings still need Mike's sign-off before real funds move.
+- **6 December 2026 (PymtHouse fork, proposed).** The OpenAI routes choose the app from the request's
+  `model` through an explicit `model=app` map, not from runner metadata: runners publish their served
+  name under different keys (`model_id`, `model_name`). The map and `LPB_OPENAI_APP` are exclusive, so
+  with a map a mistyped model is a 404 and never a paid failure. Errors keep the engine's
+  `{"error": ...}` shape. OpenAI's error envelope on these routes alone would need a per-route error
+  hook, which is left for upstream.

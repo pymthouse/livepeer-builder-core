@@ -75,6 +75,7 @@ from livepeer_builder.contracts import (
     UsageRow,
     WalletReport,
 )
+from livepeer_builder.contracts.openai import OpenAIApps
 from livepeer_builder.errors import (
     AccessDenied,
     AlreadyAllotted,
@@ -163,6 +164,7 @@ __all__ = [
     "ObservedRate",
     "Offering",
     "OnboardedTenant",
+    "OpenAIApps",
     "Operation",
     "OperationConflict",
     "OperationExists",

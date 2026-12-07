@@ -17,6 +17,7 @@ from pydantic import (
 )
 
 from livepeer_builder.config.events import UsageEventSettings
+from livepeer_builder.config.openai import OpenAISettings
 from livepeer_builder.contracts import Currency, Role
 from livepeer_builder.contracts.access import reserved_scope
 from livepeer_builder.contracts.common import GrantId, without_input
@@ -63,7 +64,7 @@ def _runner_list_by_default(values: dict[str, Any]) -> dict[str, Any]:
     return {**values, "discovery_url": address.strip().rstrip("/") + CLEARINGHOUSE_RUNNER_LIST}
 
 
-class EngineSettings(UsageEventSettings):  # job events and kept claims: config/events.py
+class EngineSettings(UsageEventSettings, OpenAISettings):  # config/events.py, config/openai.py
     # A refused value is never echoed: several settings are secrets, or may carry one (signer_url). This
     # hides it from str(error); _a_refusal_holds_no_value, below every rule, from every other form. That
     # keeps each rule's words, so no rule's words quote a value given: they name the setting and say what
@@ -96,9 +97,6 @@ class EngineSettings(UsageEventSettings):  # job events and kept claims: config/
     # keeps price_info as advertised, and this age is catalog policy.
     rate_max_age_s: float = Field(default=600.0, gt=0)
     max_payment_challenge_retries: int = Field(default=3, ge=0)
-    # The app a work engine's OpenAI routes run (POST /v1/chat/completions and /v1/completions), such as
-    # blueclaw/chat/qwen3.8-27b. Unset: those routes do not exist (docs/contracts/engine.md#openai-routes).
-    openai_app: str | None = Field(default=None, min_length=1, max_length=256)
 
     # admission (checked before any payment)
     max_concurrent_jobs: int | None = Field(default=64, ge=1)
