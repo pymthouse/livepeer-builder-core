@@ -51,13 +51,15 @@ ALLOWED: dict[str, set[str]] = {
 
 # third-party package -> the only modules (path prefixes under src/livepeer_builder) that may import it
 CONFINED: dict[str, tuple[str, ...]] = {
-    # adapters/signer_failures.py is runner_call's reading of the SDK's signer errors (D58), and
-    # adapters/token_funding.py is runner_call's token payment, which posts a body the SDK cannot (D88)
+    # adapters/signer_failures.py is runner_call's reading of the SDK's signer errors (D58),
+    # adapters/token_funding.py is runner_call's token payment, which posts a body the SDK cannot (D88),
+    # and adapters/token_job.py refuses, with the SDK's PaymentError, a payment past the job's limits
     "livepeer_gateway": (
         "adapters/sdk.py",
         "adapters/runner_call.py",
         "adapters/signer_failures.py",
         "adapters/token_funding.py",
+        "adapters/token_job.py",
     ),
     "aiohttp": ("adapters/runner_call.py", "adapters/signer_failures.py", "adapters/token_funding.py"),
     # The engine keeps a runner URL only when aiohttp's parser connects to the host it names: the rule is

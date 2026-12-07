@@ -1026,10 +1026,29 @@ stream reported. The engine owns this reply's format (D88 (8), an exception to D
 Whether a model calls tools at all is the runner's: an OpenAI server started without tool parsing answers
 a `tools` request with text, or refuses it.
 
-The first payment is the input estimate and one output chunk, but never more output than the call's cap:
-the larger of `max_tokens` and `max_completion_tokens`. Top-ups stop at the cap. At the cap the engine
-keeps reading the meter, and output held back there is paid once, as the input the estimate fell short
-of (D88).
+The first payment is the input estimate and one output chunk. The meter is the orchestrator's word: it says
+when to top up, and the engine's own limits say how much (D88 (10), (11)). Every payment is checked against
+them before the signer is asked:
+
+- **Output** stops at the call's cap: the larger of `max_tokens` and `max_completion_tokens`, lowered in the
+  body to 32,768 when it is larger. A call that sets neither is paid for up to 32,768 output tokens, and its
+  body is left without a cap; a longer reply fails when the orchestrator's pause runs out.
+- **Output** runs no more than 4,096 tokens ahead of the output the engine has read: the bytes of generated
+  text (content, reasoning, tool-call names and arguments), or the stream's own `completion_tokens` when
+  that is less. Past that, the engine waits for more of the reply before it pays again.
+- **Input** is never more than its bound: the body's length in bytes plus 256 for the chat template, or the
+  runner's `max_context` when that is less. When the meter holds back more than the next chunk pays, the
+  input the estimate fell short of is paid with it, once, and only before the stream reports its prompt.
+
+A request that asks for more than one completion (`n` or `best_of` other than 1, or a list of prompts), or
+has a message content part that is not `text`, is refused (`payment_refused`) before anything is paid: the
+engine cannot bound its tokens. The body is sent to the runner as UTF-8. Each payment's counts are taken
+before the signer is asked, and given back only when it certainly did not sign. When the funding ends, its
+reason and counts are logged as `token_funding.ended`.
+
+"Delivered" is text the caller receives, not work the engine can check. An orchestrator that lies can draw
+a job's input bound and the 4,096-token lookahead without sending anything, and up to the cap by sending
+filler text.
 
 ## Persistent sessions
 

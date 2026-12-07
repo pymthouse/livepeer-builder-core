@@ -10,13 +10,18 @@ from pydantic import ValidationError
 from livepeer_builder.adapters.discovery_inventory import read_inventory
 from livepeer_builder.adapters.runner_price import max_price
 from livepeer_builder.adapters.token_funding import (
+    _has_pair,
+    prepare_token_request,
+)
+from livepeer_builder.adapters.token_job import (
+    MAX_OUTPUT_TOKENS,
     OUTPUT_CHUNK,
     TokenJob,
-    _assemble,
-    _has_pair,
-    _input_estimate,
+    input_estimate,
+)
+from livepeer_builder.adapters.token_reply import (
+    assemble,
     dumps_exact,
-    prepare_token_request,
 )
 from livepeer_builder.contracts import NetworkRate, PriceInfo
 from livepeer_builder.contracts.payments import payable_rate, unspent_credit
@@ -105,8 +110,8 @@ def test_missing_meter_data_is_not_an_unspent_credit_of_zero() -> None:
 
 def test_the_first_chunk_covers_an_input_estimate_and_one_output_chunk() -> None:
     body = b'{"messages":[{"role":"user","content":"hello"}]}'
-    assert _input_estimate(body, None) == max(1, (len(body) + 2) // 3)
-    assert _input_estimate(body, 2) == 2
+    assert input_estimate(body, None) == max(1, (len(body) + 2) // 3)
+    assert input_estimate(body, 2) == 2
     assert OUTPUT_CHUNK == 256
 
 
@@ -120,11 +125,11 @@ def test_a_non_streaming_caller_gets_one_completion_and_the_metered_usage() -> N
         caller_streams=False,
         input_tokens=3,
         output_chunk=256,
-        output_cap=None,
+        output_cap=MAX_OUTPUT_TOKENS,
         input_rate=Decimal("2"),
         output_rate=Decimal("5"),
     )
-    content, usage = _assemble(raw, job)
+    content, usage = assemble(raw, job)
     reply = json.loads(content)
     assert reply["choices"][0]["message"]["content"] == "hi!"
     assert usage.quantities == {"input_tokens": 3, "output_tokens": 2}
@@ -133,9 +138,9 @@ def test_a_non_streaming_caller_gets_one_completion_and_the_metered_usage() -> N
 
 
 def test_a_stream_that_reports_no_usage_fails_closed() -> None:
-    job = TokenJob(False, 1, 256, None, Decimal("1"), Decimal("1"))
+    job = TokenJob(False, 1, 256, MAX_OUTPUT_TOKENS, Decimal("1"), Decimal("1"))
     with pytest.raises(ValueError, match="did not report token usage"):
-        _assemble(b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n', job)
+        assemble(b'data: {"choices":[{"delta":{"content":"x"}}]}\n\n', job)
 
 
 CHAT_STREAM = (
@@ -157,7 +162,9 @@ TEXT_STREAM = (
 
 
 def test_a_chat_reply_is_an_openai_chat_completion_with_the_stream_s_id_model_and_reasoning() -> None:
-    content, usage = _assemble(CHAT_STREAM, TokenJob(False, 19, 256, None, Decimal("1"), Decimal("1")))
+    content, usage = assemble(
+        CHAT_STREAM, TokenJob(False, 19, 256, MAX_OUTPUT_TOKENS, Decimal("1"), Decimal("1"))
+    )
     assert json.loads(content) == {
         "id": "chatcmpl-1",
         "created": 7,
@@ -176,8 +183,8 @@ def test_a_chat_reply_is_an_openai_chat_completion_with_the_stream_s_id_model_an
 
 
 def test_a_completions_reply_is_a_text_completion_not_a_chat_completion() -> None:
-    job = TokenJob(False, 5, 256, None, Decimal("3"), Decimal("7"), text=True)
-    content, usage = _assemble(TEXT_STREAM, job)
+    job = TokenJob(False, 5, 256, MAX_OUTPUT_TOKENS, Decimal("3"), Decimal("7"), text=True)
+    content, usage = assemble(TEXT_STREAM, job)
     reply = json.loads(content)
     assert reply["object"] == "text_completion"
     assert reply["choices"] == [{"index": 0, "text": "Paris.", "finish_reason": "length"}]
@@ -190,14 +197,14 @@ def test_a_chat_reply_without_reasoning_has_no_reasoning_field() -> None:
     raw = (
         b'data: {"choices":[{"delta":{"content":"x"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}\n\n'
     )
-    content, _ = _assemble(raw, TokenJob(False, 1, 256, None, Decimal("1"), Decimal("1")))
+    content, _ = assemble(raw, TokenJob(False, 1, 256, MAX_OUTPUT_TOKENS, Decimal("1"), Decimal("1")))
     assert json.loads(content)["choices"][0]["message"] == {"role": "assistant", "content": "x"}
 
 
 def test_a_stream_error_is_refused_with_the_orchestrator_s_message() -> None:
-    job = TokenJob(False, 1, 256, None, Decimal("1"), Decimal("1"))
+    job = TokenJob(False, 1, 256, MAX_OUTPUT_TOKENS, Decimal("1"), Decimal("1"))
     with pytest.raises(ValueError, match="out of credit"):
-        _assemble(b'data: {"error":{"message":"out of credit"}}\n\n', job)
+        assemble(b'data: {"error":{"message":"out of credit"}}\n\n', job)
 
 
 @pytest.mark.parametrize(

@@ -2,110 +2,54 @@
 
 The SDK's payment request sends a type and a single ceiling. A tokens payment also sends the input
 and output counts and a pair of ceilings, so this module posts that body, reads the orchestrator's
-meter, and tops the session up one output chunk at a time. No payment signs output past the job's cap
-(``max_completion_tokens`` or ``max_tokens``); at the cap, output the meter still holds back is an input
-estimate that fell short, paid once. It does not follow redirects.
+meter, and tops the session up one output chunk at a time. The meter is the orchestrator's word: it says
+when to pay, never how much may be paid. What a call may sign (its input bound, its output cap, and output
+no further ahead of delivery than the lookahead) is ``token_job``'s, and every signature passes its
+``check_counts``. It does not follow redirects.
 
-It also owns the token reply's format (D88 (8)). The runner is always asked to stream with usage on every
-chunk. A caller that did not ask to stream gets one completion assembled from the chunks, tool calls
-included; one that did gets the chunks as they arrive (``TokenStream``), with only the usage it asked for.
+The request and reply format is ``token_reply``'s.
 """
 
 import asyncio
 import json
-import math
-import re
-import secrets
-from datetime import UTC, datetime
+import logging
 from decimal import Decimal
-from typing import Any, NamedTuple
+from typing import Any
 from urllib.parse import urlsplit
 
 import aiohttp
 from livepeer_gateway.errors import LivepeerHTTPError, PaymentError, SignerRefreshRequired
 from livepeer_gateway.remote_signer import GetPaymentResponse
 
-from livepeer_builder.adapters.reply_body import ReplyBody
 from livepeer_builder.adapters.runner_address import origin
-from livepeer_builder.contracts import MeasuredUsage
+from livepeer_builder.adapters.signer_failures import refused_by_signer
+from livepeer_builder.adapters.token_job import (
+    OUTPUT_CHUNK,
+    TokenJob,
+    check_counts,
+    count_signed,
+    input_bound,
+    input_estimate,
+    next_counts,
+    uncount,
+)
+from livepeer_builder.adapters.token_reply import dumps_exact, streaming_body
 from livepeer_builder.contracts.openai import COMPLETIONS_PATH
 
-OUTPUT_CHUNK = 256
-_DIGITS = r"(-?(?:0|[1-9]\d*)(?:\.\d+)?)"
 SEGMENT = "Livepeer-Segment"
 PAYMENT = "Livepeer-Payment"
 NO_TICKETS = 482  # the signer's answer when the session's carried credit already covers a payment
+# How long the funding waits for more of the reply when its output is as far ahead of delivery as it may be,
+# before it reads the meter again.
+DELIVERY_WAIT_S = 5.0
+# How long the funding keeps reading a meter that does not answer before it takes the meter as gone. The
+# meter can answer 404 until the orchestrator has taken the paid request, which the first read may beat,
+# and one failed read is not the end of a session; the orchestrator's pause is 10 seconds.
+METER_RETRY_S = 8.0
+METER_INTERVAL_S = 0.2  # the least time between two meter reads
+METER_TIMEOUT_S = 15.0  # the meter holds a read open for up to 5 seconds
 
-
-class TokenJob:
-    """The counts one token-priced call has signed for, and whether its meter gave up.
-
-    ``output_cap`` is the most output the call can produce, from its body; ``None`` when the body sets
-    none. ``shortfall_paid`` is set once the one payment for an input estimate that fell short is made."""
-
-    def __init__(
-        self,
-        caller_streams: bool,
-        input_tokens: int,
-        output_chunk: int,
-        output_cap: int | None,
-        input_rate: Decimal,
-        output_rate: Decimal,
-        text: bool = False,
-        caller_usage: bool = False,
-        caller_continuous_usage: bool = False,
-    ) -> None:
-        self.caller_streams = caller_streams
-        self.text = text  # a text completion (/v1/completions), not a chat completion
-        # The caller's own stream_options: which of the usage the engine asks for it is to see.
-        self.caller_usage = caller_usage
-        self.caller_continuous_usage = caller_continuous_usage
-        self.input_tokens = input_tokens
-        self.output_chunk = output_chunk
-        self.output_cap = output_cap
-        self.input_rate = input_rate
-        self.output_rate = output_rate
-        self.input_signed = 0
-        self.output_signed = 0
-        self.shortfall_paid = False
-        self.released = False
-        self.segment = ""
-
-    @property
-    def at_cap(self) -> bool:
-        """Every output token the call can produce is signed for."""
-        return self.output_cap is not None and self.output_signed >= self.output_cap
-
-
-def dumps_exact(value: object) -> bytes:
-    """JSON whose decimals are their decimal digits, never a binary float.
-
-    Each ``Decimal`` is first written as a string under a marker made for this call, then unquoted. The
-    marker is plain hex, so JSON writes it as it is, and no string the caller sent can carry it.
-    """
-    mark = secrets.token_hex(16)
-
-    def convert(item: object) -> str:
-        if isinstance(item, Decimal):
-            return f"{mark}:{item:f}"
-        raise TypeError(type(item))
-
-    text = json.dumps(value, default=convert, separators=(",", ":"))
-    return re.sub(f'"{mark}:{_DIGITS}"', r"\1", text).encode()
-
-
-def context_limit(metadata: str | None) -> int | None:
-    """``max_context`` from a runner's metadata, when it is a positive integer."""
-    if not metadata:
-        return None
-    try:
-        data = json.loads(metadata)
-    except json.JSONDecodeError:
-        return None
-    value = data.get("max_context") if isinstance(data, dict) else None
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-        return value
-    return None
+_LOG = logging.getLogger(__name__)
 
 
 def prepare_token_request(request: Any) -> None:
@@ -114,11 +58,11 @@ def prepare_token_request(request: Any) -> None:
     if rate is None or rate.unit != "tokens" or rate.components is None:
         return
     try:
-        body, caller, cap = _streaming_body(request._body)
+        body, caller, cap = streaming_body(request._body)
     except ValueError as error:
         raise request._events.error("payment_refused", str(error)) from error
     request._body = body
-    estimate = _input_estimate(body, request._max_context)
+    estimate = input_estimate(body, request._max_context)
     request._tokens = TokenJob(
         caller_streams=caller.streams,
         input_tokens=estimate,
@@ -129,13 +73,8 @@ def prepare_token_request(request: Any) -> None:
         text=urlsplit(request.url).path.endswith(COMPLETIONS_PATH),
         caller_usage=caller.usage,
         caller_continuous_usage=caller.continuous_usage,
+        input_bound=input_bound(body, request._max_context),
     )
-
-
-def token_stream(request: Any) -> "TokenStream | None":
-    """The reader a token-priced reply passes through on its way to a caller as it arrives."""
-    job: TokenJob | None = request._tokens
-    return None if job is None else TokenStream(job)
 
 
 def start_funding(payment: Any | None) -> asyncio.Task[Any] | None:
@@ -167,12 +106,17 @@ async def sign_token_payment(
     request: Any, session: Any, counts: dict[str, int] | None = None
 ) -> GetPaymentResponse:
     """One signer request for ``counts``, by default the next token chunk. Nothing is posted without the
-    pair ceiling."""
+    pair ceiling, or past any of the job's limits (``check_counts``). The counts are taken before the signer
+    is asked, so a signature whose answer is lost (a timeout, a cancel) still counts against the limits;
+    they are given back only when the signer certainly did not sign."""
     job: TokenJob = request._tokens
     ceiling = request._max_price
     if not _has_pair(ceiling):
         raise PaymentError("token payment requires an input and output ceiling")
-    counts = counts or _next_counts(job)
+    counts = counts or next_counts(job)
+    if counts is None:
+        raise PaymentError("token payment has nothing it may sign")
+    check_counts(job, counts)
     payload: dict[str, Any] = {
         "orchestrator": session._challenge.payment_params,
         "type": "tokens",
@@ -184,75 +128,144 @@ async def sign_token_payment(
         payload["app"] = session._app
     if session._state is not None:
         payload["state"] = session._state
-    data = await _post_json(_signer_url(request._signer_url), payload, request._signer_headers)
+    url = _signer_url(request._signer_url)
+    count_signed(job, counts)
+    try:
+        data = await _post_json(url, payload, request._signer_headers)
+    except Exception as error:
+        if refused_by_signer(error):
+            uncount(job, counts)
+        raise
     state = data.get("state")
     payment, segment = data.get("payment"), data.get("segCreds")
     if not isinstance(state, dict) or not isinstance(payment, str) or not isinstance(segment, str):
         raise PaymentError("remote signer response is missing payment state")
     session._state = state
     job.segment = segment
-    _count_signed(job, counts)
     return GetPaymentResponse(payment=payment, seg_creds=segment)
 
 
-async def finish_token_reply(request: Any, body: ReplyBody, content_type: str) -> tuple[ReplyBody, str]:
-    """Read the metered usage. A caller that did not ask to stream gets one completion: a text completion
-    for ``/v1/completions``, else a chat completion."""
-    job: TokenJob | None = request._tokens
-    if job is None:
-        return body, content_type
-    try:
-        content, usage = _assemble(body.content, job)
-    except ValueError as error:
-        raise request._events.error("http", str(error)) from error
-    request.usage = usage
-    if job.caller_streams:
-        return body, content_type
-    return ReplyBody(content), "application/json"
-
-
 async def _fund(request: Any, session: Any) -> None:
-    """Top the session up from its meter until the meter goes. Below the cap, output that waits or a
-    balance under half a chunk buys the next chunk. At the cap the meter is watched, since it waits for a
-    change while nothing is held back; output held back there is paid for once, and held back again ends
-    the funding, since the meter would then answer at once, again and again."""
+    """Top the session up from its meter until the meter goes or the call ends. Output that waits, or a
+    balance under half a chunk, buys what ``next_counts`` allows. With nothing it may sign, the funding
+    waits for more of the reply while output is held to delivery, and ends when the meter holds back
+    output past the cap: the meter would then answer at once, again and again. Every end is logged with
+    its reason and counts, never the meter's words (D58)."""
     job: TokenJob = request._tokens
     half = job.output_rate * job.output_chunk / 2
-    while not job.released:
-        meter = await _meter(session, job)
+    reason = "error"
+    try:
+        reason = await _funded(request, session, job, half)
+    except asyncio.CancelledError:
+        reason = "call_ended"
+        raise
+    finally:
+        _log_end(job, reason)
+
+
+async def _funded(request: Any, session: Any, job: TokenJob, half: Decimal) -> str:
+    """The funding loop. Returns why it ended."""
+    reads = _MeterReads(session, job)
+    while True:
+        meter = await reads.next()
         if meter is None:
-            job.released = True
-            return
+            return "meter_gone"
         waiting, balance = meter
         if waiting <= 0 and balance >= half:
             continue
-        if not job.at_cap:
-            await _top_up(request, session, job, _next_counts(job))
-        elif waiting > 0 and not job.shortfall_paid:
-            job.shortfall_paid = True
-            await _top_up(request, session, job, _shortfall_counts(job, waiting))
-        elif waiting > 0:
-            job.released = True
+        ended = await _step(request, session, job, waiting)
+        if ended is not None:
+            return ended
 
 
-async def _top_up(request: Any, session: Any, job: TokenJob, counts: dict[str, int]) -> None:
-    """Sign ``counts`` and post the payment. A signer that answers that the session's carried credit
-    covers them has already paid the orchestrator for them: they count as signed."""
+async def _step(request: Any, session: Any, job: TokenJob, waiting: Decimal) -> str | None:
+    """Pay what may be paid, or wait for delivery; the reason the funding ends, if it does."""
+    counts = next_counts(job, waiting)
+    if counts is not None:
+        return await _top_up(request, session, counts)
+    if job.at_cap:
+        return "over_cap" if waiting > 0 else None
+    await job.wait_for_delivery(DELIVERY_WAIT_S)
+    return None
+
+
+class _MeterReads:
+    """One session's meter, read at most every ``METER_INTERVAL_S``, and gone once it has not answered for
+    ``METER_RETRY_S``."""
+
+    def __init__(self, session: Any, job: TokenJob) -> None:
+        self._session, self._job = session, job
+        self._last_read = self._last_answer = asyncio.get_running_loop().time()
+
+    async def next(self) -> tuple[Decimal, Decimal] | None:
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(max(0.0, self._last_read + METER_INTERVAL_S - loop.time()))
+            self._last_read = loop.time()
+            meter = await _meter(self._session, self._job)
+            if meter is not None:
+                self._last_answer = loop.time()
+                return meter
+            if loop.time() - self._last_answer >= METER_RETRY_S:
+                return None
+
+
+async def _top_up(request: Any, session: Any, counts: dict[str, int]) -> str | None:
+    """Sign ``counts`` and post the payment; the reason the funding ends when that fails. A signer that
+    answers that the session's carried credit covers them has already paid the orchestrator for them: they
+    count as signed."""
     try:
         await request._events.remember(session.manifest_id)
         try:
             signed = await sign_token_payment(request, session, counts)
         except LivepeerHTTPError as error:
-            if error.status_code != NO_TICKETS:
-                raise
-            _count_signed(job, counts)
-            return
+            if error.status_code == NO_TICKETS:
+                return None
+            _unless_refused(request, error)
+            raise
+        except (TimeoutError, aiohttp.ClientError, PaymentError) as error:
+            _unless_refused(request, error)
+            raise
+        except asyncio.CancelledError:
+            request._events.unknown = True  # cancelled while signing: the signer may have signed
+            raise
         await request._events.confirmed(session.manifest_id)
         await _post_payment(session._challenge.payment_url, signed)
     except SignerRefreshRequired:
-        job.released = True
-    except (PaymentError, LivepeerHTTPError, aiohttp.ClientError):
-        job.released = True
+        return "signer_refresh"
+    except PaymentError:
+        return "payment_refused"
+    except LivepeerHTTPError as error:
+        return f"http_{error.status_code}"
+    except TimeoutError:
+        return "timeout"
+    except aiohttp.ClientError:
+        return "network"
+    return None
+
+
+def _unless_refused(request: Any, error: BaseException) -> None:
+    """A top-up the signer may have signed makes the call's payment unknown. The manifest itself is not
+    marked unpaid on a refusal: the session's earlier payments stand (D54)."""
+    if not refused_by_signer(error):
+        request._events.unknown = True
+
+
+def _log_end(job: TokenJob, reason: str) -> None:
+    _LOG.info(
+        "token funding ended",
+        extra={
+            "event": "token_funding.ended",
+            "reason": reason,
+            "input_signed": job.input_signed,
+            "output_signed": job.output_signed,
+            "input_bound": job.input_bound,
+            "output_cap": job.output_cap,
+            "delivered_bytes": job.delivered_bytes,
+            "reported_input": job.reported_input,
+            "reported_output": job.reported_output,
+        },
+    )
 
 
 async def _meter(session: Any, job: TokenJob) -> tuple[Decimal, Decimal] | None:
@@ -265,12 +278,20 @@ async def _meter(session: Any, job: TokenJob) -> tuple[Decimal, Decimal] | None:
         return None
     if status != 200 or not isinstance(payload, dict):
         return None
-    try:
-        waiting = Decimal(str(payload["waiting_wei"]))
-        balance = Decimal(str(payload["balance_wei"]))
-    except (KeyError, ArithmeticError, ValueError):
+    waiting, balance = _wei(payload.get("waiting_wei")), _wei(payload.get("balance_wei"))
+    if waiting is None or balance is None:
         return None
     return waiting, balance
+
+
+def _wei(value: object) -> Decimal | None:
+    """A meter figure: a whole number of wei, from a JSON integer or a string of digits. Anything else (a
+    float, a sign, a fraction, NaN, infinity) is not a figure, and the meter is read as gone."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return Decimal(value) if value >= 0 else None
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        return Decimal(value)
+    return None
 
 
 def _has_pair(ceiling: object) -> bool:
@@ -280,259 +301,6 @@ def _has_pair(ceiling: object) -> bool:
     if not isinstance(prices, dict):
         return False
     return "input_tokens" in prices and "output_tokens" in prices
-
-
-def _next_counts(job: TokenJob) -> dict[str, int]:
-    """The next chunk of output, within the cap. The first payment adds the input estimate."""
-    room = job.output_chunk
-    if job.output_cap is not None:
-        room = min(room, job.output_cap - job.output_signed)
-    if room <= 0:
-        raise PaymentError("token payment is over the job's output budget")
-    return {"input": job.input_tokens if job.input_signed == 0 else 0, "output": room}
-
-
-def _shortfall_counts(job: TokenJob, waiting: Decimal) -> dict[str, int]:
-    """Enough input tokens to pay what the meter holds back: input the estimate fell short of."""
-    return {"input": max(1, math.ceil(waiting / job.input_rate)), "output": 0}
-
-
-def _count_signed(job: TokenJob, counts: dict[str, int]) -> None:
-    job.input_signed += counts["input"]
-    job.output_signed += counts["output"]
-
-
-class _CallerStream(NamedTuple):
-    """What the caller's body asked of the stream, before the engine's own options replace it."""
-
-    streams: bool
-    usage: bool
-    continuous_usage: bool
-
-
-def _streaming_body(raw: bytes) -> tuple[bytes, _CallerStream, int | None]:
-    try:
-        payload = json.loads(raw, parse_float=Decimal)
-    except json.JSONDecodeError as error:
-        raise ValueError("a token priced request must be a JSON object") from error
-    if not isinstance(payload, dict):
-        raise ValueError("a token priced request must be a JSON object")
-    streams = payload.get("stream") is True
-    payload["stream"] = True
-    options = payload.get("stream_options")
-    if not isinstance(options, dict):
-        options = {}
-    caller = _CallerStream(
-        streams=streams,
-        usage=streams and options.get("include_usage") is True,
-        continuous_usage=streams and options.get("continuous_usage_stats") is True,
-    )
-    options["include_usage"] = True
-    options["continuous_usage_stats"] = True
-    payload["stream_options"] = options
-    return dumps_exact(payload), caller, _output_cap(payload)
-
-
-def _output_cap(payload: dict[str, Any]) -> int | None:
-    """The most output a call can produce. A chat body may set ``max_completion_tokens`` beside
-    ``max_tokens``; runners differ on which one wins, so the larger is the cap and no payment stops
-    short of what the runner produces."""
-    caps = [
-        cap
-        for cap in (payload.get("max_tokens"), payload.get("max_completion_tokens"))
-        if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0
-    ]
-    return max(caps) if caps else None
-
-
-def _input_estimate(body: bytes, max_context: int | None) -> int:
-    estimate = max(1, (len(body) + 2) // 3)
-    if max_context is not None:
-        estimate = min(estimate, max_context)
-    return estimate
-
-
-def _assemble(raw: bytes, job: TokenJob) -> tuple[bytes, MeasuredUsage]:
-    reply = _Reply()
-    for event in raw.decode().split("\n\n"):
-        payload = _chunk(_event_data(event))
-        if payload is not None:
-            reply.read(payload)
-    measured, counts = _measured(reply, job)
-    return dumps_exact(reply.completion(job.text, counts)), measured
-
-
-def _chunk(data: str | None) -> dict[str, Any] | None:
-    """One event's completion chunk; ``None`` for the end marker or anything that is not a chunk. An error
-    event is a ``ValueError``: the orchestrator stopped the stream."""
-    if data is None or data == "[DONE]":
-        return None
-    payload = json.loads(data)
-    if isinstance(payload, dict) and "error" in payload:
-        message = payload["error"]
-        text = message.get("message") if isinstance(message, dict) else None
-        raise ValueError(text or "the orchestrator stopped the token stream")
-    return payload if isinstance(payload, dict) else None
-
-
-def _measured(reply: "_Reply", job: TokenJob) -> tuple[MeasuredUsage, dict[str, int]]:
-    """The job's measured usage from the last usage a stream reported, and the counts in OpenAI's shape."""
-    usage = reply.usage
-    if usage is None:
-        raise ValueError("completion did not report token usage")
-    prompt, completion = usage.get("prompt_tokens"), usage.get("completion_tokens")
-    if type(prompt) is not int or type(completion) is not int or prompt < 0 or completion < 0:
-        raise ValueError("completion did not report token usage")
-    metered = job.input_rate * prompt + job.output_rate * completion
-    measured = MeasuredUsage(
-        quantities={"input_tokens": prompt, "output_tokens": completion},
-        source="engine_meter",
-        reported_at=datetime.now(UTC),
-        metered_wei=metered,
-    )
-    counts = {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
-    return measured, counts
-
-
-class TokenStream:
-    """A token-priced reply on its way to a caller that asked to stream, as it arrives (D88 (8)).
-
-    ``feed`` takes the runner's bytes as they come (an event or a UTF-8 character may be split anywhere)
-    and returns the whole events it completed, for the caller. Each is the runner's own, except the usage
-    the engine asked for and the caller did not: ``usage`` is taken off every chunk unless the caller set
-    ``continuous_usage_stats``, and the closing usage-only chunk is dropped unless it set
-    ``include_usage``. ``finish`` returns what is left and the job's measured usage; an error event, or a
-    stream that never reported usage, is a ``ValueError``, as a reply read whole is.
-    """
-
-    def __init__(self, job: TokenJob) -> None:
-        self._job = job
-        self._pending = b""
-        self._reply = _Reply()
-        self._error: str | None = None
-
-    def feed(self, data: bytes) -> bytes:
-        self._pending += data.replace(b"\r\n", b"\n") if b"\r" in data else data
-        *complete, self._pending = self._pending.split(b"\n\n")
-        return b"".join(self._relay(event) for event in complete)
-
-    def finish(self) -> tuple[bytes, MeasuredUsage]:
-        rest = self._relay(self._pending) if self._pending.strip() else b""
-        self._pending = b""
-        if self._error is not None:
-            raise ValueError(self._error)
-        measured, _ = _measured(self._reply, self._job)
-        return rest, measured
-
-    def _relay(self, event: bytes) -> bytes:
-        text = event.decode()
-        try:
-            payload = _chunk(_event_data(text))
-        except ValueError as error:
-            self._error = self._error or str(error)
-            return event + b"\n\n"
-        except json.JSONDecodeError:
-            return event + b"\n\n"
-        if payload is None:
-            return event + b"\n\n"
-        self._reply.read(payload)
-        if "usage" not in payload or self._job.caller_continuous_usage:
-            return event + b"\n\n"
-        if not payload.get("choices"):  # the closing usage chunk
-            return event + b"\n\n" if self._job.caller_usage else b""
-        shown = {name: value for name, value in payload.items() if name != "usage"}
-        return b"data: " + json.dumps(shown, ensure_ascii=False, separators=(",", ":")).encode() + b"\n\n"
-
-
-class _Reply:
-    """What a stream of completion chunks adds up to: its id, model and time, the text, why it ended,
-    and the usage of its last chunk that reports one."""
-
-    def __init__(self) -> None:
-        self.head: dict[str, Any] = {}
-        self.content: list[str] = []
-        self.reasoning: list[str] = []
-        self.finish_reason: object = None
-        self.usage: dict[str, Any] | None = None
-        self.tool_calls: dict[int, dict[str, Any]] = {}  # by the index each delta names
-
-    def read(self, chunk: dict[str, Any]) -> None:
-        for name in ("id", "created", "model", "system_fingerprint"):
-            if name not in self.head and chunk.get(name) is not None:
-                self.head[name] = chunk[name]
-        choices = chunk.get("choices")
-        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-            choice = choices[0]
-            delta = choice.get("delta")
-            if isinstance(delta, dict):  # a chat chunk
-                self._add(self.content, delta.get("content"))
-                self._add(self.reasoning, delta.get("reasoning_content", delta.get("reasoning")))
-                calls = delta.get("tool_calls")
-                if isinstance(calls, list):
-                    for call in calls:
-                        if isinstance(call, dict):
-                            self._add_call(call)
-            self._add(self.content, choice.get("text"))  # a text completion chunk
-            if choice.get("finish_reason") is not None:
-                self.finish_reason = choice["finish_reason"]
-        reported = chunk.get("usage")
-        if isinstance(reported, dict):
-            self.usage = reported
-
-    @staticmethod
-    def _add(parts: list[str], value: object) -> None:
-        if isinstance(value, str):
-            parts.append(value)
-
-    def _add_call(self, delta: dict[str, Any]) -> None:
-        """One tool call delta: its id, type and name come once, and its arguments in pieces."""
-        index = delta.get("index", len(self.tool_calls))
-        if not isinstance(index, int):
-            return
-        fresh: dict[str, Any] = {"id": None, "type": "function", "name": [], "arguments": []}
-        call = self.tool_calls.setdefault(index, fresh)
-        if isinstance(delta.get("id"), str):
-            call["id"] = delta["id"]
-        if isinstance(delta.get("type"), str):
-            call["type"] = delta["type"]
-        function = delta.get("function")
-        if isinstance(function, dict):
-            self._add(call["name"], function.get("name"))
-            self._add(call["arguments"], function.get("arguments"))
-
-    def _calls(self) -> list[dict[str, Any]]:
-        return [
-            {
-                "id": call["id"],
-                "type": call["type"],
-                "function": {"name": "".join(call["name"]), "arguments": "".join(call["arguments"])},
-            }
-            for _, call in sorted(self.tool_calls.items())
-        ]
-
-    def completion(self, text: bool, usage: dict[str, int]) -> dict[str, Any]:
-        choice: dict[str, Any] = {"index": 0}
-        if text:
-            choice["text"] = "".join(self.content)
-        else:
-            # A reply that only calls tools has no content, which OpenAI writes as null.
-            said = "".join(self.content)
-            content = said if said or not self.tool_calls else None
-            message: dict[str, Any] = {"role": "assistant", "content": content}
-            if self.reasoning:
-                message["reasoning_content"] = "".join(self.reasoning)
-            if self.tool_calls:
-                message["tool_calls"] = self._calls()
-            choice["message"] = message
-        choice["finish_reason"] = self.finish_reason
-        kind = "text_completion" if text else "chat.completion"
-        return {**self.head, "object": kind, "choices": [choice], "usage": usage}
-
-
-def _event_data(event: str) -> str | None:
-    lines = [line[5:].lstrip() for line in event.split("\n") if line.startswith("data:")]
-    text = "\n".join(lines).strip()
-    return text or None
 
 
 def _signer_url(signer_url: str) -> str:
@@ -574,7 +342,7 @@ async def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str])
 
 
 async def _get_json(url: str, headers: dict[str, str]) -> tuple[int, object]:
-    timeout = aiohttp.ClientTimeout(total=6)
+    timeout = aiohttp.ClientTimeout(total=METER_TIMEOUT_S)
     async with (
         aiohttp.ClientSession(timeout=timeout) as session,
         session.get(url, headers=headers, allow_redirects=False) as response,
