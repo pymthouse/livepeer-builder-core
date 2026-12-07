@@ -195,14 +195,23 @@ def priceable(payload: Mapping[str, Any]) -> None:
     """Refuse, before anything is paid, a request whose tokens the engine cannot bound: more than one
     completion (``n``, ``best_of``, a list of prompts), or a chat message with a part that is not text
     (D88 (11)). A prompt of token ids is one prompt."""
+    _one_completion(payload)
+    messages = payload.get("messages")
+    if isinstance(messages, list):
+        _text_only(messages)
+
+
+def _one_completion(payload: Mapping[str, Any]) -> None:
     for name in ("n", "best_of"):
         if payload.get(name) not in (None, 1):
             raise ValueError(f"a token priced request asks for one completion ({name} must be 1)")
     prompt = payload.get("prompt")
     if isinstance(prompt, list) and len(prompt) > 1 and not all(type(item) is int for item in prompt):
         raise ValueError("a token priced request asks for one completion (one prompt)")
-    messages = payload.get("messages")
-    for message in messages if isinstance(messages, list) else ():
+
+
+def _text_only(messages: list[Any]) -> None:
+    for message in messages:
         content = message.get("content") if isinstance(message, Mapping) else None
         for part in content if isinstance(content, list) else ():
             kind = part.get("type") if isinstance(part, Mapping) else None

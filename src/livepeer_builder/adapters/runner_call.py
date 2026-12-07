@@ -132,7 +132,7 @@ class PaidRequest:
                     await stop_funding(funding)
                     response.release()
         content_type = content_type_as_sent(response.raw_headers)
-        body, content_type = await finish_token_reply(self, body, content_type)
+        body, content_type = finish_token_reply(self, body, content_type)
         return response.status, body, content_type
 
     async def open(self, connect_timeout_s: float) -> "SdkRunnerStream":

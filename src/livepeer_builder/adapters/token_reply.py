@@ -84,7 +84,7 @@ def token_stream(request: Any) -> "TokenStream | None":
     return None if job is None else TokenStream(job)
 
 
-async def finish_token_reply(request: Any, body: ReplyBody, content_type: str) -> tuple[ReplyBody, str]:
+def finish_token_reply(request: Any, body: ReplyBody, content_type: str) -> tuple[ReplyBody, str]:
     """Read the metered usage. A caller that did not ask to stream gets one completion: a text completion
     for ``/v1/completions``, else a chat completion."""
     job: TokenJob | None = request._tokens
@@ -233,24 +233,27 @@ class _Reply:
                 self.head[name] = chunk[name]
         choices = chunk.get("choices")
         if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-            choice = choices[0]
-            delta = choice.get("delta")
-            if isinstance(delta, dict):  # a chat chunk
-                generated += self._add(self.content, delta.get("content"))
-                generated += self._add(
-                    self.reasoning, delta.get("reasoning_content") or delta.get("reasoning")
-                )
-                calls = delta.get("tool_calls")
-                if isinstance(calls, list):
-                    for call in calls:
-                        if isinstance(call, dict):
-                            generated += self._add_call(call)
-            generated += self._add(self.content, choice.get("text"))  # a text completion chunk
-            if choice.get("finish_reason") is not None:
-                self.finish_reason = choice["finish_reason"]
+            generated = self._read_choice(choices[0])
         reported = chunk.get("usage")
         if isinstance(reported, dict):
             self.usage = reported
+        return generated
+
+    def _read_choice(self, choice: dict[str, Any]) -> int:
+        delta = choice.get("delta")
+        generated = self._read_delta(delta) if isinstance(delta, dict) else 0  # a chat chunk
+        generated += self._add(self.content, choice.get("text"))  # a text completion chunk
+        if choice.get("finish_reason") is not None:
+            self.finish_reason = choice["finish_reason"]
+        return generated
+
+    def _read_delta(self, delta: dict[str, Any]) -> int:
+        generated = self._add(self.content, delta.get("content"))
+        generated += self._add(self.reasoning, delta.get("reasoning_content") or delta.get("reasoning"))
+        calls = delta.get("tool_calls")
+        for call in calls if isinstance(calls, list) else ():
+            if isinstance(call, dict):
+                generated += self._add_call(call)
         return generated
 
     def _add(self, parts: list[str], value: object) -> int:

@@ -668,9 +668,7 @@ async def test_a_signature_cancelled_on_its_way_still_counts(
 
     monkeypatch.setattr(token_funding, "_post_json", never_answers)
     request = call(orchestra, started(input_bound=1_000))
-    topping = asyncio.create_task(
-        _top_up(request, session(orchestra), request._tokens, {"input": 900, "output": 256})
-    )
+    topping = asyncio.create_task(_top_up(request, session(orchestra), {"input": 900, "output": 256}))
     await asked.wait()
     topping.cancel()
     with contextlib.suppress(asyncio.CancelledError):
@@ -684,9 +682,7 @@ async def test_a_signature_cancelled_on_its_way_still_counts(
 async def test_counts_the_signer_refused_are_given_back(orchestra: Orchestra) -> None:
     orchestra.signs = [(403, b"allocation paused")]
     request = call(orchestra, started())
-    assert (
-        await _top_up(request, session(orchestra), request._tokens, {"input": 0, "output": 256}) == "http_403"
-    )
+    assert await _top_up(request, session(orchestra), {"input": 0, "output": 256}) == "http_403"
     assert request._tokens.output_signed == OUTPUT_CHUNK and not request._events.unknown
 
 
@@ -696,7 +692,7 @@ async def test_counts_a_signer_failure_may_have_signed_stay_counted(
 ) -> None:
     orchestra.signs = [(status, b"down")]
     request = call(orchestra, started())
-    await _top_up(request, session(orchestra), request._tokens, {"input": 0, "output": 256})
+    await _top_up(request, session(orchestra), {"input": 0, "output": 256})
     assert request._tokens.output_signed == 2 * OUTPUT_CHUNK and request._events.unknown
 
 
@@ -908,27 +904,27 @@ def test_the_cap_is_the_larger_of_the_two_output_limits(body: dict[str, Any], ca
 
 async def test_a_streaming_caller_gets_the_stream_and_the_call_its_usage() -> None:
     request = SimpleNamespace(_tokens=job(caller_streams=True), _events=Events(), usage=None)
-    body, kind = await finish_token_reply(request, ReplyBody(STREAM), "text/event-stream")
+    body, kind = finish_token_reply(request, ReplyBody(STREAM), "text/event-stream")
     assert (body.content, kind) == (STREAM, "text/event-stream")
     assert request.usage.quantities == {"input_tokens": 4, "output_tokens": 1}
 
 
 async def test_a_non_streaming_caller_gets_json() -> None:
     request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
-    body, kind = await finish_token_reply(request, ReplyBody(STREAM), "text/event-stream")
+    body, kind = finish_token_reply(request, ReplyBody(STREAM), "text/event-stream")
     assert kind == "application/json"
     assert json.loads(body.content)["choices"][0]["message"]["content"] == "ok"
 
 
 async def test_a_call_that_is_not_token_priced_keeps_its_reply() -> None:
     reply = ReplyBody(b"x")
-    assert await finish_token_reply(SimpleNamespace(_tokens=None), reply, "a/b") == (reply, "a/b")
+    assert finish_token_reply(SimpleNamespace(_tokens=None), reply, "a/b") == (reply, "a/b")
 
 
 async def test_a_stream_without_usage_is_a_runner_error() -> None:
     request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
     with pytest.raises(RuntimeError, match="http: completion did not report token usage"):
-        await finish_token_reply(request, ReplyBody(b"data: {}\n\n"), "text/event-stream")
+        finish_token_reply(request, ReplyBody(b"data: {}\n\n"), "text/event-stream")
 
 
 @pytest.mark.parametrize(
@@ -980,7 +976,7 @@ TOOL_STREAM = sse(
 
 async def test_a_non_streaming_caller_gets_the_model_s_tool_calls_whole() -> None:
     request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
-    body, _ = await finish_token_reply(request, ReplyBody(TOOL_STREAM), "text/event-stream")
+    body, _ = finish_token_reply(request, ReplyBody(TOOL_STREAM), "text/event-stream")
     choice = json.loads(body.content)["choices"][0]
     assert choice["finish_reason"] == "tool_calls"
     message = choice["message"]
@@ -998,7 +994,7 @@ async def test_text_beside_tool_calls_is_kept() -> None:
         delta({"content": "Checking."}), call_delta(0, id="c", function={"name": "f", "arguments": "{}"})
     )
     request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
-    body, _ = await finish_token_reply(request, ReplyBody(raw), "text/event-stream")
+    body, _ = finish_token_reply(request, ReplyBody(raw), "text/event-stream")
     message = json.loads(body.content)["choices"][0]["message"]
     assert message["content"] == "Checking."
     assert message["tool_calls"][0]["function"] == {"name": "f", "arguments": "{}"}

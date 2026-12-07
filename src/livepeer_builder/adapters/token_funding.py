@@ -165,33 +165,52 @@ async def _fund(request: Any, session: Any) -> None:
 
 async def _funded(request: Any, session: Any, job: TokenJob, half: Decimal) -> str:
     """The funding loop. Returns why it ended."""
-    loop = asyncio.get_running_loop()
-    last_read = last_answer = loop.time()
+    reads = _MeterReads(session, job)
     while True:
-        await asyncio.sleep(max(0.0, last_read + METER_INTERVAL_S - loop.time()))
-        last_read = loop.time()
-        meter = await _meter(session, job)
+        meter = await reads.next()
         if meter is None:
-            if loop.time() - last_answer >= METER_RETRY_S:
-                return "meter_gone"
-            continue
-        last_answer = loop.time()
+            return "meter_gone"
         waiting, balance = meter
         if waiting <= 0 and balance >= half:
             continue
-        counts = next_counts(job, waiting)
-        if counts is not None:
-            failure = await _top_up(request, session, job, counts)
-            if failure is not None:
-                return failure
-        elif job.at_cap:
-            if waiting > 0:
-                return "over_cap"
-        else:
-            await job.wait_for_delivery(DELIVERY_WAIT_S)
+        ended = await _step(request, session, job, waiting)
+        if ended is not None:
+            return ended
 
 
-async def _top_up(request: Any, session: Any, job: TokenJob, counts: dict[str, int]) -> str | None:
+async def _step(request: Any, session: Any, job: TokenJob, waiting: Decimal) -> str | None:
+    """Pay what may be paid, or wait for delivery; the reason the funding ends, if it does."""
+    counts = next_counts(job, waiting)
+    if counts is not None:
+        return await _top_up(request, session, counts)
+    if job.at_cap:
+        return "over_cap" if waiting > 0 else None
+    await job.wait_for_delivery(DELIVERY_WAIT_S)
+    return None
+
+
+class _MeterReads:
+    """One session's meter, read at most every ``METER_INTERVAL_S``, and gone once it has not answered for
+    ``METER_RETRY_S``."""
+
+    def __init__(self, session: Any, job: TokenJob) -> None:
+        self._session, self._job = session, job
+        self._last_read = self._last_answer = asyncio.get_running_loop().time()
+
+    async def next(self) -> tuple[Decimal, Decimal] | None:
+        loop = asyncio.get_running_loop()
+        while True:
+            await asyncio.sleep(max(0.0, self._last_read + METER_INTERVAL_S - loop.time()))
+            self._last_read = loop.time()
+            meter = await _meter(self._session, self._job)
+            if meter is not None:
+                self._last_answer = loop.time()
+                return meter
+            if loop.time() - self._last_answer >= METER_RETRY_S:
+                return None
+
+
+async def _top_up(request: Any, session: Any, counts: dict[str, int]) -> str | None:
     """Sign ``counts`` and post the payment; the reason the funding ends when that fails. A signer that
     answers that the session's carried credit covers them has already paid the orchestrator for them: they
     count as signed."""
