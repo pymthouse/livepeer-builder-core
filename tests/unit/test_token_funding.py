@@ -6,6 +6,7 @@ session are stand-ins with the attributes the module reads of ``runner_call``'s 
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import AsyncIterator
@@ -27,6 +28,7 @@ from livepeer_builder.adapters.token_funding import (
     _fund,
     _has_pair,
     _meter,
+    _top_up,
     begin_funding,
     prepare_token_request,
     sign_token_payment,
@@ -43,6 +45,7 @@ from livepeer_builder.adapters.token_job import (
     next_counts,
 )
 from livepeer_builder.adapters.token_reply import (
+    MAX_EVENT_BYTES,
     TokenStream,
     finish_token_reply,
     streaming_body,
@@ -123,6 +126,7 @@ class Events:
 
     def __init__(self) -> None:
         self.log: list[str] = []
+        self.unknown = False
 
     async def remember(self, manifest_id: str) -> None:
         self.log.append(f"remember {manifest_id}")
@@ -176,6 +180,14 @@ def session(net: Orchestra, **changes: Any) -> SimpleNamespace:
 @pytest.fixture(autouse=True)
 def funding_log(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO, logger=token_funding.__name__)
+
+
+@pytest.fixture(autouse=True)
+def meter_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A meter that does not answer is gone at once, and is read again without a pause, unless a test
+    sets otherwise."""
+    monkeypatch.setattr(token_funding, "METER_RETRY_S", 0.0)
+    monkeypatch.setattr(token_funding, "METER_INTERVAL_S", 0.0)
 
 
 def ended(caplog: pytest.LogCaptureFixture) -> str:
@@ -639,6 +651,138 @@ def test_text_parts_and_one_completion_are_priced() -> None:
         "messages": [{"role": "user", "content": [{"type": "text", "text": "a"}]}],
     }
     assert streaming_body(json.dumps(body).encode())[2] == MAX_OUTPUT_TOKENS
+
+
+# -- signatures whose answer is lost, and meters that do not answer at once ---------------------------------
+
+
+async def test_a_signature_cancelled_on_its_way_still_counts(
+    orchestra: Orchestra, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = asyncio.Event()
+
+    async def never_answers(*_: object) -> dict[str, Any]:
+        asked.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    monkeypatch.setattr(token_funding, "_post_json", never_answers)
+    request = call(orchestra, started(input_bound=1_000))
+    topping = asyncio.create_task(
+        _top_up(request, session(orchestra), request._tokens, {"input": 900, "output": 256})
+    )
+    await asked.wait()
+    topping.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await topping
+    made = request._tokens
+    assert (made.input_signed, made.output_signed, made.input_topped) == (910, 2 * OUTPUT_CHUNK, True)
+    assert request._events.unknown  # the signer may have signed
+    assert next_counts(made, Decimal(10**30)) == {"input": 0, "output": OUTPUT_CHUNK}  # no second input
+
+
+async def test_counts_the_signer_refused_are_given_back(orchestra: Orchestra) -> None:
+    orchestra.signs = [(403, b"allocation paused")]
+    request = call(orchestra, started())
+    assert (
+        await _top_up(request, session(orchestra), request._tokens, {"input": 0, "output": 256}) == "http_403"
+    )
+    assert request._tokens.output_signed == OUTPUT_CHUNK and not request._events.unknown
+
+
+@pytest.mark.parametrize("status", [500, 502])
+async def test_counts_a_signer_failure_may_have_signed_stay_counted(
+    orchestra: Orchestra, status: int
+) -> None:
+    orchestra.signs = [(status, b"down")]
+    request = call(orchestra, started())
+    await _top_up(request, session(orchestra), request._tokens, {"input": 0, "output": 256})
+    assert request._tokens.output_signed == 2 * OUTPUT_CHUNK and request._events.unknown
+
+
+async def test_a_meter_not_yet_there_is_read_again(
+    orchestra: Orchestra, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(token_funding, "METER_RETRY_S", 0.3)
+    monkeypatch.setattr(token_funding, "METER_INTERVAL_S", 0.01)
+    # The first read beats the paid request to the orchestrator; a 5xx later is one failed read; then the
+    # session is over, and the meter is gone once it has not answered for the retry window.
+    orchestra.meters = [
+        (404, b""),
+        (200, {"waiting_wei": "12", "balance_wei": 0}),
+        (502, b""),
+        (200, {"waiting_wei": "12", "balance_wei": 0}),
+    ]
+    request = call(orchestra, started())
+    await asyncio.wait_for(_fund(request, session(orchestra)), 5)
+    assert [sent["tokens"]["output"] for sent in orchestra.signed] == [OUTPUT_CHUNK, OUTPUT_CHUNK]
+
+
+# -- reading the stream without holding it -------------------------------------------------------------
+
+
+def test_an_event_past_the_limit_is_not_held_and_fails_the_job() -> None:
+    stream = TokenStream(job(caller_streams=True))
+    for _ in range(MAX_EVENT_BYTES // 65_536 + 2):
+        stream.feed(b"data: " + b"x" * 65_536)
+    assert len(stream._pending) <= MAX_EVENT_BYTES
+    with pytest.raises(ValueError, match="too large"):
+        stream.finish()
+
+
+def test_a_crlf_split_between_pieces_still_ends_the_event() -> None:
+    made = job(caller_streams=True)
+    stream = TokenStream(made)
+    raw = sse(delta({"content": "ab"}, usage={"prompt_tokens": 1, "completion_tokens": 2})).replace(
+        b"\n", b"\r\n"
+    )
+    cut = raw.index(b"\r\n\r\n") + 1
+    relayed = stream.feed(raw[:cut]) + stream.feed(raw[cut:])
+    assert relayed and made.delivered == 2
+
+
+def test_a_data_event_that_is_not_json_is_relayed_and_does_not_fail_the_job() -> None:
+    stream = TokenStream(job(caller_streams=True))
+    assert stream.feed(b"data: not json\n\n") == b"data: not json\n\n"
+    stream.feed(sse(delta({"content": "a"}, usage={"prompt_tokens": 1, "completion_tokens": 1})))
+    stream.finish()
+
+
+def test_reasoning_under_either_name_is_delivered_output_and_the_reader_keeps_no_text() -> None:
+    made = job(caller_streams=True)
+    stream = TokenStream(made)
+    stream.feed(sse(delta({"reasoning_content": None, "reasoning": "think"})))
+    assert made.delivered_bytes == 5
+    assert stream._reply.reasoning == [] and stream._reply.content == []
+
+
+def test_a_body_is_sent_and_bounded_as_utf8_not_escaped() -> None:
+    text = "日本語" * 1_000
+    body, _, _ = streaming_body(json.dumps({"messages": [{"role": "user", "content": text}]}).encode())
+    assert text.encode() in body
+    request = SimpleNamespace(
+        _rate=tokens_rate(),
+        _body=json.dumps({"messages": [{"role": "user", "content": text}]}).encode(),
+        _max_context=None,
+        url="https://o.example/v1/chat/completions",
+    )
+    prepare_token_request(request)
+    assert request._tokens.input_bound == len(request._body) + TEMPLATE_TOKENS < 2 * len(text.encode())
+
+
+def test_a_body_that_is_not_utf8_text_is_refused() -> None:
+    request = SimpleNamespace(
+        _rate=tokens_rate(), _body=b'{"prompt":"\\ud800"}', _max_context=None, _events=Events(), url=""
+    )
+    with pytest.raises(RuntimeError, match="payment_refused: a token priced request must be valid UTF-8"):
+        prepare_token_request(request)
+
+
+def test_a_list_of_prompts_is_refused_and_a_prompt_of_token_ids_is_one() -> None:
+    with pytest.raises(ValueError, match="one prompt"):
+        streaming_body(json.dumps({"prompt": ["a", "b"]}).encode())
+    assert streaming_body(json.dumps({"prompt": [1, 2, 3]}).encode())[2] == MAX_OUTPUT_TOKENS
+    assert streaming_body(json.dumps({"prompt": ["a"]}).encode())[2] == MAX_OUTPUT_TOKENS
 
 
 # -- which loop funds a call, and stopping it ----------------------------------------------------------

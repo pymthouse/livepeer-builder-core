@@ -13,10 +13,14 @@ from livepeer_builder.adapters.reply_body import ReplyBody
 from livepeer_builder.adapters.token_job import TokenJob, limit_output, priceable
 from livepeer_builder.contracts import MeasuredUsage
 
+# The most one event of a token stream may be. A runner streams a reply in small events; a larger one is
+# not held, and fails the job.
+MAX_EVENT_BYTES = 1024 * 1024
+
 _DIGITS = r"(-?(?:0|[1-9]\d*)(?:\.\d+)?)"
 
 
-def dumps_exact(value: object) -> bytes:
+def dumps_exact(value: object, ensure_ascii: bool = True) -> bytes:
     """JSON whose decimals are their decimal digits, never a binary float.
 
     Each ``Decimal`` is first written as a string under a marker made for this call, then unquoted. The
@@ -29,7 +33,7 @@ def dumps_exact(value: object) -> bytes:
             return f"{mark}:{item:f}"
         raise TypeError(type(item))
 
-    text = json.dumps(value, default=convert, separators=(",", ":"))
+    text = json.dumps(value, default=convert, separators=(",", ":"), ensure_ascii=ensure_ascii)
     return re.sub(f'"{mark}:{_DIGITS}"', r"\1", text).encode()
 
 
@@ -65,7 +69,13 @@ def streaming_body(raw: bytes) -> tuple[bytes, _CallerStream, int]:
     options["continuous_usage_stats"] = True
     payload["stream_options"] = options
     cap = limit_output(payload)
-    return dumps_exact(payload), caller, cap
+    try:
+        # As UTF-8, not escaped: a prompt's bound and estimate are its bytes, and ``\uXXXX`` would double
+        # them for text outside ASCII.
+        body = dumps_exact(payload, ensure_ascii=False)
+    except UnicodeEncodeError as error:
+        raise ValueError("a token priced request must be valid UTF-8 text") from error
+    return body, caller, cap
 
 
 def token_stream(request: Any) -> "TokenStream | None":
@@ -146,15 +156,34 @@ class TokenStream:
     def __init__(self, job: TokenJob) -> None:
         self._job = job
         self._pending = b""
-        self._reply = _Reply()
+        self._carry = b""  # a CR at the end of a piece, whose LF may be the next piece's first byte
+        self._reply = _Reply(keep_text=False)  # usage and delivery only: the text is the caller's
         self._error: str | None = None
 
     def feed(self, data: bytes) -> bytes:
-        self._pending += data.replace(b"\r\n", b"\n") if b"\r" in data else data
+        data, self._carry = self._carry + data, b""
+        if data.endswith(b"\r"):
+            data, self._carry = data[:-1], b"\r"
+        if b"\r" in data:
+            data = data.replace(b"\r\n", b"\n")
+        start = max(0, len(self._pending) - 1)  # only the new bytes, and the one before, can end an event
+        self._pending += data
+        if self._pending.find(b"\n\n", start) < 0:
+            self._bound()
+            return b""
         *complete, self._pending = self._pending.split(b"\n\n")
-        return b"".join(self._relay(event) for event in complete)
+        relayed = b"".join(self._relay(event) for event in complete)
+        self._bound()
+        return relayed
+
+    def _bound(self) -> None:
+        """An event past ``MAX_EVENT_BYTES`` is not held: it is dropped and the job fails."""
+        if len(self._pending) > MAX_EVENT_BYTES:
+            self._pending = b""
+            self._error = self._error or "a token stream event is too large"
 
     def finish(self) -> tuple[bytes, MeasuredUsage]:
+        self._pending, self._carry = self._pending + self._carry, b""
         rest = self._relay(self._pending) if self._pending.strip() else b""
         self._pending = b""
         if self._error is not None:
@@ -166,10 +195,10 @@ class TokenStream:
         text = event.decode(errors="replace")  # parsed only: the caller gets the runner's bytes
         try:
             payload = _chunk(_event_data(text))
+        except json.JSONDecodeError:  # not a chunk: relayed, as an event that is not data is
+            return event + b"\n\n"
         except ValueError as error:
             self._error = self._error or str(error)
-            return event + b"\n\n"
-        except json.JSONDecodeError:
             return event + b"\n\n"
         if payload is None:
             return event + b"\n\n"
@@ -186,7 +215,8 @@ class _Reply:
     """What a stream of completion chunks adds up to: its id, model and time, the text, why it ended,
     and the usage of its last chunk that reports one."""
 
-    def __init__(self) -> None:
+    def __init__(self, keep_text: bool = True) -> None:
+        self._keep_text = keep_text
         self.head: dict[str, Any] = {}
         self.content: list[str] = []
         self.reasoning: list[str] = []
@@ -207,7 +237,9 @@ class _Reply:
             delta = choice.get("delta")
             if isinstance(delta, dict):  # a chat chunk
                 generated += self._add(self.content, delta.get("content"))
-                generated += self._add(self.reasoning, delta.get("reasoning_content", delta.get("reasoning")))
+                generated += self._add(
+                    self.reasoning, delta.get("reasoning_content") or delta.get("reasoning")
+                )
                 calls = delta.get("tool_calls")
                 if isinstance(calls, list):
                     for call in calls:
@@ -221,12 +253,12 @@ class _Reply:
             self.usage = reported
         return generated
 
-    @staticmethod
-    def _add(parts: list[str], value: object) -> int:
+    def _add(self, parts: list[str], value: object) -> int:
         if not isinstance(value, str):
             return 0
-        parts.append(value)
-        return len(value.encode())
+        if self._keep_text:
+            parts.append(value)
+        return len(value.encode(errors="replace"))
 
     def _add_call(self, delta: dict[str, Any]) -> int:
         """One tool call delta: its id, type and name come once, and its arguments in pieces."""

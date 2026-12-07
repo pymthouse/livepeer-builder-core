@@ -185,12 +185,22 @@ def count_signed(job: TokenJob, counts: Mapping[str, int]) -> None:
     job.output_signed += counts["output"]
 
 
+def uncount(job: TokenJob, counts: Mapping[str, int]) -> None:
+    """Take back counts the signer refused. The one input payment past the estimate stays used."""
+    job.input_signed -= counts["input"]
+    job.output_signed -= counts["output"]
+
+
 def priceable(payload: Mapping[str, Any]) -> None:
     """Refuse, before anything is paid, a request whose tokens the engine cannot bound: more than one
-    completion, or a chat message with a part that is not text (D88 (11))."""
+    completion (``n``, ``best_of``, a list of prompts), or a chat message with a part that is not text
+    (D88 (11)). A prompt of token ids is one prompt."""
     for name in ("n", "best_of"):
         if payload.get(name) not in (None, 1):
             raise ValueError(f"a token priced request asks for one completion ({name} must be 1)")
+    prompt = payload.get("prompt")
+    if isinstance(prompt, list) and len(prompt) > 1 and not all(type(item) is int for item in prompt):
+        raise ValueError("a token priced request asks for one completion (one prompt)")
     messages = payload.get("messages")
     for message in messages if isinstance(messages, list) else ():
         content = message.get("content") if isinstance(message, Mapping) else None

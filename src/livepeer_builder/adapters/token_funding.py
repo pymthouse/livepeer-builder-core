@@ -22,6 +22,7 @@ from livepeer_gateway.errors import LivepeerHTTPError, PaymentError, SignerRefre
 from livepeer_gateway.remote_signer import GetPaymentResponse
 
 from livepeer_builder.adapters.runner_address import origin
+from livepeer_builder.adapters.signer_failures import refused_by_signer
 from livepeer_builder.adapters.token_job import (
     OUTPUT_CHUNK,
     TokenJob,
@@ -30,6 +31,7 @@ from livepeer_builder.adapters.token_job import (
     input_bound,
     input_estimate,
     next_counts,
+    uncount,
 )
 from livepeer_builder.adapters.token_reply import dumps_exact, streaming_body
 from livepeer_builder.contracts.openai import COMPLETIONS_PATH
@@ -40,6 +42,12 @@ NO_TICKETS = 482  # the signer's answer when the session's carried credit alread
 # How long the funding waits for more of the reply when its output is as far ahead of delivery as it may be,
 # before it reads the meter again.
 DELIVERY_WAIT_S = 5.0
+# How long the funding keeps reading a meter that does not answer before it takes the meter as gone. The
+# meter can answer 404 until the orchestrator has taken the paid request, which the first read may beat,
+# and one failed read is not the end of a session; the orchestrator's pause is 10 seconds.
+METER_RETRY_S = 8.0
+METER_INTERVAL_S = 0.2  # the least time between two meter reads
+METER_TIMEOUT_S = 15.0  # the meter holds a read open for up to 5 seconds
 
 _LOG = logging.getLogger(__name__)
 
@@ -98,7 +106,9 @@ async def sign_token_payment(
     request: Any, session: Any, counts: dict[str, int] | None = None
 ) -> GetPaymentResponse:
     """One signer request for ``counts``, by default the next token chunk. Nothing is posted without the
-    pair ceiling, or past any of the job's limits (``check_counts``)."""
+    pair ceiling, or past any of the job's limits (``check_counts``). The counts are taken before the signer
+    is asked, so a signature whose answer is lost (a timeout, a cancel) still counts against the limits;
+    they are given back only when the signer certainly did not sign."""
     job: TokenJob = request._tokens
     ceiling = request._max_price
     if not _has_pair(ceiling):
@@ -118,14 +128,20 @@ async def sign_token_payment(
         payload["app"] = session._app
     if session._state is not None:
         payload["state"] = session._state
-    data = await _post_json(_signer_url(request._signer_url), payload, request._signer_headers)
+    url = _signer_url(request._signer_url)
+    count_signed(job, counts)
+    try:
+        data = await _post_json(url, payload, request._signer_headers)
+    except Exception as error:
+        if refused_by_signer(error):
+            uncount(job, counts)
+        raise
     state = data.get("state")
     payment, segment = data.get("payment"), data.get("segCreds")
     if not isinstance(state, dict) or not isinstance(payment, str) or not isinstance(segment, str):
         raise PaymentError("remote signer response is missing payment state")
     session._state = state
     job.segment = segment
-    count_signed(job, counts)
     return GetPaymentResponse(payment=payment, seg_creds=segment)
 
 
@@ -149,10 +165,17 @@ async def _fund(request: Any, session: Any) -> None:
 
 async def _funded(request: Any, session: Any, job: TokenJob, half: Decimal) -> str:
     """The funding loop. Returns why it ended."""
+    loop = asyncio.get_running_loop()
+    last_read = last_answer = loop.time()
     while True:
+        await asyncio.sleep(max(0.0, last_read + METER_INTERVAL_S - loop.time()))
+        last_read = loop.time()
         meter = await _meter(session, job)
         if meter is None:
-            return "meter_gone"
+            if loop.time() - last_answer >= METER_RETRY_S:
+                return "meter_gone"
+            continue
+        last_answer = loop.time()
         waiting, balance = meter
         if waiting <= 0 and balance >= half:
             continue
@@ -177,10 +200,16 @@ async def _top_up(request: Any, session: Any, job: TokenJob, counts: dict[str, i
         try:
             signed = await sign_token_payment(request, session, counts)
         except LivepeerHTTPError as error:
-            if error.status_code != NO_TICKETS:
-                raise
-            count_signed(job, counts)
-            return None
+            if error.status_code == NO_TICKETS:
+                return None
+            _unless_refused(request, error)
+            raise
+        except (TimeoutError, aiohttp.ClientError, PaymentError) as error:
+            _unless_refused(request, error)
+            raise
+        except asyncio.CancelledError:
+            request._events.unknown = True  # cancelled while signing: the signer may have signed
+            raise
         await request._events.confirmed(session.manifest_id)
         await _post_payment(session._challenge.payment_url, signed)
     except SignerRefreshRequired:
@@ -189,9 +218,18 @@ async def _top_up(request: Any, session: Any, job: TokenJob, counts: dict[str, i
         return "payment_refused"
     except LivepeerHTTPError as error:
         return f"http_{error.status_code}"
+    except TimeoutError:
+        return "timeout"
     except aiohttp.ClientError:
         return "network"
     return None
+
+
+def _unless_refused(request: Any, error: BaseException) -> None:
+    """A top-up the signer may have signed makes the call's payment unknown. The manifest itself is not
+    marked unpaid on a refusal: the session's earlier payments stand (D54)."""
+    if not refused_by_signer(error):
+        request._events.unknown = True
 
 
 def _log_end(job: TokenJob, reason: str) -> None:
@@ -285,7 +323,7 @@ async def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str])
 
 
 async def _get_json(url: str, headers: dict[str, str]) -> tuple[int, object]:
-    timeout = aiohttp.ClientTimeout(total=6)
+    timeout = aiohttp.ClientTimeout(total=METER_TIMEOUT_S)
     async with (
         aiohttp.ClientSession(timeout=timeout) as session,
         session.get(url, headers=headers, allow_redirects=False) as response,

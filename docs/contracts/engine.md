@@ -1040,9 +1040,15 @@ them before the signer is asked:
   runner's `max_context` when that is less. When the meter holds back more than the next chunk pays, the
   input the estimate fell short of is paid with it, once, and only before the stream reports its prompt.
 
-A request that asks for more than one completion (`n` or `best_of` other than 1), or has a message content
-part that is not `text`, is refused (`payment_refused`) before anything is paid: the engine cannot bound
-its tokens. When the funding ends, its reason and counts are logged as `token_funding.ended`.
+A request that asks for more than one completion (`n` or `best_of` other than 1, or a list of prompts), or
+has a message content part that is not `text`, is refused (`payment_refused`) before anything is paid: the
+engine cannot bound its tokens. The body is sent to the runner as UTF-8. Each payment's counts are taken
+before the signer is asked, and given back only when it certainly did not sign. When the funding ends, its
+reason and counts are logged as `token_funding.ended`.
+
+"Delivered" is text the caller receives, not work the engine can check. An orchestrator that lies can draw
+a job's input bound and the 4,096-token lookahead without sending anything, and up to the cap by sending
+filler text.
 
 ## Persistent sessions
 
