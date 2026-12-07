@@ -1027,9 +1027,12 @@ Whether a model calls tools at all is the runner's: an OpenAI server started wit
 a `tools` request with text, or refuses it.
 
 The first payment is the input estimate and one output chunk, but never more output than the call's cap:
-the larger of `max_tokens` and `max_completion_tokens`. Top-ups stop at the cap. At the cap the engine
-keeps reading the meter, and output held back there is paid once, as the input the estimate fell short
-of (D88).
+the larger of `max_tokens` and `max_completion_tokens`. Top-ups stop at the cap. Below it, when the meter
+holds back more than the next chunk pays, that top-up also pays the rest as input the estimate fell short
+of. At the cap the engine keeps reading the meter, and output held back there is paid once, as input. No
+job signs more input than its bound: its body's length in bytes plus 256 for the chat template, or the
+runner's `max_context` when that is less. The meter is the orchestrator's word, and the bound is the
+engine's own (D88 (10)).
 
 ## Persistent sessions
 

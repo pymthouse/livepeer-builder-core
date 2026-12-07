@@ -3,8 +3,9 @@
 The SDK's payment request sends a type and a single ceiling. A tokens payment also sends the input
 and output counts and a pair of ceilings, so this module posts that body, reads the orchestrator's
 meter, and tops the session up one output chunk at a time. No payment signs output past the job's cap
-(``max_completion_tokens`` or ``max_tokens``); at the cap, output the meter still holds back is an input
-estimate that fell short, paid once. It does not follow redirects.
+(``max_completion_tokens`` or ``max_tokens``), and no job signs input past its bound: the most tokens its
+body can hold, never the orchestrator's word. What the meter holds back beyond a chunk is input the
+estimate fell short of, paid within that bound; at the cap it is paid once. It does not follow redirects.
 
 It also owns the token reply's format (D88 (8)). The runner is always asked to stream with usage on every
 chunk. A caller that did not ask to stream gets one completion assembled from the chunks, tool calls
@@ -31,6 +32,9 @@ from livepeer_builder.contracts import MeasuredUsage
 from livepeer_builder.contracts.openai import COMPLETIONS_PATH
 
 OUTPUT_CHUNK = 256
+# Prompt tokens the runner's chat template adds that are not in the body (role markers, a default system
+# prompt, the generation prompt). The body's own JSON keys already outweigh them; this is the margin.
+TEMPLATE_TOKENS = 256
 _DIGITS = r"(-?(?:0|[1-9]\d*)(?:\.\d+)?)"
 SEGMENT = "Livepeer-Segment"
 PAYMENT = "Livepeer-Payment"
@@ -41,7 +45,10 @@ class TokenJob:
     """The counts one token-priced call has signed for, and whether its meter gave up.
 
     ``output_cap`` is the most output the call can produce, from its body; ``None`` when the body sets
-    none. ``shortfall_paid`` is set once the one payment for an input estimate that fell short is made."""
+    none. ``input_bound`` is the most input the job may ever sign, worked out from its body, so a meter
+    that overstates what it holds back cannot draw more; with none given it is the estimate.
+    ``shortfall_paid`` is set once the one payment at the cap for an input estimate that fell short is
+    made."""
 
     def __init__(
         self,
@@ -54,6 +61,7 @@ class TokenJob:
         text: bool = False,
         caller_usage: bool = False,
         caller_continuous_usage: bool = False,
+        input_bound: int | None = None,
     ) -> None:
         self.caller_streams = caller_streams
         self.text = text  # a text completion (/v1/completions), not a chat completion
@@ -61,6 +69,7 @@ class TokenJob:
         self.caller_usage = caller_usage
         self.caller_continuous_usage = caller_continuous_usage
         self.input_tokens = input_tokens
+        self.input_bound = input_tokens if input_bound is None else max(input_bound, input_tokens)
         self.output_chunk = output_chunk
         self.output_cap = output_cap
         self.input_rate = input_rate
@@ -129,6 +138,7 @@ def prepare_token_request(request: Any) -> None:
         text=urlsplit(request.url).path.endswith(COMPLETIONS_PATH),
         caller_usage=caller.usage,
         caller_continuous_usage=caller.continuous_usage,
+        input_bound=_input_bound(body, request._max_context),
     )
 
 
@@ -230,7 +240,11 @@ async def _fund(request: Any, session: Any) -> None:
             await _top_up(request, session, job, _next_counts(job, waiting))
         elif waiting > 0 and not job.shortfall_paid:
             job.shortfall_paid = True
-            await _top_up(request, session, job, _shortfall_counts(job, waiting))
+            counts = _shortfall_counts(job, waiting)
+            if counts is None:
+                job.released = True
+            else:
+                await _top_up(request, session, job, counts)
         elif waiting > 0:
             job.released = True
 
@@ -285,7 +299,8 @@ def _has_pair(ceiling: object) -> bool:
 def _next_counts(job: TokenJob, waiting: Decimal = Decimal(0)) -> dict[str, int]:
     """The next chunk of output, within the cap. The first payment adds the input estimate. When the
     meter holds back more than the chunk pays, the input the estimate fell short of is paid with it, in
-    the same payment: the orchestrator waits only a short grace, too short for chunk after chunk."""
+    the same payment, since the orchestrator waits only a short grace, too short for chunk after chunk;
+    never past the job's input bound, whatever the meter says."""
     room = job.output_chunk
     if job.output_cap is not None:
         room = min(room, job.output_cap - job.output_signed)
@@ -293,13 +308,24 @@ def _next_counts(job: TokenJob, waiting: Decimal = Decimal(0)) -> dict[str, int]
         raise PaymentError("token payment is over the job's output budget")
     first = job.input_tokens if job.input_signed == 0 else 0
     behind = waiting - job.output_rate * room
-    extra = _input_for(job, behind) if behind > 0 and job.input_rate > 0 else 0
+    extra = 0
+    if behind > 0 and job.input_rate > 0:
+        extra = min(_input_for(job, behind), max(0, _input_room(job) - first))
     return {"input": first + extra, "output": room}
 
 
-def _shortfall_counts(job: TokenJob, waiting: Decimal) -> dict[str, int]:
-    """Enough input tokens to pay what the meter holds back: input the estimate fell short of."""
-    return {"input": max(1, _input_for(job, waiting)), "output": 0}
+def _shortfall_counts(job: TokenJob, waiting: Decimal) -> dict[str, int] | None:
+    """Enough input tokens to pay what the meter holds back, within the job's input bound; ``None`` when
+    input can pay nothing more: the bound is reached, or input is free."""
+    room = _input_room(job)
+    if room <= 0 or job.input_rate <= 0:
+        return None
+    return {"input": min(max(1, _input_for(job, waiting)), room), "output": 0}
+
+
+def _input_room(job: TokenJob) -> int:
+    """Input tokens the job may still sign."""
+    return max(0, job.input_bound - job.input_signed)
 
 
 def _input_for(job: TokenJob, wei: Decimal) -> int:
@@ -353,6 +379,15 @@ def _output_cap(payload: dict[str, Any]) -> int | None:
         if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0
     ]
     return max(caps) if caps else None
+
+
+def _input_bound(body: bytes, max_context: int | None) -> int:
+    """The most input tokens a body can be. A token is at least one byte, so a prompt has no more tokens
+    than its body has bytes, plus what the template adds; the runner's context, when known, is tighter."""
+    bound = len(body) + TEMPLATE_TOKENS
+    if max_context is not None:
+        bound = min(bound, max_context)
+    return bound
 
 
 def _input_estimate(body: bytes, max_context: int | None) -> int:

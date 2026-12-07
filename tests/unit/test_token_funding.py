@@ -23,6 +23,7 @@ from livepeer_builder.adapters.token_funding import (
     OUTPUT_CHUNK,
     PAYMENT,
     SEGMENT,
+    TEMPLATE_TOKENS,
     TokenJob,
     TokenStream,
     _fund,
@@ -291,18 +292,59 @@ async def test_held_back_input_past_one_chunk_is_paid_with_the_next_chunk_in_one
 ) -> None:
     # A prompt the estimate undercounted: the meter holds back 1,000 wei, a chunk pays 512 of it.
     orchestra.meters = [(200, {"waiting_wei": "1000", "balance_wei": 0}), (404, b"")]
-    request = call(orchestra, started())
+    request = call(orchestra, started(input_bound=10_000))
     await _fund(request, session(orchestra))
     assert [sent["tokens"] for sent in orchestra.signed] == [{"input": 488, "output": OUTPUT_CHUNK}]
     assert orchestra.paid == [("ticket", "seg-1")]
 
 
 def test_a_chunk_that_pays_what_waits_adds_no_input() -> None:
-    assert _next_counts(started(), Decimal(2 * OUTPUT_CHUNK)) == {"input": 0, "output": OUTPUT_CHUNK}
+    assert _next_counts(started(input_bound=10_000), Decimal(2 * OUTPUT_CHUNK)) == {
+        "input": 0,
+        "output": OUTPUT_CHUNK,
+    }
+
+
+async def test_a_meter_that_overstates_what_it_holds_back_draws_no_input_past_the_bound(
+    orchestra: Orchestra,
+) -> None:
+    # 10 input signed of a bound of 110: whatever the meter claims, 100 more input is all it can draw.
+    huge = {"waiting_wei": str(10**30), "balance_wei": 0}
+    orchestra.meters = [(200, huge), (200, huge), (404, b"")]
+    request = call(orchestra, started(input_bound=110))
+    await _fund(request, session(orchestra))
+    assert [sent["tokens"] for sent in orchestra.signed] == [
+        {"input": 100, "output": OUTPUT_CHUNK},
+        {"input": 0, "output": OUTPUT_CHUNK},
+    ]
+    assert request._tokens.input_signed == 110
+
+
+def test_a_job_with_no_bound_given_signs_no_input_past_its_estimate() -> None:
+    assert _next_counts(started(), Decimal(10**30)) == {"input": 0, "output": OUTPUT_CHUNK}
+
+
+async def test_at_the_cap_the_shortfall_is_paid_within_the_bound(orchestra: Orchestra) -> None:
+    orchestra.meters = [(200, {"waiting_wei": str(10**30), "balance_wei": 0}), (404, b"")]
+    request = call(orchestra, started(output_cap=OUTPUT_CHUNK, input_bound=15))
+    await _fund(request, session(orchestra))
+    assert [sent["tokens"] for sent in orchestra.signed] == [{"input": 5, "output": 0}]
+
+
+@pytest.mark.parametrize(
+    "changes", [{}, {"input_bound": 10_000, "input_rate": Decimal(0)}], ids=["no-room", "free"]
+)
+async def test_at_the_cap_with_no_input_left_to_pay_the_funding_ends_unpaid(
+    orchestra: Orchestra, changes: dict[str, Any]
+) -> None:
+    orchestra.meters = [(200, {"waiting_wei": "7", "balance_wei": 0})]
+    request = call(orchestra, started(output_cap=OUTPUT_CHUNK, **changes))
+    await _fund(request, session(orchestra))
+    assert orchestra.signed == [] and request._tokens.released and len(orchestra.metered) == 1
 
 
 def test_free_input_adds_no_input_for_what_waits() -> None:
-    assert _next_counts(started(input_rate=Decimal(0)), Decimal(10_000)) == {
+    assert _next_counts(started(input_rate=Decimal(0), input_bound=10**6), Decimal(10_000)) == {
         "input": 0,
         "output": OUTPUT_CHUNK,
     }
@@ -329,7 +371,7 @@ async def test_output_held_back_at_the_cap_is_an_input_shortfall_paid_once(orche
         (200, {"waiting_wei": 0, "balance_wei": 1}),  # paid
         (404, b""),
     ]
-    request = call(orchestra, started(output_cap=OUTPUT_CHUNK, input_rate=Decimal("2")))
+    request = call(orchestra, started(output_cap=OUTPUT_CHUNK, input_rate=Decimal("2"), input_bound=100))
     await _fund(request, session(orchestra))
     assert [sent["tokens"] for sent in orchestra.signed] == [{"input": 4, "output": 0}]
     assert orchestra.paid == [("ticket", "seg-1")]
@@ -341,7 +383,7 @@ async def test_output_held_back_again_after_the_shortfall_ends_the_funding(orche
         (200, {"waiting_wei": 1, "balance_wei": 0}),
         (200, {"waiting_wei": 1, "balance_wei": 0}),
     ]
-    request = call(orchestra, started(output_cap=OUTPUT_CHUNK))
+    request = call(orchestra, started(output_cap=OUTPUT_CHUNK, input_bound=100))
     await _fund(request, session(orchestra))
     assert len(orchestra.signed) == 1 and len(orchestra.metered) == 2 and request._tokens.released
 
@@ -465,7 +507,22 @@ def test_a_tokens_request_streams_with_usage_and_keeps_its_cap_and_context() -> 
         "stream_options": {"include_usage": True, "continuous_usage_stats": True},
     }
     assert b'"temperature":0.1' in request._body  # the caller's digits, not a float's
-    assert (request._tokens.output_cap, request._tokens.input_tokens) == (40, 2)
+    assert (request._tokens.output_cap, request._tokens.input_tokens, request._tokens.input_bound) == (
+        40,
+        2,
+        2,
+    )
+
+
+def test_a_tokens_request_s_input_bound_is_its_body_bytes_and_the_template_margin() -> None:
+    request = SimpleNamespace(
+        _rate=tokens_rate(),
+        _body=b'{"messages":[{"role":"user","content":"1234567890"}]}',
+        _max_context=None,
+        url="https://o.example/v1/chat/completions",
+    )
+    prepare_token_request(request)
+    assert request._tokens.input_bound == len(request._body) + TEMPLATE_TOKENS
 
 
 @pytest.mark.parametrize("body", [b"[]", b"{"])
