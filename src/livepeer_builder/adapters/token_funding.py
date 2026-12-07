@@ -5,6 +5,10 @@ and output counts and a pair of ceilings, so this module posts that body, reads 
 meter, and tops the session up one output chunk at a time. No payment signs output past the job's cap
 (``max_completion_tokens`` or ``max_tokens``); at the cap, output the meter still holds back is an input
 estimate that fell short, paid once. It does not follow redirects.
+
+It also owns the token reply's format (D88 (8)). The runner is always asked to stream with usage on every
+chunk. A caller that did not ask to stream gets one completion assembled from the chunks, tool calls
+included; one that did gets the chunks as they arrive (``TokenStream``), with only the usage it asked for.
 """
 
 import asyncio
@@ -14,7 +18,7 @@ import re
 import secrets
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -48,9 +52,14 @@ class TokenJob:
         input_rate: Decimal,
         output_rate: Decimal,
         text: bool = False,
+        caller_usage: bool = False,
+        caller_continuous_usage: bool = False,
     ) -> None:
         self.caller_streams = caller_streams
         self.text = text  # a text completion (/v1/completions), not a chat completion
+        # The caller's own stream_options: which of the usage the engine asks for it is to see.
+        self.caller_usage = caller_usage
+        self.caller_continuous_usage = caller_continuous_usage
         self.input_tokens = input_tokens
         self.output_chunk = output_chunk
         self.output_cap = output_cap
@@ -105,20 +114,28 @@ def prepare_token_request(request: Any) -> None:
     if rate is None or rate.unit != "tokens" or rate.components is None:
         return
     try:
-        body, streams, cap = _streaming_body(request._body)
+        body, caller, cap = _streaming_body(request._body)
     except ValueError as error:
         raise request._events.error("payment_refused", str(error)) from error
     request._body = body
     estimate = _input_estimate(body, request._max_context)
     request._tokens = TokenJob(
-        caller_streams=streams,
+        caller_streams=caller.streams,
         input_tokens=estimate,
         output_chunk=OUTPUT_CHUNK,
         output_cap=cap,
         input_rate=rate.components["input_tokens"],
         output_rate=rate.components["output_tokens"],
         text=urlsplit(request.url).path.endswith(COMPLETIONS_PATH),
+        caller_usage=caller.usage,
+        caller_continuous_usage=caller.continuous_usage,
     )
+
+
+def token_stream(request: Any) -> "TokenStream | None":
+    """The reader a token-priced reply passes through on its way to a caller as it arrives."""
+    job: TokenJob | None = request._tokens
+    return None if job is None else TokenStream(job)
 
 
 def start_funding(payment: Any | None) -> asyncio.Task[Any] | None:
@@ -187,7 +204,7 @@ async def finish_token_reply(request: Any, body: ReplyBody, content_type: str) -
     try:
         content, usage = _assemble(body.content, job)
     except ValueError as error:
-        raise request._events.error("runner_error", str(error)) from error
+        raise request._events.error("http", str(error)) from error
     request.usage = usage
     if job.caller_streams:
         return body, content_type
@@ -285,7 +302,15 @@ def _count_signed(job: TokenJob, counts: dict[str, int]) -> None:
     job.output_signed += counts["output"]
 
 
-def _streaming_body(raw: bytes) -> tuple[bytes, bool, int | None]:
+class _CallerStream(NamedTuple):
+    """What the caller's body asked of the stream, before the engine's own options replace it."""
+
+    streams: bool
+    usage: bool
+    continuous_usage: bool
+
+
+def _streaming_body(raw: bytes) -> tuple[bytes, _CallerStream, int | None]:
     try:
         payload = json.loads(raw, parse_float=Decimal)
     except json.JSONDecodeError as error:
@@ -297,10 +322,15 @@ def _streaming_body(raw: bytes) -> tuple[bytes, bool, int | None]:
     options = payload.get("stream_options")
     if not isinstance(options, dict):
         options = {}
+    caller = _CallerStream(
+        streams=streams,
+        usage=streams and options.get("include_usage") is True,
+        continuous_usage=streams and options.get("continuous_usage_stats") is True,
+    )
     options["include_usage"] = True
     options["continuous_usage_stats"] = True
     payload["stream_options"] = options
-    return dumps_exact(payload), streams, _output_cap(payload)
+    return dumps_exact(payload), caller, _output_cap(payload)
 
 
 def _output_cap(payload: dict[str, Any]) -> int | None:
@@ -325,16 +355,28 @@ def _input_estimate(body: bytes, max_context: int | None) -> int:
 def _assemble(raw: bytes, job: TokenJob) -> tuple[bytes, MeasuredUsage]:
     reply = _Reply()
     for event in raw.decode().split("\n\n"):
-        data = _event_data(event)
-        if data is None or data == "[DONE]":
-            continue
-        payload = json.loads(data)
-        if isinstance(payload, dict) and "error" in payload:
-            message = payload["error"]
-            text = message.get("message") if isinstance(message, dict) else None
-            raise ValueError(text or "the orchestrator stopped the token stream")
-        if isinstance(payload, dict):
+        payload = _chunk(_event_data(event))
+        if payload is not None:
             reply.read(payload)
+    measured, counts = _measured(reply, job)
+    return dumps_exact(reply.completion(job.text, counts)), measured
+
+
+def _chunk(data: str | None) -> dict[str, Any] | None:
+    """One event's completion chunk; ``None`` for the end marker or anything that is not a chunk. An error
+    event is a ``ValueError``: the orchestrator stopped the stream."""
+    if data is None or data == "[DONE]":
+        return None
+    payload = json.loads(data)
+    if isinstance(payload, dict) and "error" in payload:
+        message = payload["error"]
+        text = message.get("message") if isinstance(message, dict) else None
+        raise ValueError(text or "the orchestrator stopped the token stream")
+    return payload if isinstance(payload, dict) else None
+
+
+def _measured(reply: "_Reply", job: TokenJob) -> tuple[MeasuredUsage, dict[str, int]]:
+    """The job's measured usage from the last usage a stream reported, and the counts in OpenAI's shape."""
     usage = reply.usage
     if usage is None:
         raise ValueError("completion did not report token usage")
@@ -349,7 +391,57 @@ def _assemble(raw: bytes, job: TokenJob) -> tuple[bytes, MeasuredUsage]:
         metered_wei=metered,
     )
     counts = {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
-    return dumps_exact(reply.completion(job.text, counts)), measured
+    return measured, counts
+
+
+class TokenStream:
+    """A token-priced reply on its way to a caller that asked to stream, as it arrives (D88 (8)).
+
+    ``feed`` takes the runner's bytes as they come (an event or a UTF-8 character may be split anywhere)
+    and returns the whole events it completed, for the caller. Each is the runner's own, except the usage
+    the engine asked for and the caller did not: ``usage`` is taken off every chunk unless the caller set
+    ``continuous_usage_stats``, and the closing usage-only chunk is dropped unless it set
+    ``include_usage``. ``finish`` returns what is left and the job's measured usage; an error event, or a
+    stream that never reported usage, is a ``ValueError``, as a reply read whole is.
+    """
+
+    def __init__(self, job: TokenJob) -> None:
+        self._job = job
+        self._pending = b""
+        self._reply = _Reply()
+        self._error: str | None = None
+
+    def feed(self, data: bytes) -> bytes:
+        self._pending += data.replace(b"\r\n", b"\n") if b"\r" in data else data
+        *complete, self._pending = self._pending.split(b"\n\n")
+        return b"".join(self._relay(event) for event in complete)
+
+    def finish(self) -> tuple[bytes, MeasuredUsage]:
+        rest = self._relay(self._pending) if self._pending.strip() else b""
+        self._pending = b""
+        if self._error is not None:
+            raise ValueError(self._error)
+        measured, _ = _measured(self._reply, self._job)
+        return rest, measured
+
+    def _relay(self, event: bytes) -> bytes:
+        text = event.decode()
+        try:
+            payload = _chunk(_event_data(text))
+        except ValueError as error:
+            self._error = self._error or str(error)
+            return event + b"\n\n"
+        except json.JSONDecodeError:
+            return event + b"\n\n"
+        if payload is None:
+            return event + b"\n\n"
+        self._reply.read(payload)
+        if "usage" not in payload or self._job.caller_continuous_usage:
+            return event + b"\n\n"
+        if not payload.get("choices"):  # the closing usage chunk
+            return event + b"\n\n" if self._job.caller_usage else b""
+        shown = {name: value for name, value in payload.items() if name != "usage"}
+        return b"data: " + json.dumps(shown, ensure_ascii=False, separators=(",", ":")).encode() + b"\n\n"
 
 
 class _Reply:
@@ -362,6 +454,7 @@ class _Reply:
         self.reasoning: list[str] = []
         self.finish_reason: object = None
         self.usage: dict[str, Any] | None = None
+        self.tool_calls: dict[int, dict[str, Any]] = {}  # by the index each delta names
 
     def read(self, chunk: dict[str, Any]) -> None:
         for name in ("id", "created", "model", "system_fingerprint"):
@@ -374,6 +467,11 @@ class _Reply:
             if isinstance(delta, dict):  # a chat chunk
                 self._add(self.content, delta.get("content"))
                 self._add(self.reasoning, delta.get("reasoning_content", delta.get("reasoning")))
+                calls = delta.get("tool_calls")
+                if isinstance(calls, list):
+                    for call in calls:
+                        if isinstance(call, dict):
+                            self._add_call(call)
             self._add(self.content, choice.get("text"))  # a text completion chunk
             if choice.get("finish_reason") is not None:
                 self.finish_reason = choice["finish_reason"]
@@ -386,14 +484,45 @@ class _Reply:
         if isinstance(value, str):
             parts.append(value)
 
+    def _add_call(self, delta: dict[str, Any]) -> None:
+        """One tool call delta: its id, type and name come once, and its arguments in pieces."""
+        index = delta.get("index", len(self.tool_calls))
+        if not isinstance(index, int):
+            return
+        fresh: dict[str, Any] = {"id": None, "type": "function", "name": [], "arguments": []}
+        call = self.tool_calls.setdefault(index, fresh)
+        if isinstance(delta.get("id"), str):
+            call["id"] = delta["id"]
+        if isinstance(delta.get("type"), str):
+            call["type"] = delta["type"]
+        function = delta.get("function")
+        if isinstance(function, dict):
+            self._add(call["name"], function.get("name"))
+            self._add(call["arguments"], function.get("arguments"))
+
+    def _calls(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": call["id"],
+                "type": call["type"],
+                "function": {"name": "".join(call["name"]), "arguments": "".join(call["arguments"])},
+            }
+            for _, call in sorted(self.tool_calls.items())
+        ]
+
     def completion(self, text: bool, usage: dict[str, int]) -> dict[str, Any]:
         choice: dict[str, Any] = {"index": 0}
         if text:
             choice["text"] = "".join(self.content)
         else:
-            message: dict[str, Any] = {"role": "assistant", "content": "".join(self.content)}
+            # A reply that only calls tools has no content, which OpenAI writes as null.
+            said = "".join(self.content)
+            content = said if said or not self.tool_calls else None
+            message: dict[str, Any] = {"role": "assistant", "content": content}
             if self.reasoning:
                 message["reasoning_content"] = "".join(self.reasoning)
+            if self.tool_calls:
+                message["tool_calls"] = self._calls()
             choice["message"] = message
         choice["finish_reason"] = self.finish_reason
         kind = "text_completion" if text else "chat.completion"

@@ -59,13 +59,15 @@ from livepeer_builder.adapters.signer_failures import (
     unavailable_before_signing,
 )
 from livepeer_builder.adapters.token_funding import (
+    TokenStream,
     begin_funding,
     finish_token_reply,
     prepare_token_request,
     sign_token_payment,
     stop_funding,
+    token_stream,
 )
-from livepeer_builder.contracts import AttemptOutcome, CallTimings, NetworkRate, PaymentReason
+from livepeer_builder.contracts import AttemptOutcome, CallTimings, MeasuredUsage, NetworkRate, PaymentReason
 from livepeer_builder.errors import RunnerCallError
 from livepeer_builder.protocols import OnSigned
 from livepeer_builder.utils import BODY_LIMIT
@@ -213,7 +215,7 @@ class PaidRequest:
         except BaseException:
             await session.close()
             raise
-        return SdkRunnerStream(session, response, funding, self._events)
+        return SdkRunnerStream(session, response, funding, self._events, token_stream(self))
 
     def _session(self, timeout: aiohttp.ClientTimeout) -> aiohttp.ClientSession:
         session = aiohttp.ClientSession(timeout=timeout, auto_decompress=not self._return_http_errors)
@@ -416,17 +418,24 @@ class PaidRequest:
 
 
 class SdkRunnerStream:
+    """A runner's response as it arrives. A token-priced reply passes through its ``TokenStream``, which
+    takes off the usage the caller did not ask for; ``usage`` is the job's measured usage once the stream
+    ended, and a stream that ends with an error event or without usage fails, as a reply read whole does."""
+
     def __init__(
         self,
         session: aiohttp.ClientSession,
         response: aiohttp.ClientResponse,
         funding: asyncio.Task[Any] | None,
         events: PaymentEvents,
+        tokens: TokenStream | None = None,
     ) -> None:
         self._session = session
         self._response = response
         self._funding = funding
         self._events = events
+        self._tokens = tokens
+        self.usage: MeasuredUsage | None = None
 
     @property
     def status_code(self) -> int:
@@ -457,9 +466,20 @@ class SdkRunnerStream:
         return self._iterate()
 
     async def _iterate(self) -> AsyncIterator[bytes]:
+        tokens = self._tokens
         with translated(self._events, prefix="stream failed: "):
             async for chunk in self._response.content.iter_any():  # b"" ends the stream
-                yield chunk
+                relayed = chunk if tokens is None else tokens.feed(chunk)
+                if relayed:
+                    yield relayed
+        if tokens is None:
+            return
+        try:
+            rest, self.usage = tokens.finish()
+        except ValueError as error:
+            raise self._events.error("http", str(error)) from error
+        if rest:
+            yield rest
 
     async def aclose(self) -> None:
         try:

@@ -39,7 +39,7 @@ from livepeer_builder.contracts import (
 from livepeer_builder.contracts.http import response_content_type
 from livepeer_builder.errors import JobFailed, RunnerCallError
 from livepeer_builder.protocols import Clock, JobRepo, RunnerStream
-from livepeer_builder.services.failover import attempt_verdict, failure_kind, failure_of
+from livepeer_builder.services.failover import attempt_verdict, failure_kind, failure_of, stream_usage
 from livepeer_builder.utils import BODY_LIMIT, run_shielded
 
 _LOG = logging.getLogger(__name__)
@@ -394,6 +394,10 @@ class JobStream:
             )
             state: JobState = "succeeded"
             self._job = await self._finish(self._job, state, None, result, self._attempts)
+            usage = stream_usage(self._stream)
+            if usage is not None:  # a token-priced reply, measured as it passed (D88 (8))
+                await self._store.set_usage(self._job.id, usage)
+                self._job = self._job.model_copy(update={"usage": usage})
         else:
             paid = self._attempts[-1].payment_sent  # only the last attempt decides the state
             any_paid = any(attempt.payment_sent for attempt in self._attempts)  # earlier ones too

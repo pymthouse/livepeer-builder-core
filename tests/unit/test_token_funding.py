@@ -24,6 +24,7 @@ from livepeer_builder.adapters.token_funding import (
     PAYMENT,
     SEGMENT,
     TokenJob,
+    TokenStream,
     _fund,
     _has_pair,
     _meter,
@@ -492,7 +493,7 @@ async def test_a_call_that_is_not_token_priced_keeps_its_reply() -> None:
 
 async def test_a_stream_without_usage_is_a_runner_error() -> None:
     request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
-    with pytest.raises(RuntimeError, match="runner_error: completion did not report token usage"):
+    with pytest.raises(RuntimeError, match="http: completion did not report token usage"):
         await finish_token_reply(request, ReplyBody(b"data: {}\n\n"), "text/event-stream")
 
 
@@ -503,3 +504,149 @@ async def test_a_stream_without_usage_is_a_runner_error() -> None:
 )  # fmt: skip
 def test_a_runner_s_context_limit_is_a_positive_count(metadata: str | None, limit: int | None) -> None:
     assert context_limit(metadata) == limit
+
+
+# -- tool calls, and a reply relayed as it arrives (D88 (8)) ----------------------------------------------
+
+
+def sse(*chunks: object) -> bytes:
+    return b"".join(
+        b"data: " + (c if isinstance(c, bytes) else json.dumps(c).encode()) + b"\n\n" for c in chunks
+    )
+
+
+USAGE = {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15}
+HEAD = {"id": "chatcmpl-1", "created": 7, "model": "Qwen4-35B-A3B", "object": "chat.completion.chunk"}
+
+
+def delta(
+    delta: dict[str, Any], finish: str | None = None, usage: dict[str, int] | None = None
+) -> dict[str, Any]:
+    chunk: dict[str, Any] = {**HEAD, "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+    if usage is not None:
+        chunk["usage"] = usage
+    return chunk
+
+
+def call_delta(index: int, **fields: Any) -> dict[str, Any]:
+    return delta({"tool_calls": [{"index": index, **fields}]}, usage=USAGE)
+
+
+TOOL_STREAM = sse(
+    delta({"role": "assistant", "content": ""}, usage=USAGE),
+    call_delta(0, id="call_a", type="function", function={"name": "get_weather", "arguments": ""}),
+    call_delta(0, function={"arguments": '{"city": '}),
+    call_delta(1, id="call_b", type="function", function={"name": "get_time", "arguments": "{}"}),
+    call_delta(0, function={"arguments": '"Lisbon"}'}),
+    delta({}, finish="tool_calls", usage=USAGE),
+    {**HEAD, "choices": [], "usage": USAGE},
+    b"[DONE]",
+)
+
+
+async def test_a_non_streaming_caller_gets_the_model_s_tool_calls_whole() -> None:
+    request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
+    body, _ = await finish_token_reply(request, ReplyBody(TOOL_STREAM), "text/event-stream")
+    choice = json.loads(body.content)["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    message = choice["message"]
+    assert message["content"] is None  # only tool calls: OpenAI writes no content as null
+    assert [(c["id"], c["type"], c["function"]["name"]) for c in message["tool_calls"]] == [
+        ("call_a", "function", "get_weather"),
+        ("call_b", "function", "get_time"),
+    ]
+    assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"city": "Lisbon"}
+    assert request.usage.quantities == {"input_tokens": 12, "output_tokens": 3}
+
+
+async def test_text_beside_tool_calls_is_kept() -> None:
+    raw = sse(
+        delta({"content": "Checking."}), call_delta(0, id="c", function={"name": "f", "arguments": "{}"})
+    )
+    request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
+    body, _ = await finish_token_reply(request, ReplyBody(raw), "text/event-stream")
+    message = json.loads(body.content)["choices"][0]["message"]
+    assert message["content"] == "Checking."
+    assert message["tool_calls"][0]["function"] == {"name": "f", "arguments": "{}"}
+
+
+def relayed(stream: TokenStream, raw: bytes, piece: int) -> bytes:
+    """Feed ``raw`` in ``piece``-byte pieces, as a network delivers it, and collect what is relayed."""
+    out = b"".join(stream.feed(raw[at : at + piece]) for at in range(0, len(raw), piece))
+    rest, _ = stream.finish()
+    return out + rest
+
+
+def events_of(raw: bytes) -> list[str]:
+    return [event for event in raw.decode().split("\n\n") if event]
+
+
+@pytest.mark.parametrize("piece", [1, 7, 64, 100_000])
+def test_the_relay_hands_on_whole_events_however_the_bytes_arrive(piece: int) -> None:
+    text = sse(delta({"content": "olá ✓"}, usage=USAGE), delta({}, finish="stop", usage=USAGE), b"[DONE]")
+    stream = TokenStream(job(caller_streams=True))
+    out = relayed(stream, text, piece)
+    shown = [json.loads(e[6:]) for e in events_of(out) if e != "data: [DONE]"]
+    assert [c["choices"][0]["delta"].get("content") for c in shown] == ["olá ✓", None]
+    assert events_of(out)[-1] == "data: [DONE]"
+
+
+def test_usage_the_caller_did_not_ask_for_is_taken_off() -> None:
+    out = relayed(TokenStream(job(caller_streams=True)), TOOL_STREAM, 13)
+    chunks = [json.loads(e[6:]) for e in events_of(out) if e != "data: [DONE]"]
+    assert all("usage" not in chunk for chunk in chunks)
+    assert all(chunk["choices"] for chunk in chunks)  # no closing usage-only chunk
+
+
+def test_include_usage_keeps_only_the_closing_usage_chunk() -> None:
+    stream = TokenStream(job(caller_streams=True, caller_usage=True))
+    chunks = [json.loads(e[6:]) for e in events_of(relayed(stream, TOOL_STREAM, 13)) if e != "data: [DONE]"]
+    assert [chunk.get("usage") for chunk in chunks if chunk["choices"]] == [None] * 6
+    assert chunks[-1] == {**HEAD, "choices": [], "usage": USAGE}
+
+
+def test_continuous_usage_stats_relays_the_runner_s_events_unchanged() -> None:
+    stream = TokenStream(job(caller_streams=True, caller_usage=True, caller_continuous_usage=True))
+    assert relayed(stream, TOOL_STREAM, 5) == TOOL_STREAM
+
+
+def test_the_relayed_stream_measures_the_job_s_usage() -> None:
+    stream = TokenStream(job(caller_streams=True))
+    stream.feed(TOOL_STREAM)
+    rest, measured = stream.finish()
+    assert rest == b""
+    assert measured.quantities == {"input_tokens": 12, "output_tokens": 3}
+    assert measured.metered_wei == Decimal(12 * 1 + 3 * 2)
+
+
+def test_an_event_without_its_closing_blank_line_is_still_relayed_and_read() -> None:
+    stream = TokenStream(job(caller_streams=True, caller_usage=True))
+    tail = b'data: {"choices":[],"usage":' + json.dumps(USAGE).encode() + b"}"
+    assert stream.feed(tail) == b""
+    rest, measured = stream.finish()
+    assert rest == tail + b"\n\n"
+    assert measured.quantities["output_tokens"] == 3
+
+
+def test_an_error_event_reaches_the_caller_and_fails_the_job() -> None:
+    stream = TokenStream(job(caller_streams=True))
+    error = sse({"error": {"message": "the orchestrator ran out of credit"}})
+    assert stream.feed(sse(delta({"content": "a"}, usage=USAGE)) + error).endswith(error)
+    with pytest.raises(ValueError, match="ran out of credit"):
+        stream.finish()
+
+
+def test_a_relayed_stream_without_usage_fails_the_job() -> None:
+    stream = TokenStream(job(caller_streams=True))
+    stream.feed(sse(delta({"content": "a"}), b"[DONE]"))
+    with pytest.raises(ValueError, match="did not report token usage"):
+        stream.finish()
+
+
+def test_the_caller_s_own_stream_options_are_remembered_and_the_engine_s_sent() -> None:
+    raw = json.dumps({"stream": True, "stream_options": {"include_usage": True}}).encode()
+    body, caller, _ = _streaming_body(raw)
+    assert (caller.streams, caller.usage, caller.continuous_usage) == (True, True, False)
+    assert json.loads(body)["stream_options"] == {"include_usage": True, "continuous_usage_stats": True}
+    _, quiet, _ = _streaming_body(json.dumps({"stream_options": {"include_usage": True}}).encode())
+    assert (quiet.streams, quiet.usage) == (False, False)  # stream_options without stream: true is moot

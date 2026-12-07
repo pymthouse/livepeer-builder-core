@@ -7,7 +7,7 @@ sent with thinking off, because a thinking model otherwise answers with an empty
 """
 
 import json
-from typing import Final, Literal
+from typing import Final, Literal, NamedTuple
 
 from pydantic import Field, model_validator
 
@@ -78,7 +78,15 @@ class OpenAIModelList(Contract):
     data: list[OpenAIModel]
 
 
-def openai_job(apps: OpenAIApps, path: OpenAIPath, raw: bytes) -> JobRequest:
+class OpenAICall(NamedTuple):
+    """The job one OpenAI request runs, and whether its caller asked to stream (``stream: true``): a
+    streamed call is answered as the runner's events arrive, any other with the whole reply."""
+
+    job: JobRequest
+    streams: bool
+
+
+def openai_job(apps: OpenAIApps, path: OpenAIPath, raw: bytes) -> OpenAICall:
     """The job one OpenAI request runs, on the app its model names. A body that is not a JSON object, or
     one without the model the map needs, is a ``ValueError``; a model the map does not name is
     ``UnknownModel``."""
@@ -99,4 +107,5 @@ def openai_job(apps: OpenAIApps, path: OpenAIPath, raw: bytes) -> JobRequest:
         if THINKING not in options:
             payload["chat_template_kwargs"] = {**options, THINKING: False}
             body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()
-    return JobRequest(app=app, path=path, raw_body=body, content_type="application/json", model=model)
+    job = JobRequest(app=app, path=path, raw_body=body, content_type="application/json", model=model)
+    return OpenAICall(job=job, streams=payload.get("stream") is True)

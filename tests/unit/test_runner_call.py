@@ -570,3 +570,43 @@ async def test_a_token_priced_call_streams_signs_token_counts_and_answers_one_co
     assert reply.usage is not None
     assert reply.usage.quantities == {"input_tokens": 3, "output_tokens": 2}
     assert reply.usage.metered_wei == Decimal(3 * 1 + 2 * 2)
+
+
+def _token_runner(net: Net):  # type: ignore[no-untyped-def]
+    prices = {"input_tokens": Decimal(1), "output_tokens": Decimal(2)}
+    info = PriceInfo(price=Decimal(2), currency="wei", unit="tokens", prices=prices)
+    return net.runner().model_copy(update={"price_info": info})
+
+
+async def test_a_token_priced_stream_relays_the_events_and_measures_the_call(net: Net) -> None:
+    """D88 (8): a caller that streams gets the runner's events as they come, without the usage the engine
+    asked for, and the stream measures the call's usage once it ended."""
+    net.replies = [Reply(chunks=(TOKEN_STREAM[:50], TOKEN_STREAM[50:]), content_type="text/event-stream")]
+    body = b'{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":8,"stream":true}'
+    request = JobRequest(app=APP, path="/v1/chat/completions", raw_body=body, content_type="application/json")
+    stream = await SdkRunnerTransport(net.url).open(_token_runner(net), request, "lpg_k")
+    relayed = b"".join([chunk async for chunk in stream])
+    await stream.aclose()
+    events = [json.loads(e[6:]) for e in relayed.decode().split("\n\n") if e and e != "data: [DONE]"]
+    assert [event["choices"][0]["delta"].get("content") for event in events] == ["hi", None]
+    assert all("usage" not in event for event in events)
+    assert relayed.endswith(b"data: [DONE]\n\n")
+    assert stream.usage is not None
+    assert stream.usage.quantities == {"input_tokens": 3, "output_tokens": 2}
+
+
+async def test_a_token_priced_stream_without_usage_fails_at_its_end(net: Net) -> None:
+    net.replies = [
+        Reply(
+            chunks=(b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',), content_type="text/event-stream"
+        )
+    ]
+    body = b'{"model":"m","messages":[],"stream":true}'
+    request = JobRequest(app=APP, path="/v1/chat/completions", raw_body=body, content_type="application/json")
+    stream = await SdkRunnerTransport(net.url).open(_token_runner(net), request, "lpg_k")
+    with pytest.raises(RunnerCallError, match="did not report token usage") as failed:
+        async for _ in stream:
+            pass
+    await stream.aclose()
+    assert failed.value.payment_sent
+    assert stream.usage is None

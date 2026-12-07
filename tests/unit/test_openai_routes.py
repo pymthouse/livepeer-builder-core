@@ -34,7 +34,7 @@ from livepeer_builder.contracts.openai import (
     openai_job,
 )
 from livepeer_builder.http import create_app
-from livepeer_builder.testing import ScriptedStreamTransport
+from livepeer_builder.testing import ScriptedStreamTransport, StreamScript
 from tests.conftest import EngineFactory
 
 APP = "example/echo"  # the app of the default test runner
@@ -80,7 +80,7 @@ async def api(
 
 
 def test_a_chat_request_that_says_nothing_of_thinking_is_sent_with_thinking_off() -> None:
-    job = openai_job(ONE, CHAT_PATH, json.dumps(CHAT).encode())
+    job = openai_job(ONE, CHAT_PATH, json.dumps(CHAT).encode()).job
     assert (job.app, job.path, job.content_type, job.model) == (
         APP,
         CHAT_PATH,
@@ -94,19 +94,19 @@ def test_a_chat_request_that_says_nothing_of_thinking_is_sent_with_thinking_off(
 @pytest.mark.parametrize("thinking", [True, False])
 def test_a_chat_request_that_sets_thinking_is_sent_as_written(thinking: bool) -> None:
     raw = json.dumps({**CHAT, "chat_template_kwargs": {"enable_thinking": thinking}}).encode()
-    assert openai_job(ONE, CHAT_PATH, raw).raw_body == raw
+    assert openai_job(ONE, CHAT_PATH, raw).job.raw_body == raw
 
 
 def test_other_chat_template_options_are_kept_beside_thinking_off() -> None:
     raw = json.dumps({**CHAT, "chat_template_kwargs": {"custom": 1}}).encode()
-    body = openai_job(ONE, CHAT_PATH, raw).raw_body
+    body = openai_job(ONE, CHAT_PATH, raw).job.raw_body
     assert body is not None
     assert json.loads(body)["chat_template_kwargs"] == {"custom": 1, "enable_thinking": False}
 
 
 def test_a_completions_request_is_sent_byte_for_byte() -> None:
     raw = b'{"model": "Qwen4-35B-A3B", "prompt": "The capital of France is", "max_tokens": 4}'
-    job = openai_job(ONE, COMPLETIONS_PATH, raw)
+    job = openai_job(ONE, COMPLETIONS_PATH, raw).job
     assert (job.path, job.raw_body) == (COMPLETIONS_PATH, raw)
 
 
@@ -123,7 +123,7 @@ def test_chat_template_options_that_are_not_an_object_are_refused() -> None:
 
 @pytest.mark.parametrize("model", [None, 3, ""])
 def test_a_model_that_is_not_text_names_no_model(model: object) -> None:
-    assert openai_job(ONE, COMPLETIONS_PATH, json.dumps({"model": model}).encode()).model is None
+    assert openai_job(ONE, COMPLETIONS_PATH, json.dumps({"model": model}).encode()).job.model is None
 
 
 # -- the routes ------------------------------------------------------------------------------------------
@@ -197,19 +197,57 @@ async def test_a_token_reply_s_measured_usage_is_kept_on_the_job(
     assert job["usage"]["source"] == "engine_meter"
 
 
+async def test_a_streamed_call_is_answered_as_the_runner_s_events_arrive(
+    api: tuple[httpx.AsyncClient, dict], transport: ScriptedStreamTransport
+) -> None:
+    client, headers = api
+    usage = MeasuredUsage(
+        quantities={"input_tokens": 12, "output_tokens": 3},
+        source="engine_meter",
+        reported_at=datetime.now(UTC),
+        metered_wei=Decimal(18),
+    )
+    events = [
+        b'data: {"choices":[{"delta":{"content":"he"}}]}\n\n',
+        b'data: {"choices":[{"delta":{"content":"y"}}]}\n\n',
+    ]
+    transport.opens = [StreamScript(events=[*events, b"data: [DONE]\n\n"], usage=usage)]
+    async with client.stream("POST", CHAT_PATH, json={**CHAT, "stream": True}, headers=headers) as answer:
+        assert answer.status_code == 200
+        assert answer.headers["content-type"].startswith("text/event-stream")
+        job_id = answer.headers["livepeer-job-id"]
+        body = b"".join([chunk async for chunk in answer.aiter_bytes()])
+    assert body == b"".join(events) + b"data: [DONE]\n\n"
+    assert transport.steps == []  # nothing was read whole
+    job = (await client.get(f"/v1/jobs/{job_id}", headers=headers)).json()
+    assert job["state"] == "succeeded"
+    assert job["usage"]["quantities"] == {"input_tokens": 12, "output_tokens": 3}
+
+
+async def test_a_call_that_does_not_stream_is_answered_whole(
+    api: tuple[httpx.AsyncClient, dict], transport: ScriptedStreamTransport
+) -> None:
+    client, headers = api
+    sent: Sent = []
+    transport.steps = [answering(sent, b'{"object":"chat.completion"}')]
+    answer = await client.post(CHAT_PATH, json={**CHAT, "stream": False}, headers=headers)
+    assert answer.content == b'{"object":"chat.completion"}'
+    assert transport.opens == [] and transport.streams == []
+
+
 # -- which app a model runs on -----------------------------------------------------------------------
 
 
 def test_the_map_runs_each_model_on_its_app_and_sends_the_name_unchanged() -> None:
     raw = json.dumps(CHAT).encode()
-    job = openai_job(MAPPED, COMPLETIONS_PATH, raw)
+    job = openai_job(MAPPED, COMPLETIONS_PATH, raw).job
     assert (job.app, job.model, job.raw_body) == (APP, "Qwen4-35B-A3B", raw)
 
 
 def test_a_model_the_map_does_not_name_is_unknown_and_one_app_takes_any_model() -> None:
     with pytest.raises(UnknownModel, match="'gpt-4o' is not offered here"):
         openai_job(MAPPED, CHAT_PATH, json.dumps({**CHAT, "model": "gpt-4o"}).encode())
-    assert openai_job(ONE, CHAT_PATH, json.dumps({**CHAT, "model": "gpt-4o"}).encode()).app == APP
+    assert openai_job(ONE, CHAT_PATH, json.dumps({**CHAT, "model": "gpt-4o"}).encode()).job.app == APP
 
 
 @pytest.mark.parametrize("body", [{"prompt": "hi"}, {"model": "", "prompt": "hi"}, {"model": 3}])
