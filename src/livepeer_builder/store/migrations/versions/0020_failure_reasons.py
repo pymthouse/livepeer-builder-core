@@ -28,7 +28,7 @@ down_revision: str | None = "0019"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-REASONS_SINCE_0017 = frozenset({"restart", "final_save_failed", "queue_expired"})
+REASONS_SINCE_0019 = frozenset({"restart", "final_save_failed", "queue_expired"})
 _PAGE = 500  # jobs read at a time while their failures are rewritten
 
 
@@ -54,4 +54,4 @@ def downgrade() -> None:
 
 
 def _has_new_reason(failure: Any) -> bool:
-    return isinstance(failure, dict) and failure.get("reason") in REASONS_SINCE_0017
+    return isinstance(failure, dict) and failure.get("reason") in REASONS_SINCE_0019

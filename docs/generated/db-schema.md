@@ -140,17 +140,6 @@ erDiagram
         text secret_ref
         datetime registered_at
     }
-    lpb_usage_events {
-        string id PK
-        string kind
-        string job_id FK
-        integer revision
-        json figures
-        datetime created_at
-        integer attempts
-        datetime next_attempt_at
-        datetime sent_at
-        string parked
     lpb_sessions {
         string id PK
         string job_id FK
@@ -167,6 +156,18 @@ erDiagram
         datetime created_at
         datetime opened_at
         datetime closed_at
+    }
+    lpb_usage_events {
+        string id PK
+        string kind
+        string job_id FK
+        integer revision
+        json figures
+        datetime created_at
+        integer attempts
+        datetime next_attempt_at
+        datetime sent_at
+        string parked
     }
     lpb_usage_rows {
         string id PK
@@ -192,8 +193,8 @@ erDiagram
     }
     lpb_attempts ||--o{ lpb_payment_sessions : "attempt_number, job_id"
     lpb_jobs ||--o{ lpb_attempts : "job_id"
-    lpb_jobs ||--o{ lpb_usage_events : "job_id"
     lpb_jobs ||--o{ lpb_sessions : "job_id"
+    lpb_jobs ||--o{ lpb_usage_events : "job_id"
     lpb_jobs ||--o| lpb_cost_projections : "job_id"
     lpb_jobs ||--o| lpb_job_requests : "job_id"
     lpb_jobs ||--o| lpb_job_results : "job_id"
@@ -393,25 +394,6 @@ Indexes:
 | `secret_ref` | TEXT | no |  |
 | `registered_at` | DATETIME | no |  |
 
-## `lpb_usage_events`
-
-| Column | Type | Null | Key |
-| --- | --- | --- | --- |
-| `id` | VARCHAR(64) | no | PK |
-| `kind` | VARCHAR(16) | no |  |
-| `job_id` | VARCHAR(36) | no | FK |
-| `revision` | INTEGER | no |  |
-| `figures` | JSON | yes |  |
-| `created_at` | DATETIME | no |  |
-| `attempts` | INTEGER | no |  |
-| `next_attempt_at` | DATETIME | yes |  |
-| `sent_at` | DATETIME | yes |  |
-| `parked` | VARCHAR(64) | yes |  |
-
-Indexes:
-
-- `lpb_usage_events_due` (sent_at, parked, created_at)
-- `lpb_usage_events_job` (job_id)
 ## `lpb_sessions`
 
 | Column | Type | Null | Key |
@@ -436,6 +418,26 @@ Indexes:
 
 - `lpb_sessions_owner` (tenant_id, actor_id, created_at)
 - `lpb_sessions_state` (state)
+
+## `lpb_usage_events`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(64) | no | PK |
+| `kind` | VARCHAR(16) | no |  |
+| `job_id` | VARCHAR(36) | no | FK |
+| `revision` | INTEGER | no |  |
+| `figures` | JSON | yes |  |
+| `created_at` | DATETIME | no |  |
+| `attempts` | INTEGER | no |  |
+| `next_attempt_at` | DATETIME | yes |  |
+| `sent_at` | DATETIME | yes |  |
+| `parked` | VARCHAR(64) | yes |  |
+
+Indexes:
+
+- `lpb_usage_events_due` (sent_at, parked, created_at)
+- `lpb_usage_events_job` (job_id)
 
 ## `lpb_usage_rows`
 

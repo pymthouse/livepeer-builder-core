@@ -76,7 +76,6 @@ class EngineSettings(UsageEventSettings, OpenAISettings):  # config/events.py, c
     # uses a clearinghouse) or "clearinghouse" (never runs jobs); the settings below must agree with it.
     role: Role = "both"
 
-    # persistence
     database_url: str = DEFAULT_DATABASE_URL  # durable by default; there is no silent in-memory store
     auto_migrate: bool = True  # production can set False and run `lpb migrate` explicitly
     retention_jobs_days: int | None = Field(default=None, ge=1)  # None keeps completed jobs forever
@@ -85,7 +84,6 @@ class EngineSettings(UsageEventSettings, OpenAISettings):  # config/events.py, c
     retention_results_days: int | None = Field(default=7, ge=1)
     retention_interval_s: float = Field(default=6 * 3600, gt=0)  # how often the retention purge runs
 
-    # network
     signer_url: str | None = None
     # GET this URL for livepeer/node's /discovery contract (D63); there is no built-in list. start() checks
     # it, so a command that builds an engine and never starts it needs none (#154, require_discovery_url).

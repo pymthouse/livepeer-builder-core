@@ -131,7 +131,7 @@ def _install_error_handlers(app: FastAPI, engine: WorkApi | ClearinghouseApi) ->
     """Every engine error is answered as its problem (``problems.describe``), the MCP adapter's too."""
     install_unprocessable_handler(app)
 
-    def answer(_: Request, exc: Exception) -> Response:
+    def answer(request: Request, exc: Exception) -> Response:
         problem = describe(exc) if isinstance(exc, EngineError) else None
         if problem is None:  # registered for EngineError only; kept for the type checker
             raise exc
@@ -150,8 +150,11 @@ def _install_error_handlers(app: FastAPI, engine: WorkApi | ClearinghouseApi) ->
                 "an engine error reached a route",
                 extra={"event": "http.engine_error", "error_type": type(exc).__name__, "error": str(exc)},
             )
+        body = problem.body
+        if request.url.path in ("/v1/chat/completions", "/v1/completions"):
+            body["error"] = problem.detail
         return JSONResponse(
-            problem.body, problem.status, headers=headers or None, media_type=PROBLEM_CONTENT_TYPE
+            body, problem.status, headers=headers or None, media_type=PROBLEM_CONTENT_TYPE
         )
 
     app.add_exception_handler(EngineError, answer)

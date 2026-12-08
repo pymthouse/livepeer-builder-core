@@ -176,6 +176,7 @@ classDiagram
     class UsageEventSink {
         <<interface>>
         +async send(events) None
+    }
     class SessionRepo {
         <<interface>>
         +async create_session(session) None

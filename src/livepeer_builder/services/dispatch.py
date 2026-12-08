@@ -2,12 +2,8 @@
 the job's end (D52 to D55). ``JobService`` runs an immediate job and opens a stream through it, and the
 async worker runs a queued job through it (ISS-26), so the money rules are in one place.
 
-Rules this module enforces (docs/contracts/engine.md#behavior-the-contract-fixes):
-1. Fail over when another runner can do what this one did not, and only to another orchestrator after
-   a payment (services/failover.py, D52). A paid failure that may have run the work, or whose payment is
-   unknown, is ``uncertain``; one that ran, or is about the request, is ``failed``.
-3. An attempt row is written *before* the call and updated after it. Paid-but-unknown is
-   ``uncertain``, never ``failed``.
+Failover and payment evidence follow D52-D55 (docs/contracts/engine.md).
+Each attempt is recorded before the call. An unknown payment leaves the job uncertain.
 4. The allocation is checked before any payment.
 6. Opening a stream is bounded by ``first_byte_timeout_s`` and the job's ``timeout_s`` (D35). The
    transport enforces it and keeps the payment evidence; the engine's backstop catches a transport

@@ -28,8 +28,8 @@ down_revision: str | None = "0020"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-OUTCOMES_SINCE_0018 = frozenset({"not_connected"})
-REASONS_SINCE_0018 = frozenset({"not_connected"})
+OUTCOMES_SINCE_0020 = frozenset({"not_connected"})
+REASONS_SINCE_0020 = frozenset({"not_connected"})
 _PAGE = 500  # jobs read at a time while their failures are rewritten
 
 
@@ -39,7 +39,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     attempts = sa.table("lpb_attempts", sa.column("outcome", sa.String))
-    new_outcome = attempts.c.outcome.in_(sorted(OUTCOMES_SINCE_0018))
+    new_outcome = attempts.c.outcome.in_(sorted(OUTCOMES_SINCE_0020))
     op.execute(sa.update(attempts).where(new_outcome).values(outcome="unreachable"))
     jobs = sa.table("lpb_jobs", sa.column("id", sa.String), sa.column("failure", sa.JSON))
     bind = op.get_bind()
@@ -58,4 +58,4 @@ def downgrade() -> None:
 
 
 def _not_connected(failure: Any) -> bool:
-    return isinstance(failure, dict) and failure.get("reason") in REASONS_SINCE_0018
+    return isinstance(failure, dict) and failure.get("reason") in REASONS_SINCE_0020

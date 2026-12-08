@@ -8,8 +8,7 @@ An allocation is allotted from its tenant's grant, and a tenant's id is its gran
 command takes a separate grant id. Every command names the tenant it acts on to the access policy, so a
 tenant admin is confined to its own tenant there, before any lookup or provider call.
 
-Every provider write that moves money carries an idempotency key derived from
-(engine_id, operation, step), so a retried command never applies twice.
+Provider writes use (engine_id, operation, step) for idempotency.
 """
 
 from contextlib import suppress
