@@ -153,9 +153,7 @@ def _install_error_handlers(app: FastAPI, engine: WorkApi | ClearinghouseApi) ->
         body = problem.body
         if request.url.path in ("/v1/chat/completions", "/v1/completions"):
             body["error"] = problem.detail
-        return JSONResponse(
-            body, problem.status, headers=headers or None, media_type=PROBLEM_CONTENT_TYPE
-        )
+        return JSONResponse(body, problem.status, headers=headers or None, media_type=PROBLEM_CONTENT_TYPE)
 
     app.add_exception_handler(EngineError, answer)
 
