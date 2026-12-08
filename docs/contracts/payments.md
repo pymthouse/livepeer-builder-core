@@ -612,24 +612,57 @@ checks stop that:
   status at the provider, stores it, and then reads the allocation back at the provider
   (`read_allocation`: `GET /v1/allocations/{id}` at Batteries, the actor's allocation route through a
   clearinghouse). When the provider reports the other of the two statuses, another status command
-  reached it later: the command stores the provider's status and reads again. Its write always comes
-  before its read, so the command that writes the record last has read the provider after that write
-  and found what it wrote. Whichever command the provider took last, the stored status ends as the
-  provider's: in the engine's record and, through a clearinghouse, in the clearinghouse's own.
+  reached it later: the command stores the provider's status and reads again, three reads at most.
+
+  With two status commands on one actor at the same moment, the stored status ends as the
+  provider's, whichever of the two the provider took last: in the engine's record and, through a
+  clearinghouse, in the clearinghouse's own. A command's write comes before its read. The command
+  the provider took last reads back the status it set. The other one reads the provider either
+  before that command reached it, and then its one write came before that command's, or after, and
+  then it stores that command's status. More commands than two end the same way up to the limit
+  below.
 
   | The read-back | The command stores |
   | --- | --- |
   | reports the status the command set | Nothing more. This is the ordinary command: one read |
-  | reports the other of `active` and `paused` | The provider's status, and the provider is read again: three reads at most |
+  | reports the other of `active` and `paused` | The provider's status. After the first and the second read the provider is read again. What the third read reports is stored and not read again (the limit below) |
   | reports `exhausted`, `revoked` or anything else | Nothing more: the report is not stored. `revoked` is a revoke's to store, with the key it deletes, and the engine's record does not follow an allocation that the provider calls `exhausted` because it has nothing left |
   | fails: the provider is down or answers an error, or a clearinghouse could not read its own provider | Nothing more. The provider took the status, so the command is done and is not failed for the read. The failure is logged (`payments.status_read_back_failed`) and the read is not tried again, so after that one command the two statuses can still end opposite: send the status again |
   | is not made, because the actor was revoked before the command's write | Nothing |
 
+  **The limit: what the third read reports is stored and not checked.** A read of the provider is
+  out of date once another status command reaches the provider. A command stores what a read
+  reports whenever that is the other status than it stored last, over whatever was written
+  meanwhile, the status of a command that has finished included. After its first and its second
+  read the command reads the provider again, and that read puts the record right. After its third
+  it does not. So five or more status commands on one actor at the same moment can leave the stored
+  status the opposite of the provider's. Each of one command's three reads has to report the other
+  status than that command stored last, which takes another command at the provider before each of
+  them, and one more command has to finish while the third read is on its way back: the third
+  read's status is then stored over that command's.
+
+  Each of those commands answers 200 with the row as it is stored then, and nothing is logged. What
+  an operator sees afterwards is an actor whose record says `active` while the provider holds its
+  allocation `paused`, or the reverse. Payments follow the provider
+  ([who answers what](#who-answers-what)): the jobs of an actor that reads `active` are refused
+  (`payment` / `not_authorized`), or an actor that reads `paused` still pays. The actor's
+  allocation route answers both statuses, the record's in `status` and the provider's in
+  `allowance.status` ([allowance](#allowance)). They stay opposite until the next status command
+  on that actor. **What to do:** send the status again. That command sets it at the provider and
+  reads the provider back. Closing the limit needs a version on the actor's row that the write of a
+  read's status is conditional on, so that a row written since the provider was read is left as it
+  is: a migration, and a change for supplied stores. It is not built
+  (`tests/unit/test_status_read_back.py`).
+
   **The answer is the actor's row as it is stored when the command ends,** on every row of the table:
   the command reads the row once more after its last read of the provider and answers with that,
   never with one of its own writes. Another command can finish while a read of the provider is on
-  its way back, and what that read reports is never written over it. So a pause that an activate
-  overtook answers `active`, wherever the activate landed; a rotation that finished meanwhile is in
+  its way back. A read that reports the status this command stored last writes nothing, and that
+  command's row stays. A read that reports the other status is stored over that command's status:
+  this command's next read of the provider then puts the status right, except after its third
+  read, which has no next (the limit above), and when the next read fails. So a pause that an
+  activate overtook answers `active`, wherever the activate landed; a rotation that finished
+  meanwhile is in
   the answer with its key and its secret reference; and a revoke that finished at any point after
   the command read the actor is 404, as for an actor that has no allocation, and so is an actor
   revoked and allotted again by then. The same holds for a supplied store without the conditional
@@ -671,12 +704,12 @@ checks stop that:
   no database stores, is deleted from the store again, and the allotment or the rotation fails with
   nothing noted and no actor written. That is no refusal: the provider has minted the key, so the
   command's reference stays held. The error is `SecretReferenceNotKept` (exported from
-  `livepeer_builder`), and over REST it is HTTP 500 with a JSON body in the shape of the service's
-  other errors: `{"error": ..., "code": "secret_reference_not_kept"}`. `error` is the error's own
-  text, which says what was done and what to do next, and quotes no reference and no id; the service
-  logs it at ERROR (`payments.secret_reference_not_kept`). The error has a kind of its own for that
-  body: an error no handler answers is the bare text `Internal Server Error`, and a caller over REST
-  would read none of what to do next (Mike, 1 December 2026). An error a supplied store raises itself
+  `livepeer_builder`), and over REST it is HTTP 500 with a problem in the shape of the service's
+  other errors ([engine.md](engine.md#problems)): code `secret_reference_not_kept`, and `detail` is the
+  error's own text, which says what was done and what to do next, and quotes no reference and no id; the service
+  logs it at ERROR (`payments.secret_reference_not_kept`). The error has a code of its own for that
+  body: an error the engine does not name is answered `internal`, with none of its words, and a caller
+  over REST would read none of what to do next (Mike, 1 December 2026; ISS-29). An error a supplied store raises itself
   is still that bare 500. What follows depends on the provider, and the error says which. Batteries replays
   the key to a repeat, so the same `operation_ref` finishes once the store returns text. A payment
   clearinghouse handed the key over once, so there the key is lost and no repeat of that reference
@@ -689,6 +722,21 @@ checks stop that:
   under a reference nothing names. A key
   handed to an enterprise's engine goes into no store: the actor then holds a receipt in place of a
   store handle, and `credential_custody` says which it is ([payment keys](#payment-keys)).
+- **A reference names one secret, for good (#158).** Every `put` of a `SecretStore` returns a
+  reference that no earlier `put` returned: for the same name too, and whether or not the earlier
+  secret was deleted since. The engine deletes a secret by its reference (the key a rotation
+  replaced, the copy of a command that lost to another, the copy of a resume that is refused), and a
+  command's record may name a reference long after its secret was stored. A supplied store that
+  keeps one reference for an actor's name, one path for an actor, is not supported. Each of its
+  `put`s writes over the secret the actor's row names, before the row moves, and a command that
+  then deletes its own copy deletes the secret of the key the actor holds: the row names a secret
+  the store no longer has, and the engine cannot read the actor's key until it is rotated. No delete
+  can tell whose secret such a reference names. The built-in stores return a new reference for
+  every `put` (`tests/unit/test_adapter_edges.py`). Some of the engine's deletes first check that
+  the reference is not the one the actor's row holds: a refused resume's, the copy of an allotment
+  that shares its key, the secret of the key a rotation replaced. The checks stay, as protection of
+  the row. Not every delete makes one, and they do not make a store that returns a reference twice
+  safe.
 - **Which grant.** The tenant's: a tenant's id is its grant's id ([Tenants](#tenants)), and no request
   names a grant. Before #165 the request named it, or the grant of the caller's own allocation was used;
   the caller's allocation chooses nothing now. Batteries still applies `grants.fund` to every grant on the
@@ -918,6 +966,18 @@ left unfinished; a replay of a finished command is not a resume.
   the tag (#158). Before, it failed its page on every resume: the tagged grant on that page was never
   found, and the search never recorded a cursor past it. The id of the grant the search takes is
   checked then, as a new grant's is, before a record or a path names it.
+  A grant's `name` and `status` are held to the same on every read that passes them on (#158): the
+  tenant list, the wallet report, a tenant's own grant and the read-back of a new one. One with a lone
+  surrogate is the same `ProviderError`; before, the name reached the JSON answer of the tenant list,
+  which could not hold it, a bare 500. One such grant, by its id, its name or its status, fails the
+  whole tenant list and the whole wallet report with that 502, and is not left out of them (Mike,
+  2 December 2026): a list with a grant missing would add up to less than the wallet holds and say
+  nothing of it. Only the page a resumed onboarding searches reads past such a grant. An
+  allocation's `status` is held to it too, since `GET /v1/allowance` and an actor's read pass it on,
+  and so are the `chain_id`, `contract_address` and `sender` of an escrow account on the wallet report.
+  A grant's or an allocation's `currency` is read as text before it names the amount the engine
+  reads (`total_usd`, `allocated_usd`): the error for an amount it cannot read names that key, and a
+  currency with a lone surrogate was in an error no JSON answer could hold.
   **An id the engine keeps** has to fit its records as well: a new key's `allocation_id` and `id`, and
   the `id` of a tenant's grant, are each at most 200 characters, with no NUL. A key or a grant with any
   other id is the same `ProviderError` ("an allocation id the engine cannot store"), whoever answered it:
@@ -929,9 +989,12 @@ left unfinished; a replay of a finished command is not a resume.
   and not in a log line or the command's record. A new grant with such an id is not read back from
   Batteries either (#158), so the id is in no path and the answer is this 502. Before, it was read
   back, and when that read failed the engine's 503 carried the provider's words for the failure: a 404
-  that named the grant it was asked for put the id in the answer a caller read. A new grant whose id
-  the engine keeps is read back as before, and when that read fails the 503 names the grant by its id
-  and carries the provider's words. What follows when a payment clearinghouse answered it
+  that named the grant it was asked for put the id in the answer a caller read. So is a new grant
+  whose id the engine keeps and no route of it can name a grant by, `a/b` or `..` for two (#158): it is
+  no tenant, it is not read back, and the answer is the 502 a resumed onboarding gives for such a
+  grant, with no id in it. A new grant whose id the engine keeps and a route can name is read back as
+  before, and when that read fails the 503 names the grant by its id and carries the provider's
+  words. What follows when a payment clearinghouse answered it
   is under [the key an enterprise's engine is handed](#the-key-an-enterprises-engine-is-handed).
   **A grant's id is its tenant's id** (D83), and the routes that act on a tenant's grant (its read, its
   top-up, its status and its usage) read that id as one path segment ([allotment](#allotment), #113, C10). So a grant the engine onboards a tenant
@@ -949,7 +1012,11 @@ left unfinished; a replay of a finished command is not a resume.
   `spent` and `available` amounts are each `null` in the `Allowance` where the answer states none
   (`null`, `""`, `"[error]"`) or the engine reads none: unknown, never zero. One stated as `NaN` or
   `Infinity` is the same `ProviderError` ("no usable `available_usd`"), as a grant's total is (#158):
-  502 from `GET /v1/allowance` and from reconciliation. The error does not quote the
+  502 from `GET /v1/allowance` and from reconciliation. So is an amount of more than 64 digits written
+  out, whatever form it is stated in, in an allocation or in a grant's total: `9E+999999` is nine
+  characters and a million digits, and two such amounts cannot be added, so the tenant list and the
+  wallet report, which add what a grant's allocations hold and have spent, failed with a 500.
+  Batteries writes no exponent. The error does not quote the
   body. A usage item that is an object the engine cannot read as a usage row is not malformed in this
   sense: it is set aside ([cost classification](#cost-classification)).
 - **Fencing.** A resume takes the record over with a compare-and-set that bumps its `fencing_token`.
@@ -1014,7 +1081,8 @@ left unfinished; a replay of a finished command is not a resume.
     stay stored until then ([a key is handed over once](#payment-keys)).
   - **Two references are never deleted:** the one the actor's row holds, which is the key the actor
     pays with when a rotation had already pointed it there, and the one the record names for its
-    key, which a supplied store that keeps one path for an actor issues again for the next key.
+    key. A store that keeps [its rule](#allotment) returns neither for another copy, so the two
+    checks only protect what the row and the record still name from a store that breaks it.
   - **The one secret no record names** is the one a command has just stored and has not yet noted,
     for the first key as for a later one: the reference comes from the store, so the store is
     written first. It is left in two ways. A command that dies between the two leaves that copy,
@@ -1066,10 +1134,11 @@ left unfinished; a replay of a finished command is not a resume.
   it is refused the same way and the reference is freed. Every secret its record names is deleted
   before that refusal (#158), the one it names for its key and a replaced copy still noted
   ([a resume that stores nothing](#repeat-safe-commands)): the actor points at another command's
-  copy, and once the reference is freed no record names these. A reference the actor itself holds is
-  kept, as a supplied store may issue one reference for an actor's name. When a delete fails the
-  command is not refused yet: it answers with the store's error, the record stays `started` and the
-  reference is not freed, and a repeat deletes what is left and refuses. A second allotment after a
+  copy, and once the reference is freed no record names these. A reference the actor's row holds is
+  never deleted here: it names the live key's secret. A store that keeps [its rule](#allotment)
+  returns no reference twice, so the check only protects the row from a store that breaks it. When a
+  delete fails the command is not refused yet: it answers with the store's error, the record stays
+  `started` and the reference is not freed, and a repeat deletes what is left and refuses. A second allotment after a
   revoke is a new command: it needs a new reference.
 - **Onboarding a tenant** is two steps on one record: create the grant, then issue the tenant's first
   admin key.
@@ -1266,9 +1335,9 @@ Each attempt that opened a payment session is classified:
 
 | Class | Rule | Typical enterprise treatment |
 | --- | --- | --- |
-| `delivered` | The attempt succeeded and its answer reached the job's owner. For an immediate job and a stream that is the attempt that succeeded; for an async job, whose owner reads the stored answer, the job must also have ended `succeeded` | Bill under its retail policy |
-| `failed_after_payment` | Payment went out and the attempt failed (refused, runner error, **rejected tickets**), including an attempt the job failed over from, even when a later one delivered (D52). Also an async job's attempt that succeeded when the job did not: the runner answered and was paid, and the engine holds no answer for the owner to read, because it was too large to store, the write of the job's end failed, or the engine stopped before that write (D69 (4), [engine.md](engine.md#results-of-an-async-job)) | Absorb; don't bill |
-| `uncertain` | The attempt that left the job `uncertain`, or an attempt that never reported back | Hold, then reconcile |
+| `delivered` | The attempt succeeded and its answer reached the job's owner: the job ended `succeeded`. The cost follows the job (D71 (1), ISS-28): an immediate job's answer goes to its caller only after the write of the job's end, and an async job's owner reads the answer stored in that write, so a succeeded attempt on a job that did not succeed is never `delivered` | Bill under its retail policy |
+| `failed_after_payment` | Payment went out and the attempt failed (refused, runner error, **rejected tickets**), including an attempt the job failed over from, even when a later one delivered (D52). Also an async job's attempt that succeeded when the job did not because the answer was too large to store: the runner answered and was paid, and the engine holds no answer for the owner to read (D69 (4), [engine.md](engine.md#results-of-an-async-job)). A succeeded attempt whose job's end was lost is `uncertain`, not this class | Absorb; don't bill |
+| `uncertain` | The attempt that left the job `uncertain`, or an attempt that never reported back. This includes a succeeded attempt whose job's end the engine lost (`interrupted`, reason `final_save_failed`): the caller may never have had the answer | Hold, then reconcile |
 | `pending` | The job is still running (its fees so far are not final), or payment went out and no applied usage row has arrived yet | Wait. **Never zero** |
 
 Only `applied` usage rows count. **Rows on an allocation that match no recorded attempt are
@@ -1432,6 +1501,17 @@ from newer evidence. Two syncs that store a job's first projection at the same m
 is kept, from the newer evidence of the two (#158). Reads compute an out-of-date job live, and the next sync stores it again, even
 when a sync stopped (a crash, an error) before it reached that job, or a concurrent sync saved an older
 classification. A state between two of sync's commits therefore still counts every row once.
+
+### A persistent session's cost
+
+A session (ISS-27, D70) is one job, and its cost is that job's. Its reserve is the paid call: the manifest
+is stored before the signer is asked (D54), as any attempt's. Its renewals, one payment cycle every few
+seconds while it is open, reuse that manifest and are no evidence writes: no new `SignedSession` row. Its
+cost is `pending` while the session is open (the job is `running`), and is projected as any ended job's
+once it closed: its job ends `succeeded`, so its paid attempt is `delivered`. Whether one long session
+stays one Batteries payment session is for the live run to confirm (Q7); if it does not, matching takes
+several Batteries sessions for one key when the engine has one entry for it. A session that ended
+`interrupted` (a restart) is resolved as any job left running: `uncertain` when it paid.
 
 ## Attribution
 

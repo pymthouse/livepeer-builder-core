@@ -31,11 +31,13 @@ from livepeer_builder.contracts import ActorAllocation, ActorContext, Allocation
 from livepeer_builder.http.auth import actor_dependency
 from livepeer_builder.http.bodies import AllotBody
 from livepeer_builder.http.params import PathId
+from livepeer_builder.http.query_names import engine_routes
 from livepeer_builder.http.replies import replay
 
 OWN_ALLOCATION = "/v1/actors/{actor_id}/allocation"
 
 
+@engine_routes
 def mount_own_allocation_routes(app: FastAPI, engine: WorkApi) -> None:
     """Add the allotment and the allocation read of the engine's own tenant, when it has one."""
     if engine.own_allocations is None:  # no clearinghouse tenant: these routes do not exist (T41)

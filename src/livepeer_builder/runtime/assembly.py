@@ -45,6 +45,7 @@ from livepeer_builder.runtime.parts import (
     EngineSupply,
     default_parts,
 )
+from livepeer_builder.runtime.session_parts import built_sessions, checked
 from livepeer_builder.runtime.usage_events import usage_publisher
 from livepeer_builder.services.admission import AdmissionLimiter
 from livepeer_builder.services.async_jobs import AsyncJobWorker, AsyncLimits
@@ -56,6 +57,7 @@ from livepeer_builder.services.keys import KeyService
 from livepeer_builder.services.ledger import OperationLedger
 from livepeer_builder.services.own_allocations import OwnTenantAllocations
 from livepeer_builder.services.payments import PaymentsService
+from livepeer_builder.services.redaction import ManifestRedaction
 from livepeer_builder.services.runner_list import RunnerList
 from livepeer_builder.services.served_tenants import ServedTenants
 from livepeer_builder.services.sightings import SightingRecorder
@@ -189,9 +191,13 @@ def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
             drain_timeout_s=settings.async_drain_timeout_s,
         ),
     )
+    secret_key = settings.secret_key.get_secret_value() if settings.secret_key else None
+    redaction = ManifestRedaction.keyed_by(secret_key)  # what a reader sees of a session job (P2)
     jobs = JobService(
-        parts.store, dispatcher, parts.transport, parts.policy, admission, parts.clock, stream_limits, worker
-    )
+        parts.store, dispatcher, parts.transport, parts.policy, admission, parts.clock, stream_limits, worker,
+        redaction,
+    )  # fmt: skip
+    session_service = built_sessions(settings, parts, dispatcher, runs_jobs, redaction)
     # Cost sync attributes the provider's usage to this engine's jobs: an engine that runs none has no
     # worker. A tenant's usage route reads the provider itself (TenantUsage, above).
     source = parts.usage_source if runs_jobs else None
@@ -215,8 +221,8 @@ def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
             ServedTenants(parts.served_tenants, payments, parts.policy) if parts.served_tenants else None
         ),
         admission=admission,
-        events=parts.events,
-        sessions=parts.sessions,
+        events=checked(parts.events, parts.policy),
+        sessions=session_service or checked(parts.sessions, parts.policy),
         own_authenticators=len(parts.authenticators),
         usage_events=usage_publisher(settings, parts.store, parts.usage_sink, parts.clock),
     )

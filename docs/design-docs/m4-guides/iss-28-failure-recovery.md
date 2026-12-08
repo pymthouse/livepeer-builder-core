@@ -183,16 +183,16 @@ that fails `finish_job` once (failed final save); `FixedClock`; the SDK's `PAYME
 **Starter test:** an unpaid `no_offering` job is `capacity` / `retry`.
 
 ```text
-[ ] no_offering → capacity / retry
-[ ] every runner refused, nothing paid → capacity / retry; after a paid failover → final
-[ ] runner 4xx → validation / fix_request; runner 5xx → execution / final
-[ ] paid timeout → uncertain / check; unpaid timeout after send → failed / check; connect-phase → retry (Q2)
+[x] no_offering → capacity / retry
+[x] every runner refused, nothing paid → capacity / retry; after a paid failover → final
+[x] runner 4xx → validation / fix_request; runner 5xx → execution / final
+[x] paid timeout → uncertain / check; unpaid timeout after send → failed / check; connect-phase → retry (Q2)
 [ ] signer 402 and 403 → payment / operator; signer 5xx before signing → payment / retry (ISS-12)
-[ ] payment_unknown → uncertain / check
-[ ] property: a job with any paid attempt is never retry; every uncertain job is check
-[ ] restart with an in_flight paid attempt → interrupted/restart, uncertain, check
+[x] payment_unknown → uncertain / check
+[x] property: a job with any paid attempt is never retry; every uncertain job is check
+[x] restart with an in_flight paid attempt → interrupted/restart, uncertain, check
 [ ] failed final save after a 2xx: restart gives interrupted/final_save_failed, uncertain, attempt kept succeeded
-[ ] failed final save: cost class uncertain (Q1)
+[x] failed final save: cost class uncertain (Q1)
 [ ] usage confirming an unknown session leaves an uncertain job uncertain (no success from payment)
 [ ] finish_job on an ended job changes nothing (store, both backends)
 [ ] stream: each D34–D40 end gives the documented category and recovery
@@ -200,8 +200,8 @@ that fails `finish_job` once (failed final save); `FixedClock`; the SDK's `PAYME
 [ ] async: queued job across a restart → resume; result_not_stored → reporting / check   (ISS-26)
 [ ] persistent: each #73 session end → the row above                            [?] blocked on ISS-27
 [ ] a same-ref retry re-dispatches only when recovery == retry (ISS-14)
-[ ] boundary errors: 400/401/403/422/503 bodies carry category and recovery
-[ ] REST: every recovery == retry answer has Retry-After; no check or operator answer has one
+[x] boundary errors: 400/401/403/422/503 bodies carry category and recovery
+[x] REST: every recovery == retry answer has Retry-After; no check or operator answer has one
 [ ] FakeEngine classifies every row identically
 [ ] engine.md's table lists every kind and reason (doc test)
 ```

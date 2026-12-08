@@ -5,7 +5,8 @@ the contract is fixed but the implementation is scheduled later; calling it answ
 
 | Contract | Ticket | Status |
 | --- | --- | --- |
-| [engine.md](engine.md): discovery, jobs, attempts, results, usage, failures, idempotency | ISS-02, ISS-26 | Immediate, streamed and async jobs implemented (streaming is optional: `jobs.streaming`); persistent defined (M4) |
+| [engine.md](engine.md): discovery, jobs, attempts, results, usage, failures, idempotency | ISS-02, ISS-26, ISS-27 | Immediate, streamed and async jobs implemented (streaming is optional: `jobs.streaming`); persistent sessions built, not yet served (M4) |
+| [rest.md](rest.md): every REST operation, its facade call, permission and answers; versioning | ISS-29 | Implemented; kept equal to the served routes by a structure test |
 | [access.md](access.md): actor context, authenticators, policy, credentials | ISS-03 | API key, JWT bearer (D45) and policy implemented; trusted backend defined (M4) |
 | [payments.md](payments.md): allocations, allotment, units, cost classification | ISS-04 | Implemented for self-hosted payments; the payment clearinghouse (D82) is M4 work (ISS-31) |
 | [events.md](events.md): versioned event feed | ISS-02 | Defined; held in M3 (D60) |
@@ -31,6 +32,148 @@ in its `both` or `clearinghouse` role.
 | `WorkApi` (and so `EngineApi`) | No member for allotment | `own_allocations: OwnAllocationsApi \| None`: `allot(admin, actor_id, amount, *, label="", operation_ref)` and `get(admin, actor_id)`, with the tenant fixed at construction. `None` unless the engine is in its `work` role | A caller's own implementation of `WorkApi` or `EngineApi` adds the member; `None` serves no new route |
 | REST, `work` role | No route that allots | `POST` and `GET /v1/actors/{actor_id}/allocation`. The key goes into the engine's `SecretStore`, and the answer is the record (`ActorAllocation`, `AllocationRead`) with no key | Nothing. `engine.payments.allot` with the clearinghouse tenant still works in-process |
 | `lpb gen-docs` | Wrote `openapi.json` and `openapi-clearinghouse.json` | Writes `openapi-work.json` too, and `--check` holds it | Nothing |
+
+## Upgrading to the session WebSocket relay (ISS-27)
+
+| What | Before | Now |
+| --- | --- | --- |
+| `{proxy_path}/{path}` | HTTP and SSE | Also a WebSocket, framed by the engine's `start` and `end` frames ([engine.md](engine.md#persistent-sessions)) |
+| `[server]` extra | `fastapi`, `starlette`, `uvicorn` | Also `websockets`, so `lpb serve` accepts the upgrade. A deployment that installs its own server needs a WebSocket library in it |
+| `SessionManager` (a supplied one) | | Also `connect(actor, session_id, ProxiedRequest) -> SessionSocket` |
+| `Reservation` (a supplied transport) | | Also `connect(ProxiedRequest) -> AppSocket` |
+| `livepeer_builder.testing` | | `ScriptedSocket`: an app's socket that echoes, for `ScriptedReservation` and `FakeSessions` |
+
+## Upgrading to persistent sessions over REST (ISS-27)
+
+The engine now opens sessions, and proxies their traffic ([engine.md](engine.md#persistent-sessions)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `POST /v1/sessions`, `sessions.open` | 501 after the permission | 201 `Session`, or 200 with `Idempotent-Replayed` for a repeat |
+| Routes | | `GET /v1/sessions` (paged), `GET /v1/sessions/{session_id}`, `POST /v1/sessions/{session_id}/close`, and the proxy `{proxy_path}/{path}` (GET, POST, PUT, PATCH, DELETE) |
+| `ActorApi` | | `sessions`, which `WorkApi` had alone: an application typed against `ActorApi` holds sessions too. The FakeEngine has them (`testing.FakeSessions`) |
+| `SessionManager` (a supplied one) | `open`, `close` | Also `get`, `list_sessions(actor, *, limit, cursor)` and `forward(actor, session_id, ProxiedRequest) -> ProxiedReply`. A supplied manager without them fails the engine's conformance as a type, and answers 500 on those routes |
+| `SessionRepo.list_sessions` (a supplied store) | `(tenant_id, actor_id, limit)` | Also `after: UUID | None`, which pages and raises `InvalidCursor` for a session the list does not hold |
+| Problem codes | | `session_app_unavailable` (502), `SessionAppUnavailable` in Python |
+| `Reservation` (a supplied transport) | `ended`, `stop` | Also `forward(ProxiedRequest) -> ProxiedReply` |
+
+## Upgrading to redacted session manifests (ISS-27, P2)
+
+Only session jobs change. An actor reads a session job's
+`manifest_id` as `hmac-sha256:` and 32 hex digits, in every answer that carries the job, problem bodies
+included; an admin or an auditor reads it raw ([engine.md](engine.md#persistent-sessions)). A client that
+matched a session job's manifest to usage rows does so with an admin's or an auditor's credential.
+
+## Upgrading to persistent sessions, held by the engine (ISS-27)
+
+The engine now keeps sessions and their store, and ends what a restart left open, but does not open one
+yet: `sessions.open` and `POST /v1/sessions` answer 501 until the session routes land
+([engine.md](engine.md#persistent-sessions)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `ExecutionMode` (`Job.mode`) | `immediate`, `async` | Also `session`, a job that holds a session. A `match` on the mode needs a case for it, or a default. A job request with it is refused (400) |
+| `Session` | | Also `created_at`, `max_duration_s`, `idle_timeout_s` and `ending` (`SessionEnding`); `SessionRequest.app` is stored text, as a job's. Both move to `contracts/sessions.py`, and stay importable from `contracts.reserved` |
+| Settings | | `LPB_MAX_SESSIONS`, `LPB_MAX_SESSIONS_PER_ACTOR`, `LPB_SESSION_MAX_DURATION_S`, `LPB_SESSION_MAX_IDLE_S`, `LPB_SESSION_DRAIN_TIMEOUT_S` ([RELIABILITY.md](../RELIABILITY.md)) |
+| A supplied store or transport | | The engine builds its sessions only with a store that is a `SessionRepo` and a transport that is a `ReservationTransport`; otherwise sessions stay reserved |
+| Schema | Revision 0019 | 0020: the table `lpb_sessions`; 0021: its `relay` column, default `verbatim`; no row changes. A downgrade of 0020 writes each session job's mode as `immediate` and resolves a running one `uncertain` ([persistence.md](persistence.md#migrations)) |
+
+## Upgrading to cursor paging and `GET /v1/me` (ISS-29)
+
+Additive for a REST client and for an embedded application ([engine.md](engine.md#job-history)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `GET /v1/jobs`, `GET /v1/costs/projections`, an admin's actors lists | Page with `before` (jobs only); jobs created in the same instant could be skipped | A full page has a `Link: rel="next"` header with an opaque `cursor`; nothing is skipped or repeated. `before` stays a date filter |
+| Order | Newest first by `created_at` | Newest first by `created_at`, then by id (actors by tenant and actor, as before) |
+| A bad cursor | | 400 `invalid_cursor` |
+| `GET /v1/me`, `whoami` | | The caller's actor, tenant, kind of credential and permissions, on either half |
+| `jobs.list_jobs`, `costs.recent`, `payments.list_actors` | | Take `cursor=` |
+
+**A supplied store** (`JobRepo`, `CostSnapshot`): the engine passes `after` to `list_jobs` and
+`recent_with_projections` only when a caller sends a cursor. A first page never sends one, so a store
+whose methods do not take `after` still serves first pages. But a full page advertises `Link: rel="next"`
+whatever the store is, and following that link sends `cursor=`, so the engine then calls the method with
+`after`: a store that does not accept it raises `TypeError` and the client gets a 500, not a second page.
+A store that serves these lists must therefore accept `after: UUID | None`, return the items after that
+one in `(created_at, id)` order, newest first, and raise `InvalidCursor` when the list's scope holds no
+such item.
+
+## Upgrading to RFC 9457 problems (ISS-29)
+
+**A breaking change for every REST client** (D72 point 2). Every error answer is an RFC 9457 problem,
+sent as `application/problem+json`, with a stable `code` on every one
+([engine.md](engine.md#problems)). An embedded application is not affected: it catches the same
+exceptions as before.
+
+| What | Before | Now |
+| --- | --- | --- |
+| An error's words | `error` | `detail` |
+| Content type | `application/json` | `application/problem+json` |
+| Members every error answer has | `error`; `code` on a few | `type`, `title`, `status`, `detail`, `code` |
+| A failed job | `error` and `job`; branch on `job.failure.kind` | `code` `job_failed`, with `kind`, `reason`, `category`, `recovery` and `job` |
+| `Retry-After` on a failed job | By kind: `no_capacity`, `refused`, `unreachable` (5 s) and `payment` (10 s), except a signer refusal | Exactly when `recovery` is `retry`: also `no_offering` (5 s); no longer a job that may have run (`unreachable` with the request sent) or a `refused` job that paid or may have run |
+| A 422 | FastAPI's `{"detail": [...]}` | `code` `validation_failed`, the list under `errors`, `detail` a sentence |
+| A 413 | `error`, `code`, `limit_bytes` | The same members in a problem: `detail`, `code`, `limit_bytes` |
+| A passed-through payment provider 400, 404, 409 or 422 | The status, `error` | The status, `code` `provider_rejected`; any other provider error is 502 `provider_error` |
+| An engine error no handler answered | The bare text `Internal Server Error` | 500, `code` `internal`, no words of the error's own |
+| The published schema | No error responses | `ProblemBody` on every operation's 4XX and 5XX, except `GET /readyz` 503 (`EngineHealth`) and a streamed `POST /v1/jobs` that returns the runner's own body |
+
+**A payment clearinghouse and the enterprises' engines that use it:** an engine in its `work` role
+reads its clearinghouse's error answers, and two of their codes decide what it does (`cursor_mismatch`
+and `operation_in_progress`). This release reads `detail` or `error`, so **upgrade the enterprises'
+engines before their clearinghouse**: an engine of an earlier release reads no code from a
+clearinghouse of this one.
+
+A route FastAPI answers itself (an unknown path, a method a route does not take) keeps its own body,
+and so does an application's own route mounted beside the engine's.
+
+## Upgrading to failure categories and recovery (ISS-28)
+
+Every job now says what its failure is about (`category`) and what is safe next (`recovery`), read from
+its own record ([engine.md](engine.md#category-and-recovery)). The two fields are additive. Three new
+failure reasons and one changed cost class are what an application may have to look at.
+
+| What | Before | Now |
+| --- | --- | --- |
+| `Job` (in-process, REST, OpenAPI, FakeEngine) | | `category` and `recovery`, computed and never stored. A `Job` read back from its own JSON drops them and computes them again |
+| `Failure.reason` (`FailureReason`) | The four payment reasons and `cancelled` | Also `restart` and `final_save_failed` on `interrupted`, and `queue_expired` on `no_capacity`. A `match` on the reason needs a case for each, or a default |
+| A job whose runner answered and whose end the engine lost (the final write failed, or the engine stopped before it) | Resolved at the next start as `interrupted`, `uncertain` only when paid. An immediate job's paid attempt cost `delivered`, billable, although its caller got an error | `interrupted` / `final_save_failed`, always `uncertain`, `reporting` / `check`. The attempt cost `uncertain`: a succeeded attempt is `delivered` only when its job succeeded (D71 (1); [payments.md](payments.md#cost-classification)) |
+| A restart | `interrupted`, no reason | `interrupted` / `restart` |
+| A queued job that waited `LPB_ASYNC_QUEUE_TTL_S` | `no_capacity`, no reason | `no_capacity` / `queue_expired` |
+| A runner the engine could not connect to (a name that did not resolve, a refused connection, a failed TLS handshake, a stream's connect timeout) | The attempt `unreachable`, the job `unreachable`, and a repeat under the same `operation_ref` refused (409): the request might have gone out | The attempt `not_connected` (`AttemptOutcome` gains it), the job `unreachable` / `not_connected`, `retry`, and a repeat dispatches again (D71 Q2). It fails over as before. A paid one (signed, then the paid request could not connect) is `uncertain` as before. A `match` on the outcome needs a case for it, or a default |
+| Schema | Revision 0017 | 0018 and 0019: no table and no column. A downgrade to 0018 writes `not_connected` attempts as `unreachable` and sets that reason to `null`; one to 0017 also sets the three reasons of 0018 to `null` ([persistence.md](persistence.md#migrations)) |
+
+Jobs that ended before the upgrade keep the reason they had (none for these three) and read their
+`category` and `recovery` from their kind.
+
+## Upgrading to query names that are refused (#158)
+
+On 29 November 2026 every route the engine registers began to refuse a query name it does not declare:
+a 422 that names it, before the route does anything. Until then such a name was ignored, and the request
+was answered as if it had not sent it: `GET /v1/keys?application_id=acme` answered a clearinghouse admin
+every tenant's keys, and `GET /v1/clearinghouse/tenants/{tenant_id}/actors?provisioned=false` the
+allotted actors too. A request body already refused a field it does not know (#163 review).
+
+| What | Before | Now |
+| --- | --- | --- |
+| A query name the route does not declare, on any route of the engine, `/livez` and `/readyz` included | Ignored: the route answered as without it | 422, with one entry for each such name: `{"type": "extra_forbidden", "loc": ["query", "<name>"], "msg": "Extra inputs are not permitted", "input": "<what was sent>"}` ([access.md](access.md#answers)) |
+| `GET /v1/clearinghouse/actors?tenant_id=...` | 200, the credential's own tenant: the name was not read | 422: the route declares no `tenant_id` |
+| A request with no credential, or one the listener or the route refuses, on a route that asks for one | 401, 403 | The same, before its query is read |
+| The names a route declares (`app`, `stream`, `limit`, `before`, `after`, `cursor`, `tenant_id`, `actor_id`, `allocation_id`, `start`, `end`, `status`, `allotted`) | Read | The same |
+| FastAPI's own pages (`/openapi.json`, `/docs`, `/redoc`), and a route an application adds to the app (`extend`) | Read their queries as they choose | The same: they are not the engine's routes |
+
+**Move the clients.** A client sends each route only the query names its operation declares in the
+[published schema](../generated/openapi.json). One that adds a name to every request (a cache-buster such
+as `?_=1700000000`, or a tracing name) stops adding it to the engine's routes. The engine's own callers
+send declared names only: an engine in its `work` role (`limit` and `cursor` on a tenant's usage),
+`lpb payments check` and `scripts/live_probe.py`.
+
+**An app that mounts the set itself** mounts it on the app directly (`mount_work_routes(app, engine)`,
+`mount_clearinghouse_routes(app, engine, deliver_allocation_keys=...)`). A query input of a dependency
+declared on that app before the mount is a name the engine's routes take. Including the engine's routes
+under a parent router whose dependencies read a query (`include_router(..., dependencies=[...])`) is not
+supported: the engine's routes refuse that parameter ([access.md](access.md#answers)).
 
 ## Upgrading to the discovery address checked at start (#154)
 
@@ -80,6 +223,17 @@ address to start, as it did before ([discovery.md](discovery.md#what-the-engine-
   `{"error": ..., "code": "secret_reference_not_kept"}`. SQLite used to store such a reference, and
   PostgreSQL refused the actor's row after the key was minted. The error's text says what to do next,
   and the command's reference stays held ([payments.md](payments.md#allotment)).
+- **A supplied `SecretStore` returns a new reference for every `put`** (#158). A store that returns
+  the same reference for an actor each time, one path for an actor, must return one that no earlier
+  `put` returned, for the same name too. The allowance for one reference for an actor's name is
+  withdrawn. With such a store today, each `put` writes over the secret the actor's row names before
+  the row moves, and a command that then deletes its own copy by its reference deletes the secret of
+  the key the actor holds. Ordinary admin commands are enough: an allotment that is still at the
+  provider while another allotment of the actor and then a rotation finish stores the first key's
+  secret over the rotation's, and deletes it as it is refused. The actor's row then names a secret
+  the store no longer has, and the engine cannot read the actor's payment key until that key is
+  rotated. The built-in stores are not affected, and the engine is unchanged
+  ([payments.md](payments.md#allotment)).
 
 ## Upgrading to the domain-language names
 
@@ -87,9 +241,9 @@ On 18 November 2026 the names in every contract followed the domain language (D8
 changed: no behaviour, no status code and no permission, except where an old name would otherwise be
 ignored without a word (#163 review): an engine with JWT must name where a token's tenant comes from,
 a key request and a reconciliation must name their tenant, and every request body refuses a field it
-does not know.
-No old name is kept as an alias: an old route is 404, an old field is refused as unknown, and an old
-environment variable is ignored.
+does not know. Since 29 November 2026 every query refuses a name its route does not know too (#158).
+No old name is kept as an alias: an old route is 404, an old field or query name is refused as unknown,
+and an old environment variable is ignored.
 
 | What | Before | Now |
 | --- | --- | --- |
@@ -122,7 +276,10 @@ environment variable is ignored.
 - **Move the clients.** A client that sends `application_id`, the kind `admin` or an old path is
   refused. So is a key request without `tenant_id` and a reconciliation without `?tenant_id=`: neither
   is read as `default` any more, and any field a request body does not know is a 422 (#163 review).
-  The builder console and the sample apps move with their next pin.
+  A query name a route does not know is a 422 as well (#158,
+  [above](#upgrading-to-query-names-that-are-refused-158)): `GET /v1/keys?application_id=acme` and an
+  actor list with `?provisioned=false` are refused, where each was answered as if the name were not
+  there. The builder console and the sample apps move with their next pin.
 
 **What a repeat gets.** An admin command recorded before the upgrade is still answered from its record
 when it is repeated under the new names: the ledger compares the same fingerprint, and the provider
@@ -169,7 +326,8 @@ nested under a tenant, with #165.
 On 18 November 2026 a tenant became an account at the clearinghouse, with an admin of its own (D83,
 #165). A tenant's id is its grant's id, so no route or body takes a separate grant id, and the routes
 that took a tenant in a query string or a grant in a body are nested under the tenant. No old path or
-field is kept as an alias: an old path is 404, and an old field is a 422.
+field is kept as an alias: an old path is 404, and an old field is a 422. So is an old query name, since
+#158.
 
 | What | Before | Now |
 | --- | --- | --- |
@@ -455,7 +613,7 @@ allocation's key are as they were. There is no migration.
 | The public listener | Every route but the private group | Every route but the private group, which now holds the paths that name a tenant |
 | The private listener | Every route | Every route but a tenant's own routes, which name no tenant (404 there) |
 | `/v1/clearinghouse/keys`, `/v1/clearinghouse/keys/{key_id}` and its commands | 404: an engine's own keys left them for `/v1/keys` in #164 | A tenant's own access keys. A clearinghouse admin is 403 there, and the engine's own keys stay at `/v1/keys` |
-| `GET /v1/clearinghouse/actors` | 404 since #165 | A tenant's own actor list. A `tenant_id` in its query is not read |
+| `GET /v1/clearinghouse/actors` | 404 since #165 | A tenant's own actor list. A `tenant_id` in its query names no other tenant: it was not read, and since #158 it is a 422, as any query name the route does not declare |
 | An engine in its `work` role | Called `/v1/clearinghouse/tenants/{LPB_CLEARINGHOUSE_TENANT_ID}/...`, and the clearinghouse refused another tenant, and a key of another tenant than the path's (403) | Calls the paths that name no tenant. A command about another tenant than `LPB_CLEARINGHOUSE_TENANT_ID` is refused in the engine before anything is sent: a `ProviderError` 403, `resource belongs to another tenant`, as the clearinghouse's was. A key of another tenant than that setting is refused in the engine too: it reads the key's grant before its first request of a process, one `GET /v1/clearinghouse/grant` more, which a command makes before its operation record is begun, and every request is a `ProviderError` 403 while the key is another tenant's ([payments.md](payments.md#who-the-engine-is-at-the-clearinghouse)) |
 | `lpb payments check` | `GET /v1/clearinghouse/tenants/{t}/grant` and `.../usage` | `GET /v1/clearinghouse/grant` and `GET /v1/clearinghouse/usage`. A 403 names `LPB_CLEARINGHOUSE_TOKEN`: the key is not a tenant admin's or an auditor's. A grant of another tenant than `LPB_CLEARINGHOUSE_TENANT_ID` is `unexpected`, says the key belongs to another tenant, and fails the usage probe too; no grant is printed |
 | `http/clearinghouse.py` | `mount_tenant_routes` (a tenant's routes and the runner list) and `mount_clearinghouse_admin_routes` | `mount_tenant_routes` (a tenant's own routes, which name no tenant), `mount_named_tenant_routes`, `mount_runner_list_routes` and `mount_clearinghouse_admin_routes`. `mount_clearinghouse_routes` mounts them all. Each form of a tenant's routes takes the required `deliver_allocation_keys` |
@@ -495,7 +653,7 @@ all its attempts (the row on `timeout_s`).
 | `JobRepo` (a supplied store) | `finish_job` returned `None` and wrote whatever the job's state. `start_attempt(attempt)` returned `None` | `finish_job` returns whether it ended the job, and ends only a `running` one. Nine methods for the queue: `enqueue_job`, `queued_jobs`, `claim_job`, `requeue_unstarted`, `cancel_queued`, `expire_queued`, `finish_job_with_result`, `read_result`, `queued_stats`. `claim_job` answers with the claim's number as its fourth item, and four writes take it as a keyword, `claim`, `None` unless given: `start_attempt`, `finish_job`, `finish_job_with_result` and `requeue_unstarted` (which also takes `counted`). With a claim, each applies only while the job is `running` with that count of claims, and answers `False` otherwise. The count only grows, so a number is issued once: a claim given back (`counted=False`) is counted apart and leaves the count as it is; `start_attempt` now returns whether it wrote. The engine passes `claim` for async jobs only: for an immediate job and a stream it calls `start_attempt(attempt)` and `finish_job(...)` with no keyword, as before, and a `start_attempt` that returns `None` has written. `enqueue_job` takes the keyword `max_queued`, which the engine always passes: the store holds the queue's limit and raises `NoCapacity`, storing nothing, when that many jobs are `queued`, deciding it in the transaction that stores the job ([persistence.md](persistence.md#store)) |
 | `timeout_s` of an immediate job (`jobs.run`, `POST /v1/jobs`) | Each attempt was given the whole `timeout_s`: a job that failed over could take `max_attempts` times as long (15 minutes at the defaults, 3 attempts of 300 s) | One deadline from the start of the job, as the contract always said ("the whole job"): each attempt is called with the time left, and when none is left before a further attempt the job ends `failed`, `timeout` (504), with no further runner called or paid. An async job counts the same way from its claim. A supplied `RunnerTransport` sees the time left as `request.timeout_s` ([engine.md](engine.md#behavior-the-contract-fixes), 6) |
 | A queued async job nobody can run yet | | It waits: no runner listed for its app, no room on any runner it would pay, or a credential that cannot be read does not fail it. It ends `no_capacity` at `LPB_ASYNC_QUEUE_TTL_S` ([engine.md](engine.md#running)) |
-| The cost class of an async job's paid answer | | `delivered` only when the job ended `succeeded`; `failed_after_payment` when the answer was not stored, for any reason ([payments.md](payments.md#cost-classification)) |
+| The cost class of an async job's paid answer | | `delivered` only when the job ended `succeeded`; `failed_after_payment` when the answer was too large to store. A lost final write is `uncertain` (ISS-28, [above](#upgrading-to-failure-categories-and-recovery-iss-28); [payments.md](payments.md#cost-classification)) |
 | `AdmissionLimiter` | `AdmissionLimiter(max_concurrent, max_per_app, runs_jobs=...)` | and `async_workers` (4 unless said), the async worker's cap, with `async_lane`, the gate the worker takes its slots through. `BuilderEngine.stop()` closes it before anything else |
 | Contracts | | `Job.started_at`; `ResultRef.expires_at`; the failure kind `result_not_stored`; `FailureReason`, the type of `Failure.reason`, which adds `cancelled` to the four payment reasons; `EngineHealth.queued_jobs`, `oldest_queued_s`; `PurgeReport.results_deleted` |
 | Errors | | `JobNotFinished` (409), `ResultExpired` (410), `JobNotQueued` (409), exported from `livepeer_builder` |

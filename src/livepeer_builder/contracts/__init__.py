@@ -8,6 +8,7 @@ from livepeer_builder.contracts.access import (
     AuthRequest,
     CredentialKind,
     IssuedKey,
+    Me,
     Operation,
     ResourceRef,
 )
@@ -53,6 +54,7 @@ from livepeer_builder.contracts.jobs import (
     CallTimings,
     ExecutionMode,
     Failure,
+    FailureCategory,
     FailureKind,
     FailureReason,
     Job,
@@ -62,6 +64,7 @@ from livepeer_builder.contracts.jobs import (
     MeasuredUsage,
     PaymentReason,
     PaymentState,
+    Recovery,
     ResultRef,
     RunnerReply,
     SessionMatch,
@@ -106,7 +109,16 @@ from livepeer_builder.contracts.payments import (
     UnspentGrants,
     WalletReport,
 )
-from livepeer_builder.contracts.reserved import EngineEvent, EventPage, Session, SessionRequest
+from livepeer_builder.contracts.problems import ProblemBody
+from livepeer_builder.contracts.reserved import EngineEvent, EventPage
+from livepeer_builder.contracts.sessions import (
+    ProxiedRequest,
+    Session,
+    SessionEnding,
+    SessionRelay,
+    SessionRequest,
+    SessionState,
+)
 from livepeer_builder.contracts.usage_events import (
     USAGE_EVENT_TYPES,
     CostFigures,
@@ -157,6 +169,7 @@ __all__ = [
     "EventPage",
     "ExecutionMode",
     "Failure",
+    "FailureCategory",
     "FailureCode",
     "FailureKind",
     "FailureReason",
@@ -171,6 +184,7 @@ __all__ = [
     "JobResult",
     "JobState",
     "KnownActor",
+    "Me",
     "MeasuredUsage",
     "Money",
     "NetworkRate",
@@ -191,8 +205,11 @@ __all__ = [
     "PaymentState",
     "PriceInfo",
     "ProbeOutcome",
+    "ProblemBody",
+    "ProxiedRequest",
     "PurgeReport",
     "Reconciliation",
+    "Recovery",
     "ResourceRef",
     "ResultRef",
     "Role",
@@ -203,8 +220,11 @@ __all__ = [
     "SeenActor",
     "ServedTenant",
     "Session",
+    "SessionEnding",
     "SessionMatch",
+    "SessionRelay",
     "SessionRequest",
+    "SessionState",
     "SetAsideReason",
     "SetAsideUsage",
     "SignedSession",

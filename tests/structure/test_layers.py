@@ -15,6 +15,8 @@ ALLOWED: dict[str, set[str]] = {
     "utils": set(),
     "contracts": set(),
     "errors": {"contracts"},
+    # how an error answers a caller: the RFC 9457 problem every adapter sends (ISS-29, ISS-30)
+    "problems": {"contracts", "errors"},
     "protocols": {"contracts", "errors"},
     "api": {"contracts", "errors", "protocols"},
     "config": {"contracts", "errors"},
@@ -45,7 +47,7 @@ ALLOWED: dict[str, set[str]] = {
         "store",
         "adapters",
     },
-    "http": {"contracts", "errors", "api", "runtime", "config"},
+    "http": {"contracts", "errors", "problems", "api", "runtime", "config"},
     "entry": {"*"},
 }
 
@@ -61,7 +63,16 @@ CONFINED: dict[str, tuple[str, ...]] = {
         "adapters/token_funding.py",
         "adapters/token_job.py",
     ),
-    "aiohttp": ("adapters/runner_call.py", "adapters/signer_failures.py", "adapters/token_funding.py"),
+    # adapters/reservation.py is the engine's reserve and stop of a persistent runner (ISS-27)
+    "aiohttp": (
+        "adapters/runner_call.py",
+        "adapters/signer_failures.py",
+        "adapters/token_funding.py",
+        "adapters/token_job.py",
+        "adapters/token_reply.py",
+        "adapters/reservation.py",
+        "adapters/session_keepalive.py",  # a session's keepalive through its proxy (ISS-27)
+    ),
     # The engine keeps a runner URL only when aiohttp's parser connects to the host it names: the rule is
     # contracts/discovery.py's, so the reader and the discovery service ask one function (#158). A runner
     # call's address is handed to aiohttp as built, so yarl cannot re-normalize it (#113, C3).

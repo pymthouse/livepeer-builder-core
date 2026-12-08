@@ -151,6 +151,22 @@ erDiagram
         datetime next_attempt_at
         datetime sent_at
         string parked
+    lpb_sessions {
+        string id PK
+        string job_id FK
+        string tenant_id
+        string actor_id
+        string app
+        string state
+        string ending
+        integer max_duration_s
+        integer idle_timeout_s
+        text keepalive_path
+        string relay
+        text control_secret_ref
+        datetime created_at
+        datetime opened_at
+        datetime closed_at
     }
     lpb_usage_rows {
         string id PK
@@ -177,6 +193,7 @@ erDiagram
     lpb_attempts ||--o{ lpb_payment_sessions : "attempt_number, job_id"
     lpb_jobs ||--o{ lpb_attempts : "job_id"
     lpb_jobs ||--o{ lpb_usage_events : "job_id"
+    lpb_jobs ||--o{ lpb_sessions : "job_id"
     lpb_jobs ||--o| lpb_cost_projections : "job_id"
     lpb_jobs ||--o| lpb_job_requests : "job_id"
     lpb_jobs ||--o| lpb_job_results : "job_id"
@@ -395,6 +412,30 @@ Indexes:
 
 - `lpb_usage_events_due` (sent_at, parked, created_at)
 - `lpb_usage_events_job` (job_id)
+## `lpb_sessions`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | no | PK |
+| `job_id` | VARCHAR(36) | no | FK |
+| `tenant_id` | VARCHAR(200) | no |  |
+| `actor_id` | VARCHAR(200) | no |  |
+| `app` | VARCHAR(200) | no |  |
+| `state` | VARCHAR(16) | no |  |
+| `ending` | VARCHAR(16) | yes |  |
+| `max_duration_s` | INTEGER | no |  |
+| `idle_timeout_s` | INTEGER | no |  |
+| `keepalive_path` | TEXT | yes |  |
+| `relay` | VARCHAR(16) | no |  |
+| `control_secret_ref` | TEXT | yes |  |
+| `created_at` | DATETIME | no |  |
+| `opened_at` | DATETIME | yes |  |
+| `closed_at` | DATETIME | yes |  |
+
+Indexes:
+
+- `lpb_sessions_owner` (tenant_id, actor_id, created_at)
+- `lpb_sessions_state` (state)
 
 ## `lpb_usage_rows`
 

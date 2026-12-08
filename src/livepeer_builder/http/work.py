@@ -1,12 +1,13 @@
-"""The work half's routes: the catalog, runners, jobs and their costs, the allowance read, the reserved
-events and sessions, and what an admin of the engine does there (its own access keys, reconciliation and
-cost sync).
+"""The work half's routes: the catalog, runners, jobs and their costs, the allowance read, persistent
+sessions, the reserved events, and what an admin of the engine does there (its own access keys,
+reconciliation and cost sync).
 
 One unit, mounted by itself or beside the clearinghouse set (D84). It is typed against ``WorkApi``, so it
 cannot call a clearinghouse command. Routes are thin: each authenticates, then makes one engine call, and
-authorization lives in the services' AccessPolicy checks. ``GET /v1/offerings`` is public. Reserved
-contracts (sessions, events) answer 501. The result route and the cancel route of an async job are in
-``http/job_handles.py``, mounted here with the rest.
+authorization lives in the services' AccessPolicy checks. ``GET /v1/offerings`` is public. The reserved
+events feed answers 501. The result route and the cancel route of an async job are in
+``http/job_handles.py``, and the session routes and their proxy in ``http/sessions.py``, mounted here with
+the rest.
 """
 
 from typing import Annotated
@@ -27,20 +28,46 @@ from livepeer_builder.contracts import (
     Offering,
     Reconciliation,
     Runner,
-    Session,
-    SessionRequest,
     SyncReport,
 )
 from livepeer_builder.contracts.common import StoredText
+from livepeer_builder.contracts.paging import COSTS, job_cursor
 from livepeer_builder.errors import InvalidRequest
 from livepeer_builder.http.auth import actor_dependency
 from livepeer_builder.http.bodies import IssueKeyBody, JobRequest, RotateKeyBody, UsageBody
 from livepeer_builder.http.job_handles import POLL_AFTER_S, add_job_handle_routes, submitted
+from livepeer_builder.http.paging import QueryCursor, link_next
 from livepeer_builder.http.params import PathId, QueryId, QueryInstant, QueryTime
+from livepeer_builder.http.query_names import engine_routes
 from livepeer_builder.http.replies import JOB_ID_HEADER, replay
+from livepeer_builder.http.sessions import add_session_routes
 from livepeer_builder.http.streaming import stream_response
 
 
+async def run_or_stream(
+    engine: WorkApi, actor: ActorContext, body: JobRequest, *, streamed: bool
+) -> Response:
+    """Dispatch ``POST /v1/jobs``: a queued async job, a streamed response, or the runner's own reply.
+    Lifted out of ``mount_work_routes`` so its branches do not weigh on that function's complexity."""
+    if body.mode == "async":  # queued: the answer is the job, and its result is read back later
+        if streamed:
+            raise InvalidRequest("an async job is not streamed: read its result once it has ended")
+        return await submitted(engine, actor, body)
+    if streamed:
+        streaming = engine.jobs.streaming
+        if streaming is None:
+            raise InvalidRequest("the configured runner transport does not support streaming")
+        opened = await streaming.stream(actor, body)
+        return await stream_response(opened, {JOB_ID_HEADER: str(opened.job.id), "Cache-Control": "no-cache"})
+    result = await engine.jobs.run(actor, body)
+    return Response(  # the runner's content type as a header: media_type would add a charset (C27)
+        content=result.content,
+        status_code=result.status_code,
+        headers={"Content-Type": result.content_type, JOB_ID_HEADER: str(result.job.id)},
+    )
+
+
+@engine_routes
 def mount_work_routes(app: FastAPI, engine: WorkApi) -> None:
     """Add the work half's routes to ``app``."""
     Actor = Annotated[ActorContext, Depends(actor_dependency(engine))]
@@ -78,32 +105,23 @@ def mount_work_routes(app: FastAPI, engine: WorkApi) -> None:
         stream: Annotated[bool, Query(description="stream the runner's response as it arrives")] = False,
     ) -> Response:
         streamed = stream or "text/event-stream" in request.headers.get("accept", "")
-        if body.mode == "async":  # queued: the answer is the job, and its result is read back later
-            if streamed:
-                raise InvalidRequest("an async job is not streamed: read its result once it has ended")
-            return await submitted(engine, actor, body)
-        if streamed:
-            streaming = engine.jobs.streaming
-            if streaming is None:
-                raise InvalidRequest("the configured runner transport does not support streaming")
-            opened = await streaming.stream(actor, body)
-            return await stream_response(
-                opened, {JOB_ID_HEADER: str(opened.job.id), "Cache-Control": "no-cache"}
-            )
-        result = await engine.jobs.run(actor, body)
-        return Response(  # the runner's content type as a header: media_type would add a charset (C27)
-            content=result.content,
-            status_code=result.status_code,
-            headers={"Content-Type": result.content_type, JOB_ID_HEADER: str(result.job.id)},
-        )
+        return await run_or_stream(engine, actor, body, streamed=streamed)
 
     @app.get("/v1/jobs", response_model=list[Job])
     async def list_jobs(
-        actor: Actor, limit: Annotated[int, Query(ge=1, le=500)] = 50, before: QueryInstant = None
+        actor: Actor,
+        request: Request,
+        response: Response,
+        limit: Annotated[int, Query(ge=1, le=500)] = 50,
+        before: QueryInstant = None,
+        cursor: QueryCursor = None,
     ) -> list[Job]:
-        """Newest first; ``before`` (an ISO-8601 time with its offset) is the last page's oldest
-        ``created_at``, for the next page (D59)."""
-        return list(await engine.jobs.list_jobs(actor, limit=limit, before=before))
+        """Newest first. A full page has a `Link: rel="next"` header whose `cursor` continues after its
+        last job (ISS-29). `before` (an ISO-8601 time with its offset) lists only jobs created before it."""
+        jobs = list(await engine.jobs.list_jobs(actor, limit=limit, before=before, cursor=cursor))
+        following = job_cursor(jobs[-1].id) if jobs else None
+        link_next(request, response, count=len(jobs), limit=limit, cursor=following)
+        return jobs
 
     @app.get("/v1/jobs/{job_id}", response_model=Job)
     async def get_job(actor: Actor, job_id: UUID, response: Response) -> Job:
@@ -123,8 +141,18 @@ def mount_work_routes(app: FastAPI, engine: WorkApi) -> None:
         return await engine.costs.for_job(actor, job_id)
 
     @app.get("/v1/costs/projections", response_model=list[JobCost])
-    async def cost_projections(actor: Actor, limit: Annotated[int, Query(ge=1, le=25)] = 25) -> list[JobCost]:
-        return await engine.costs.recent(actor, limit)
+    async def cost_projections(
+        actor: Actor,
+        request: Request,
+        response: Response,
+        limit: Annotated[int, Query(ge=1, le=25)] = 25,
+        cursor: QueryCursor = None,
+    ) -> list[JobCost]:
+        """The newest jobs' costs first; a full page has a `Link: rel="next"` header (ISS-29)."""
+        costs = await engine.costs.recent(actor, limit, cursor)
+        following = job_cursor(costs[-1].job_id, COSTS) if costs else None
+        link_next(request, response, count=len(costs), limit=limit, cursor=following)
+        return costs
 
     @app.get("/v1/costs/summary", response_model=CostSummary)
     async def cost_summary(
@@ -159,9 +187,7 @@ def mount_work_routes(app: FastAPI, engine: WorkApi) -> None:
     ) -> EventPage:
         return await engine.events.after(actor, after, limit)
 
-    @app.post("/v1/sessions", response_model=Session)
-    async def open_session(actor: Actor, body: SessionRequest) -> Session:
-        return await engine.sessions.open(actor, body)
+    add_session_routes(app, engine)  # persistent sessions and their proxy (ISS-27)
 
     if engine.keys is not None:  # API keys off: the key routes do not exist (decision 2)
         keys = engine.keys

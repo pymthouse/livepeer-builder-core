@@ -31,7 +31,7 @@ from livepeer_builder.config import generate_secret_key
 from livepeer_builder.contracts import ActorContext, AllotRequest, GrantRecord, Money
 from livepeer_builder.errors import OperationInProgress, ProviderError
 from livepeer_builder.http import create_app
-from livepeer_builder.services.grants import stored_id
+from livepeer_builder.services.grants import stored_id, tenant_id_of
 from livepeer_builder.services.ledger import definite_refusal
 from livepeer_builder.store import schema as t
 from livepeer_builder.testing import FakeAllocationManager, FixedClock, make_engine
@@ -208,17 +208,41 @@ async def test_a_new_grant_with_an_id_the_store_cannot_keep_is_not_read_back_and
         async with onboarding_over_rest(engine) as http:
             created = await http.post("/v1/clearinghouse/tenants", json=ONBOARD)
             again = await http.post("/v1/clearinghouse/tenants", json=ONBOARD)
-        said = created.json()["error"]
+        said = created.json()["detail"]
         assert grant_id not in said and grant_id not in created.text, "the answer repeats the id"
         assert "in the catalog" not in said and "404" not in said  # none of the provider's words
         assert provider.asked == ["POST /v1/grants"]  # no read-back, and the repeat sent nothing
         with pytest.raises(ProviderError) as as_stored:
             stored_id(grant_id, "a grant id")
-        assert created.json() == {"error": str(as_stored.value)}  # as when the grant is taken as a tenant
+        assert created.json()["detail"] == str(as_stored.value)  # as when the grant is taken as a tenant
         assert (created.status_code, again.status_code) == (502, 409)  # unknown, and the reference held
         stored = await kept(engine)
         assert stored["records"] == [("o-1", "started", [])]  # the record, with nothing noted
         assert stored["key_tenants"] == ["default"]  # the admin's own key, and none for a tenant
+
+
+@pytest.mark.parametrize("grant_id", ["a/b", "..", "grant%2F1", " grant_1 "], ids=repr)
+async def test_a_new_grant_no_route_can_name_is_not_read_back_and_no_answer_repeats_its_id(
+    database_url: str, clock: FixedClock, grant_id: str
+) -> None:
+    """The engine keeps such an id, so the grant was read back, and when that read failed the 503 named
+    it and carried the provider's words. It is no tenant either way: no read is sent now, and the answer
+    is the one a resumed onboarding gives for such a grant, 502 in the engine's words only (#158)."""
+    provider = Batteries(grant=GRANT | {"id": grant_id})
+    provider.reads_a_grant_with = 404
+    async with engine_over(provider, database_url, clock) as engine:
+        async with onboarding_over_rest(engine) as http:
+            created = await http.post("/v1/clearinghouse/tenants", json=ONBOARD)
+            again = await http.post("/v1/clearinghouse/tenants", json=ONBOARD)
+        assert grant_id not in created.text and "in the catalog" not in created.text
+        assert provider.asked == ["POST /v1/grants"]  # no read-back, and the repeat sent nothing
+        with pytest.raises(ProviderError) as as_a_tenant:
+            tenant_id_of(grant_id)
+        assert created.json()["detail"] == str(as_a_tenant.value)
+        assert (created.status_code, again.status_code) == (502, 409)  # unknown, and the reference held
+        stored = await kept(engine)
+        assert stored["records"] == [("o-1", "started", [])]
+        assert stored["key_tenants"] == ["default"]
 
 
 async def test_a_new_grant_whose_id_is_kept_and_whose_read_back_fails_is_still_named_with_the_provider_s_words(
@@ -232,10 +256,9 @@ async def test_a_new_grant_whose_id_is_kept_and_whose_read_back_fails_is_still_n
             created = await http.post("/v1/clearinghouse/tenants", json=ONBOARD)
             again = await http.post("/v1/clearinghouse/tenants", json=ONBOARD)
         assert (created.status_code, again.status_code) == (503, 409)
-        assert created.json() == {
-            "error": "grant grant_1 created but not read back: "
-            "provider HTTP 404: no grant grant_1 in the catalog"
-        }
+        assert created.json()["detail"] == (
+            "grant grant_1 created but not read back: provider HTTP 404: no grant grant_1 in the catalog"
+        )
         assert provider.asked == ["POST /v1/grants", "GET /v1/grants/grant_1"]
         assert (await kept(engine))["records"] == [("o-1", "started", [])]
         desk = engine.payments.tenants
@@ -363,7 +386,7 @@ async def test_the_rest_service_answers_such_a_key_with_502_and_its_repeat_with_
             created = await http.post(path, json=body)
             again = await http.post(path, json=body)
         assert (created.status_code, again.status_code) == (502, 409)
-        assert "an allocation id the engine cannot store" in created.json()["error"]
+        assert "an allocation id the engine cannot store" in created.json()["detail"]
         assert "x" * 201 not in created.text
 
 

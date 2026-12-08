@@ -206,10 +206,36 @@ like a source checkout. Version table: `lpb_alembic_version`.
   that ended before it. A downgrade drops the table, with any event not sent yet, and the column; the
   release at 0017 reads neither. Replicas may be replaced one at a time across it, but a process of the
   earlier release records no event for a job it ends or a cost it observes.
+- **0018, failure reasons (ISS-28, D71):** it adds no table and no column and changes no row.
+  `Failure.reason` in `lpb_jobs.failure` gains three values this release writes: `restart` and
+  `final_save_failed` on an `interrupted` job, and `queue_expired` on an async job that failed
+  `no_capacity` because it was never dispatched. A job stored earlier keeps no reason
+  ([engine.md](engine.md#category-and-recovery)). The revision exists for the step back: the release at
+  0017 reads a reason only from its closed set, so a downgrade sets these three to `null`, a page of
+  jobs at a time, and keeps the kind, the message and `payment_sent`, which say what happened. Any
+  other reason, `cancelled` included, is left as it is (`tests/store/test_failure_reasons_migration.py`).
+  It can be applied under running replicas of the release at 0017: they keep reading every job until
+  one of them reads a job this release ended with a new reason, so upgrade them before long.
+- **0019, a runner the engine could not connect to (ISS-28, D71 Q2):** it adds no table and no column and
+  changes no row. `lpb_attempts.outcome` gains `not_connected`, for an attempt whose request never went
+  out because the engine could not connect to the runner, and `Failure.reason` gains `not_connected`, for
+  the `unreachable` job such attempts end. An attempt stored earlier keeps `unreachable`. A downgrade
+  writes `not_connected` attempts as `unreachable`, the outcome the release at 0018 gave them, and sets
+  that reason to `null`; the kind, the message and `payment_sent` stay
+  (`tests/store/test_not_connected_migration.py`). It can be applied under running replicas as 0018 can.
 - **Drift:** `tests/store/test_durability.py::test_migrations_match_the_schema` fails if `schema.py`
   and the migrations disagree.
 - **Retained records:** `test_upgrade_preserves_records_written_at_each_revision` writes rows at
   revision 0001 and upgrades.
+- **0020, persistent sessions (ISS-27, D70):** it adds `lpb_sessions`, one row per session, whose job is
+  the `lpb_jobs` row with mode `session`. The session's stop address is never in it (P2):
+  `control_secret_ref` names where it is kept, and is cleared when the session ends. The upgrade changes
+  no row. A downgrade drops the table and writes each session job's mode as `immediate`, which the release
+  at 0019 reads; one still `running` is resolved `uncertain`, `interrupted`, with a payment assumed.
+- **0021, the session's relay (ISS-27, D70):** it adds `lpb_sessions.relay`, `VARCHAR(16) NOT NULL` with
+  a server default of `verbatim`, so every row stored before it reads `verbatim` and the upgrade changes
+  no row. The column is not inside 0020: a database already stamped `0020` never runs that file again
+  (Cursor, #227). A downgrade drops the column.
 
 ## Retention
 

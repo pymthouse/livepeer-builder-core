@@ -13,8 +13,9 @@ from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from livepeer_builder.config import EngineSettings
-from livepeer_builder.contracts import EngineHealth, PurgeReport, Role
+from livepeer_builder.contracts import ActorContext, EngineHealth, Me, PurgeReport, Role
 from livepeer_builder.runtime.assembly import Decorate, EngineServices, EngineSupply, build
+from livepeer_builder.services.sessions import SessionService
 from livepeer_builder.utils import run_shielded
 
 _LOG = logging.getLogger(__name__)
@@ -109,6 +110,8 @@ class BuilderEngine:
             await self._require_current_schema()
             if runs_jobs:
                 await self.jobs.recover_interrupted()
+                if isinstance(self.sessions, SessionService):  # what a restart left open (ISS-27)
+                    await self.sessions.recover()
                 # what the async worker finds waiting (ISS-26): counted here, before any loop runs, so
                 # the worker's loop reads the queue only while a job waits
                 await self.jobs.worker.count_queue()
@@ -150,6 +153,8 @@ class BuilderEngine:
         # and paid while the streams below are given their time (ISS-26). Running ones carry on.
         self.jobs.worker.close()
         await self.jobs.close_streams()  # before the store closes: open streams drain, then end abandoned
+        if isinstance(self.sessions, SessionService):  # open sessions end engine_stopped (ISS-27)
+            await self.sessions.drain()
         self._stop.set()
         await self.jobs.worker.drain()  # running async jobs end or are cancelled, and every end is written
         for task in self._tasks:
@@ -168,6 +173,10 @@ class BuilderEngine:
 
     async def __aexit__(self, *_: object) -> None:
         await self.stop()
+
+    async def whoami(self, actor: ActorContext) -> Me:  # NOSONAR - async by protocol (ActorApi)
+        """Who is asking (ISS-29, ``GET /v1/me``): any authenticated caller, of either half."""
+        return Me.of(actor)
 
     def health(self) -> EngineHealth:
         snapshot = self.discovery.snapshot

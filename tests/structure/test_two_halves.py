@@ -55,7 +55,7 @@ from livepeer_builder import EngineSettings, api, protocols
 from livepeer_builder.http import listeners
 from livepeer_builder.http.clearinghouse import mount_clearinghouse_routes
 from livepeer_builder.http.work import mount_work_routes
-from livepeer_builder.protocols import clearinghouse, conditional_writes, persistence, usage_events
+from livepeer_builder.protocols import clearinghouse, conditional_writes, persistence, sessions, usage_events
 from livepeer_builder.runtime import payment_defaults
 from livepeer_builder.services.costs import CostService, CostSyncWorker
 from livepeer_builder.services.dispatch import Dispatcher
@@ -66,6 +66,10 @@ GUIDE = "docs/design-docs/m4-guides/iss-31-payment-configurations.md"
 # Network capabilities, runner choice, the runner call, streaming, job records and the cost of each job.
 WORK = {
     "services/admission.py",
+    "services/sessions.py",  # persistent sessions: a job that holds a reservation (ISS-27)
+    "services/session_live.py",  # an open session and its clock (ISS-27)
+    "services/redaction.py",  # what a reader sees of a session job's manifests (ISS-27, P2)
+    "services/session_opening.py",  # how a session comes up, and what a restart does with one (ISS-27)
     "services/async_held.py",  # a job the worker holds, and the end the worker owes it (ISS-26)
     "services/async_jobs.py",  # the worker that runs queued jobs (ISS-26)
     "services/job_runners.py",  # who could run a job, and with which credential
@@ -90,6 +94,8 @@ WORK = {
     "http/job_handles.py",  # an async job's result and its cancel (ISS-26)
     "http/own_allocations.py",  # an enterprise engine's allotment of its own tenant's actors (T41)
     "http/served_tenants.py",  # the tenants a work engine serves beside its own, and their actors (D89)
+    "http/sessions.py",  # persistent sessions and their proxy (ISS-27)
+    "http/session_relay.py",  # how a relayed socket starts and ends (ISS-27)
     "http/streaming.py",
     "http/work.py",
     "http/openai.py",  # the OpenAI routes: each a job on LPB_OPENAI_APP or LPB_OPENAI_MODELS
@@ -117,6 +123,8 @@ CLEARINGHOUSE = {
 # that mounts the sets. A shared module may be imported by either half.
 SHARED = {
     "services/__init__.py",
+    "services/paging.py",  # the lists' cursors (ISS-29): jobs and costs are the work half's, actors both
+    "http/paging.py",
     "services/arguments.py",  # an in-process argument checked by the REST body's rule (#106 review)
     "services/keys.py",
     "services/ledger.py",
@@ -130,6 +138,7 @@ SHARED = {
     "http/limits.py",
     "http/listeners.py",  # which listener serves which group of routes (#167)
     "http/params.py",
+    "http/query_names.py",  # every route of either half refuses a query name it does not declare (#158)
     "http/replies.py",
     "http/server.py",
     "http/unprocessable.py",
@@ -137,7 +146,15 @@ SHARED = {
 
 # The five ports. Signing has no protocol of its own: it happens inside the runner transport, which may
 # also stream a reply (D33) or read one with a bound for an async job (ISS-26): the same call and payment.
-SIGNING_INSIDE = {"RunnerTransport", "StreamingRunnerTransport", "BoundedRunnerTransport", "RunnerStream"}
+# A persistent runner's reserve is a runner call with the signing inside it, as a stream's open is (ISS-27).
+SIGNING_INSIDE = {
+    "RunnerTransport",
+    "StreamingRunnerTransport",
+    "BoundedRunnerTransport",
+    "RunnerStream",
+    "ReservationTransport",
+    "Reservation",
+}
 PORTS = SIGNING_INSIDE | {"CredentialResolver", "AllocationManager", "AllowanceReader", "UsageSource"}
 # Payment protocols that are not ports: where payment keys and allocation records are kept. The work
 # half reads both through CredentialResolver and AllowanceReader. EngineStore is here because it holds
@@ -180,6 +197,11 @@ BEHIND_THE_PORTS = {
     "EngineStore",
 }
 NOT_PAYMENTS = {
+    "SessionRepo",  # sessions and the reference to their stop address (ISS-27); no key, no allocation
+    "SessionAddresses",  # a session's stop address, kept apart from payment keys (ISS-27, D84)
+    "ProxiedReply",  # a session app's answer, streamed back through the proxy (ISS-27)
+    "AppSocket",  # a WebSocket to a session's app, relayed by the proxy (ISS-27)
+    "SessionSocket",  # that socket as the session manager hands it out, with the session's ending
     "Clock",
     "Authenticator",
     "AccessPolicy",
@@ -213,7 +235,7 @@ def module_file(name: str) -> str | None:
         return None
     for candidate in (SRC.joinpath(*parts[1:]).with_suffix(".py"), SRC.joinpath(*parts[1:], "__init__.py")):
         if len(parts) > 1 and candidate.is_file():
-            return str(candidate.relative_to(SRC))
+            return candidate.relative_to(SRC).as_posix()
     return "__init__.py" if len(parts) == 1 else None
 
 
@@ -280,7 +302,7 @@ def protocol_names(relative: str) -> set[str]:
 def declared_protocols() -> set[str]:
     return {
         name
-        for module in (protocols, clearinghouse, conditional_writes, persistence, usage_events)
+        for module in (protocols, clearinghouse, conditional_writes, persistence, sessions, usage_events)
         for name, value in vars(module).items()
         if isinstance(value, type)
         and getattr(value, "_is_protocol", False)
