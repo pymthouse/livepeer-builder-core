@@ -23,6 +23,8 @@ from sqlalchemy.pool import StaticPool
 from livepeer_builder.contracts import Job, JobCost, UsageRow
 from livepeer_builder.store import schema as t
 from livepeer_builder.store.matching import in_window, jobs_not_covered, projection_current
+from livepeer_builder.store.paging import after_job, newest_first
+from livepeer_builder.store.pending_costs import read_pending
 from livepeer_builder.store.rows import chunks, load_jobs, projection, usage_row
 
 
@@ -75,12 +77,14 @@ class SqlCostSnapshot:
         return projections, await load_jobs(self._conn, list((await self._conn.execute(query)).mappings()))
 
     async def recent_with_projections(
-        self, tenant_id: str, actor_id: str | None, limit: int
+        self, tenant_id: str, actor_id: str | None, limit: int, after: UUID | None = None
     ) -> list[tuple[Job, JobCost | None]]:
         query = select(t.jobs).where(t.jobs.c.tenant_id == tenant_id)
         if actor_id is not None:
             query = query.where(t.jobs.c.actor_id == actor_id)
-        query = query.order_by(t.jobs.c.created_at.desc()).limit(limit)
+        if after is not None:  # the next page (ISS-29)
+            query = await after_job(self._conn, query, tenant_id, actor_id, after)
+        query = newest_first(query).limit(limit)
         jobs = await load_jobs(self._conn, list((await self._conn.execute(query)).mappings()))
         costs: dict[UUID, JobCost] = {}
         if jobs:
@@ -107,6 +111,17 @@ class SqlCostSnapshot:
             query = query.where(t.jobs.c.actor_id == actor_id)
         found = await self._conn.execute(query)
         return {(UUID(job_id), number): allocation_id for job_id, number, allocation_id in found}
+
+    async def pending_costs_for(
+        self,
+        allocation_id: str,
+        ended_before: datetime,
+        tenant_id: str,
+        actor_id: str | None,
+        limit: int = 100,
+    ) -> tuple[int, list[tuple[UUID, datetime]]]:
+        """The overdue pending costs ``allocation_id`` paid for, in this snapshot (ISS-28, D71 Q4)."""
+        return await read_pending(self._conn, ended_before, tenant_id, actor_id, limit, allocation_id)
 
     async def usage_for_payment_sessions(self, payment_session_ids: Sequence[str]) -> list[UsageRow]:
         return await usage_for_payment_sessions(self._conn, payment_session_ids)

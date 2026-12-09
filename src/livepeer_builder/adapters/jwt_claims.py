@@ -21,7 +21,8 @@ GRANTABLE = frozenset(
 @dataclass(frozen=True)
 class JwtSettings:
     issuer: str
-    audience: str
+    audience: tuple[str, ...]
+    mcp_resource: str | None = None
     algorithms: tuple[str, ...] = ("RS256", "ES256")
     actor_claim: str = "sub"
     tenant_claim: str | None = None  # exactly one of these (#163 review): the claim naming the tenant,
@@ -39,6 +40,8 @@ class JwtSettings:
     attribute_claims: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
+        if self.mcp_resource is not None and self.mcp_resource in self.audience:
+            raise ValueError("mcp_resource is one of the REST audiences: REST would take MCP's tokens")
         if (self.tenant_claim is None) == (self.tenant_id is None):  # neither has a default
             raise ValueError("set exactly one of tenant_claim and tenant_id: where each token's tenant is")
         if self.tenant_id is not None and len(self.tenant_id) > 200:  # every record stores 200 (schema.ID)

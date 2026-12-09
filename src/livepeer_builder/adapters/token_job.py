@@ -114,7 +114,7 @@ def context_limit(metadata: str | None) -> int | None:
         return None
     try:
         data = json.loads(metadata)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
         return None
     value = data.get("max_context") if isinstance(data, dict) else None
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:

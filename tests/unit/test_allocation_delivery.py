@@ -10,6 +10,7 @@ import ast
 import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from secrets import token_hex
 from typing import Any
 
 import httpx
@@ -95,7 +96,7 @@ class DeliveredLookingVault(MemorySecretStore):
     """A supplied store whose opaque handles happen to begin with ``delivered:``: allowed by SecretRef."""
 
     async def put(self, name: str, secret: str) -> SecretRef:
-        ref = SecretRef(ref=f"delivered:{name}")
+        ref = SecretRef(ref=f"delivered:{name}:{token_hex(4)}")  # a new one for every put (#158)
         self.values[ref.ref] = secret
         return ref
 
@@ -975,7 +976,7 @@ async def test_the_other_kind_of_route_cannot_resume_a_delivery_and_answers_409(
             "operation_ref": "first",
             "state": "started",
         }
-        assert "begun by allot_for_delivery" in refused.json()["error"]
+        assert "begun by allot_for_delivery" in refused.json()["detail"]
         assert manager.calls == ["create_key_for_grant"]  # the refused route sent nothing
         resumed = await first.post(ALLOCATION, json=body, headers=headers)
     assert resumed.status_code == 201, resumed.text
@@ -1048,10 +1049,11 @@ async def test_the_clearinghouse_roles_spec_is_published_too() -> None:
     assert spec["paths"]["/v1/clearinghouse/discovery"]["get"]["tags"] == ["clearinghouse half"]
     body = spec["components"]["schemas"]["DeliveredAllocationBody"]["properties"]
     assert {"allocation_api_key", "replayed", "resumed", "credential_custody"} <= body.keys()
-    # the role's routes and no other: every path is health or a clearinghouse route, the private group
-    # is there and tagged, and no work route or signer path is promised
-    assert set(spec["paths"]) - {"/readyz"} and all(
-        path == "/readyz" or path.startswith("/v1/clearinghouse/") for path in spec["paths"]
+    # the role's routes and no other: every path is shared (health, and who is asking: ISS-29) or a
+    # clearinghouse route, the private group is there and tagged, and no work route or signer path is promised
+    shared = {"/readyz", "/v1/me"}
+    assert set(spec["paths"]) - shared and all(
+        path in shared or path.startswith("/v1/clearinghouse/") for path in spec["paths"]
     )
     onboard = spec["paths"]["/v1/clearinghouse/tenants"]["post"]
     assert {"clearinghouse half", "private listener"} <= set(onboard["tags"])

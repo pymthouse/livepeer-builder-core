@@ -15,6 +15,8 @@ ALLOWED: dict[str, set[str]] = {
     "utils": set(),
     "contracts": set(),
     "errors": {"contracts"},
+    # how an error answers a caller: the RFC 9457 problem every adapter sends (ISS-29, ISS-30)
+    "problems": {"contracts", "errors"},
     "protocols": {"contracts", "errors"},
     "api": {"contracts", "errors", "protocols"},
     "config": {"contracts", "errors"},
@@ -45,7 +47,9 @@ ALLOWED: dict[str, set[str]] = {
         "store",
         "adapters",
     },
-    "http": {"contracts", "errors", "api", "runtime", "config"},
+    "http": {"contracts", "errors", "problems", "api", "runtime", "config", "mcp_server"},
+    # the MCP adapter (ISS-30) is a second transport over the same facade: no runtime, services or store
+    "mcp_server": {"contracts", "errors", "problems", "api", "config"},
     "entry": {"*"},
 }
 
@@ -57,11 +61,22 @@ CONFINED: dict[str, tuple[str, ...]] = {
     "livepeer_gateway": (
         "adapters/sdk.py",
         "adapters/runner_call.py",
+        "adapters/payment_events.py",
         "adapters/signer_failures.py",
         "adapters/token_funding.py",
         "adapters/token_job.py",
     ),
-    "aiohttp": ("adapters/runner_call.py", "adapters/signer_failures.py", "adapters/token_funding.py"),
+    # adapters/reservation.py is the engine's reserve and stop of a persistent runner (ISS-27)
+    "aiohttp": (
+        "adapters/runner_call.py",
+        "adapters/payment_events.py",
+        "adapters/signer_failures.py",
+        "adapters/token_funding.py",
+        "adapters/token_job.py",
+        "adapters/token_reply.py",
+        "adapters/reservation.py",
+        "adapters/session_keepalive.py",  # a session's keepalive through its proxy (ISS-27)
+    ),
     # The engine keeps a runner URL only when aiohttp's parser connects to the host it names: the rule is
     # contracts/discovery.py's, so the reader and the discovery service ask one function (#158). A runner
     # call's address is handed to aiohttp as built, so yarl cannot re-normalize it (#113, C3).
@@ -85,6 +100,8 @@ CONFINED: dict[str, tuple[str, ...]] = {
     "fastapi": ("http/",),
     "starlette": ("http/",),
     "uvicorn": ("http/server.py",),
+    "mcp": ("mcp_server/",),
+    "mcp_types": ("mcp_server/",),
 }
 # DI containers are allowed nowhere: the engine is wired by hand in runtime/assembly.py (decision 1 in
 # docs/exec-plans/active/dependency-injection-refactor.md).
@@ -109,6 +126,7 @@ REMEDIATION = {
     "contracts": "Contracts are the bottom layer and import nothing else in the package.",
     "http": "The HTTP layer calls BuilderEngine (runtime); it never reaches services or stores directly.",
     "testing": "Fakes implement protocols with contract types; they must not depend on implementations.",
+    "mcp_server": "The MCP adapter calls the EngineApi facade only, like http/; mount it from http/mcp.py.",
 }
 
 

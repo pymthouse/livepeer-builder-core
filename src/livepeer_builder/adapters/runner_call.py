@@ -33,7 +33,7 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from typing import Any
 
 import aiohttp
@@ -46,14 +46,13 @@ from livepeer_gateway.remote_signer import (
     get_signer_info,
 )
 
-from livepeer_builder.adapters.payment_events import PaymentEvents
+from livepeer_builder.adapters.payment_events import PaymentEvents, translated
 from livepeer_builder.adapters.reply_body import CHALLENGE_LIMIT, ReplyBody, answer_text, read_reply
 from livepeer_builder.adapters.runner_address import as_built, origin
 from livepeer_builder.adapters.runner_content_type import content_type_as_sent, headers_as_sent
 from livepeer_builder.adapters.runner_price import max_price, no_ceiling, payment_type
 from livepeer_builder.adapters.signer_failures import (
     classify,
-    network_kind,
     signer_message,
     unavailable_before_signing,
 )
@@ -119,13 +118,14 @@ class PaidRequest:
         self._payment_type = ""  # set by the first 402: a unit matters only when payment is asked for
         self._max_price = max_price(rate) if signer_url is not None else None
         self.identifying = False  # waiting on /sign-orchestrator-info: nothing signed, no runner asked
+        self.connected = False  # a runner connection exists; a later deadline may follow a send
 
     async def respond(self, timeout_s: float, max_bytes: int | None = None) -> tuple[int, ReplyBody, str]:
-        async with self._session(aiohttp.ClientTimeout(total=timeout_s)) as session:
+        async with self.client_session(aiohttp.ClientTimeout(total=timeout_s)) as session:
             with translated(self._events):
-                response, funding = await self._timed_answer(session)
                 # A token-priced reply is read as it arrives, so its funding sees the output delivered.
                 watch = token_stream(self)
+                response, funding = await self.answer(session)
                 try:
                     body = await read_reply(response, max_bytes, None if watch is None else watch.feed)
                 finally:
@@ -137,23 +137,35 @@ class PaidRequest:
 
     async def open(self, connect_timeout_s: float) -> "SdkRunnerStream":
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=connect_timeout_s, sock_read=None)
-        session = self._session(timeout)
+        session = self.client_session(timeout)
         try:
             with translated(self._events):
-                response, funding = await self._timed_answer(session)
+                response, funding = await self.answer(session)
         except BaseException:
             await session.close()
             raise
         return SdkRunnerStream(session, response, funding, self._events, token_stream(self))
 
-    def _session(self, timeout: aiohttp.ClientTimeout) -> aiohttp.ClientSession:
-        session = aiohttp.ClientSession(timeout=timeout, auto_decompress=not self._return_http_errors)
+    def _note_connected(self, *_args: object, **_kwargs: object) -> asyncio.Future[None]:
+        """Already-done future: awaiting it inside TCPConnector.connect does not yield."""
+        self.connected = True
+        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        return done
+
+    def client_session(self, timeout: aiohttp.ClientTimeout) -> aiohttp.ClientSession:
+        trace = aiohttp.TraceConfig()
+        trace.on_connection_create_end.append(self._note_connected)
+        trace.on_connection_reuseconn.append(self._note_connected)
+        session = aiohttp.ClientSession(
+            timeout=timeout, auto_decompress=not self._return_http_errors, trace_configs=[trace]
+        )
         # aiohttp sends an idempotent request again when a reused connection drops; a paid request
         # carries a payment, so it goes out once (tests/unit/test_native_runner_call.py).
         session._retry_connection = False
         return session
 
-    async def _timed_answer(
+    async def answer(
         self, session: aiohttp.ClientSession
     ) -> tuple[aiohttp.ClientResponse, asyncio.Task[Any] | None]:
         try:
@@ -365,6 +377,7 @@ class SdkRunnerStream:
         self._events = events
         self._tokens = tokens
         self.usage: MeasuredUsage | None = None
+        self._released = False
 
     @property
     def status_code(self) -> int:
@@ -391,6 +404,12 @@ class SdkRunnerStream:
     def timings(self) -> CallTimings:
         return self._events.timer.timings
 
+    @property
+    def released(self) -> bool:
+        """The payment loop ended on its own with ``True``: a renewal answered 404 (T17). It is kept after
+        ``aclose``: a 404 that lands while the engine stops the loop is still the release."""
+        return self._released or _returned_true(self._funding)
+
     def __aiter__(self) -> AsyncIterator[bytes]:
         return self._iterate()
 
@@ -414,23 +433,13 @@ class SdkRunnerStream:
         try:
             await stop_funding(self._funding)
         finally:
+            self._released = self.released  # a cancel of a loop that had returned keeps its result
             self._funding = None
             self._response.close()
             await self._session.close()
 
 
-@contextlib.contextmanager
-def translated(events: PaymentEvents, prefix: str = "") -> Iterator[None]:
-    """Signer and network failures become ``RunnerCallError``. ``TimeoutError`` is an ``OSError``."""
-    try:
-        yield
-    except LivepeerGatewayError as error:
-        raise signer_error(error, events) from error
-    except (aiohttp.ClientError, OSError) as error:
-        raise events.error(network_kind(error), f"{prefix}{error}") from error
-
-
-def signer_error(error: LivepeerGatewayError, events: PaymentEvents) -> RunnerCallError:
-    """The engine's account of a signer failure (``signer_failures.classify``, D58)."""
-    kind, message, status, reason = classify(error, unknown=events.unknown)
-    return events.error(kind, message, status_code=status, reason=reason)
+def _returned_true(task: asyncio.Task[Any] | None) -> bool:
+    if task is None or not task.done() or task.cancelled() or task.exception() is not None:
+        return False
+    return task.result() is True

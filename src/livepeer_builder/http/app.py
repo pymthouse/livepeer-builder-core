@@ -20,60 +20,28 @@ docs/generated/openapi-clearinghouse.json, and all three are checked for drift i
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
 from livepeer_builder.api import ClearinghouseApi, EngineApi, WorkApi
-from livepeer_builder.contracts import EngineHealth
-from livepeer_builder.errors import (
-    AccessDenied,
-    AlreadyAllotted,
-    CursorMismatch,
-    EngineError,
-    InvalidRequest,
-    JobFailed,
-    JobNotFinished,
-    JobNotQueued,
-    NoCapacity,
-    NotAuthenticated,
-    NotFound,
-    NotImplementedInMilestone,
-    NotProvisioned,
-    OperationConflict,
-    OperationExists,
-    OperationInProgress,
-    ProviderError,
-    ProviderUnavailable,
-    ResultExpired,
-    SecretReferenceNotKept,
-)
+from livepeer_builder.contracts import ActorContext, EngineHealth, Me, ProblemBody
+from livepeer_builder.errors import EngineError, NotAuthenticated, SecretReferenceNotKept
+from livepeer_builder.http.auth import actor_dependency
 from livepeer_builder.http.limits import DEFAULT_MAX_REQUEST_BYTES, install_request_limit
 from livepeer_builder.http.listeners import ListenerName, delivers_allocation_keys, mount_listener_routes
-from livepeer_builder.http.replies import JOB_ID_HEADER
+from livepeer_builder.http.query_names import engine_routes
 from livepeer_builder.http.unprocessable import install_unprocessable_handler
+from livepeer_builder.problems import PROBLEM_CONTENT_TYPE, describe
 
 _LOG = logging.getLogger(__name__)
-_FAILURE_STATUS = {
-    "no_offering": 404,
-    "no_capacity": 503,
-    "not_provisioned": 402,
-    "refused": 503,
-    "unreachable": 503,
-    "payment": 503,
-    "payment_unknown": 503,
-    "timeout": 504,
-    "runner_rejected": 422,
-    "runner_error": 502,
-    "interrupted": 502,
-    "result_not_stored": 502,  # the runner answered, and its reply was more than the engine stores
+# Every operation's 4XX and 5XX answers are RFC 9457 problems (ISS-29, D72), declared once for all of them.
+_PROBLEM = {
+    "model": ProblemBody,
+    "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` "
+    "(docs/contracts/engine.md#problems).",
 }
-_RETRY_AFTER = {"no_capacity": "5", "refused": "5", "unreachable": "5", "payment": "10"}
-# A signer refusal is the payer's to fix, not a reason to retry (D58): no Retry-After. A job its caller
-# cancelled while it was queued never ran and never will (D69): its result is gone for good.
-_REFUSAL_STATUS = {"not_authorized": 403, "allowance_exhausted": 402, "cancelled": 410}
-_HELD = {"command", "operation_ref", "state"}  # what a 409 shows of an admin command holding the reference
 
 
 def create_app(
@@ -121,137 +89,122 @@ def shared_app(
             if manage_lifecycle:
                 await engine.stop()
 
-    app = FastAPI(title="livepeer-builder", version=engine.health().version, lifespan=lifespan)
+    app = FastAPI(
+        title="livepeer-builder",
+        version=engine.health().version,
+        lifespan=lifespan,
+        responses={"4XX": _PROBLEM, "5XX": _PROBLEM},
+    )
+    _problems_in_the_schema(app)
     _install_error_handlers(app, engine)
     install_request_limit(app, max_request_bytes)  # 413 before a body is held in memory (D59)
+    _health_routes(app, engine)
+    return app
 
+
+@engine_routes
+def _health_routes(app: FastAPI, engine: WorkApi | ClearinghouseApi) -> None:
     @app.get("/livez", include_in_schema=False)
     async def livez() -> dict[str, str]:
         return {"status": "ok"}
 
-    @app.get("/readyz", response_model=EngineHealth)
+    @app.get(
+        "/readyz",
+        response_model=EngineHealth,
+        responses={503: {"model": EngineHealth, "description": "The engine is not ready."}},
+    )
     async def readyz(response: Response) -> EngineHealth:
         health = engine.health()
         response.status_code = 200 if health.ready else 503
         return health
 
-    return app
+    Caller = Annotated[ActorContext, Depends(actor_dependency(engine))]
+
+    @app.get("/v1/me")
+    async def me(caller: Caller) -> Me:
+        """Who is asking: the actor the credential stands for, its tenant, the kind of credential and what
+        it may do (ISS-29). Any authenticated caller, of either half; never the credential itself."""
+        return await engine.whoami(caller)
 
 
 def _install_error_handlers(app: FastAPI, engine: WorkApi | ClearinghouseApi) -> None:
-    def problem(
-        status: int, message: str, headers: dict[str, str] | None = None, **extra: Any
-    ) -> JSONResponse:
-        return JSONResponse({"error": message, **extra}, status_code=status, headers=headers)
-
+    """Every engine error is answered as its problem (``problems.describe``), the MCP adapter's too."""
     install_unprocessable_handler(app)
 
-    @app.exception_handler(NotAuthenticated)
-    async def _unauthenticated(_: Request, exc: NotAuthenticated) -> Response:
-        challenge = engine.authenticator.challenge()
-        return problem(401, str(exc), {"WWW-Authenticate": challenge} if challenge else None)
+    def answer(request: Request, exc: Exception) -> Response:
+        problem = describe(exc) if isinstance(exc, EngineError) else None
+        if problem is None:  # registered for EngineError only; kept for the type checker
+            raise exc
+        headers = dict(problem.headers)
+        if isinstance(exc, NotAuthenticated) and (challenge := engine.authenticator.challenge()):
+            headers["WWW-Authenticate"] = challenge
+        if isinstance(exc, SecretReferenceNotKept):
+            # Logged here, since no server logs an error that was answered, and its text is what the
+            # caller does next.
+            _LOG.error(
+                "the secret store returned a reference the engine's records cannot keep",
+                extra={"event": "payments.secret_reference_not_kept", "error": str(exc)},
+            )
+        elif problem.code == "internal":  # its words stay in the log: they may name an address
+            _LOG.error(
+                "an engine error reached a route",
+                extra={"event": "http.engine_error", "error_type": type(exc).__name__, "error": str(exc)},
+            )
+        body = problem.body
+        if request.url.path in ("/v1/chat/completions", "/v1/completions") or (
+            request.url.path.startswith("/v1/actors/") and request.url.path.endswith("/allocation")
+        ):
+            body["error"] = problem.detail
+        return JSONResponse(body, problem.status, headers=headers or None, media_type=PROBLEM_CONTENT_TYPE)
 
-    @app.exception_handler(JobFailed)
-    async def _failed(_: Request, exc: JobFailed) -> Response:
-        failure = exc.job.failure
-        kind = failure.kind if failure else "runner_error"
-        refusal = _REFUSAL_STATUS.get(failure.reason or "") if failure else None
-        if refusal is not None:
-            status = refusal
-        elif failure and kind == "runner_rejected" and failure.status_code:
-            status = failure.status_code
-        else:
-            status = _FAILURE_STATUS.get(kind, 502)
-        headers = {JOB_ID_HEADER: str(exc.job.id)}
-        if kind in _RETRY_AFTER and refusal is None:
-            headers["Retry-After"] = _RETRY_AFTER[kind]
-        return problem(status, str(exc), headers, job=exc.job.model_dump(mode="json"))
+    app.add_exception_handler(EngineError, answer)
 
-    @app.exception_handler(OperationExists)
-    async def _exists(_: Request, exc: OperationExists) -> Response:
-        """Both carry what holds the reference; one still running asks the caller to come back (D57)."""
-        headers, held = _holder(exc)
-        code = "operation_exists"
-        if isinstance(exc, OperationInProgress):
-            headers["Retry-After"] = str(exc.retry_after_s)
-            code = "operation_in_progress"
-        return problem(409, str(exc), headers, code=code, **held)
 
-    @app.exception_handler(OperationConflict)
-    async def _conflict(_: Request, exc: OperationConflict) -> Response:
-        headers, held = _holder(exc)
-        held.pop("job", None)
-        return problem(409, str(exc), headers, code="operation_conflict", **held)
+def _problems_in_the_schema(app: FastAPI) -> None:
+    """The published schema says what the engine sends. FastAPI files a response model under
+    ``application/json``; every error answer is a ``ProblemBody`` sent as ``application/problem+json``. A
+    declared ``4XX`` also stands for the 422 FastAPI would document, whose field errors are ``errors``."""
+    generate = app.openapi
+    as_problem = {PROBLEM_CONTENT_TYPE: {"schema": {"$ref": "#/components/schemas/ProblemBody"}}}
 
-    @app.exception_handler(JobNotFinished)
-    async def _not_finished(_: Request, exc: JobNotFinished) -> Response:
-        headers = {JOB_ID_HEADER: str(exc.job.id), "Retry-After": str(exc.retry_after_s)}
-        return problem(409, str(exc), headers, code="job_not_finished", job=exc.job.model_dump(mode="json"))
+    def openapi() -> dict[str, Any]:
+        if app.openapi_schema is not None:
+            return app.openapi_schema
+        schema = generate()
+        for path, operations in schema.get("paths", {}).items():
+            for method, operation in operations.items():
+                _declare_problems(path, method, operation, as_problem)
+        app.openapi_schema = schema
+        return schema
 
-    @app.exception_handler(JobNotQueued)
-    async def _not_queued(_: Request, exc: JobNotQueued) -> Response:
-        headers = {JOB_ID_HEADER: str(exc.job.id)}
-        return problem(409, str(exc), headers, code="job_not_queued", job=exc.job.model_dump(mode="json"))
+    app.openapi = openapi  # type: ignore[method-assign]
 
-    @app.exception_handler(ResultExpired)
-    async def _expired(_: Request, exc: ResultExpired) -> Response:
-        headers = {JOB_ID_HEADER: str(exc.job.id)}
-        return problem(410, str(exc), headers, code="result_expired", job=exc.job.model_dump(mode="json"))
 
-    @app.exception_handler(AlreadyAllotted)
-    async def _allotted(_: Request, exc: AlreadyAllotted) -> Response:
-        return problem(409, str(exc), code="already_allotted", actor=exc.actor.model_dump(mode="json"))
-
-    @app.exception_handler(CursorMismatch)
-    async def _cursor(_: Request, exc: CursorMismatch) -> Response:
-        """A usage cursor the provider refuses for this tenant: the caller's to fix, by reading again."""
-        return problem(400, str(exc), code="cursor_mismatch")
-
-    @app.exception_handler(SecretReferenceNotKept)
-    async def _reference_not_kept(_: Request, exc: SecretReferenceNotKept) -> Response:
-        """A 500 that is the engine's own answer: the error's text is what the caller has to do next,
-        and an unhandled error answers the bare text "Internal Server Error". Logged here, since no
-        server logs an error that was answered."""
-        _LOG.error(
-            "the secret store returned a reference the engine's records cannot keep",
-            extra={"event": "payments.secret_reference_not_kept", "error": str(exc)},
-        )
-        return problem(500, str(exc), code="secret_reference_not_kept")
-
-    @app.exception_handler(NoCapacity)
-    async def _capacity(_: Request, exc: NoCapacity) -> Response:
-        return problem(503, str(exc), {"Retry-After": str(exc.retry_after_s)})
-
-    @app.exception_handler(NotImplementedInMilestone)
-    async def _reserved(_: Request, exc: NotImplementedInMilestone) -> Response:
-        return problem(501, str(exc), milestone=exc.milestone, ticket=exc.ticket)
-
-    simple: dict[type[EngineError], int] = {
-        AccessDenied: 403,
-        NotFound: 404,
-        InvalidRequest: 400,
-        NotProvisioned: 402,
-        ProviderUnavailable: 503,
+# A streamed job can answer with the runner's own status and bytes (return_http_errors).
+_RUNNER_BODY = {
+    "schema": {
+        "type": "string",
+        "format": "binary",
+        "description": "The runner's body, with the runner's status and content type.",
     }
-    for error_type, status in simple.items():
-        app.add_exception_handler(error_type, _status_handler(status))
-
-    @app.exception_handler(ProviderError)
-    async def _provider(_: Request, exc: ProviderError) -> Response:
-        status = exc.status_code if exc.status_code in (400, 404, 409, 422) else 502
-        return problem(status, str(exc))
+}
 
 
-def _holder(exc: OperationExists | OperationConflict) -> tuple[dict[str, str], dict[str, Any]]:
-    """The job holding a reference (its id as a header), or the admin command (D57, ISS-11)."""
-    if exc.job is not None:
-        return {JOB_ID_HEADER: str(exc.job.id)}, {"job": exc.job.model_dump(mode="json")}
-    operation = exc.operation
-    return {}, {} if operation is None else {"operation": operation.model_dump(include=_HELD)}
+def _declare_problems(path: str, method: str, operation: dict[str, Any], as_problem: dict[str, Any]) -> None:
+    """A specific status that already names a body wins. ``/readyz`` answers 503 with ``EngineHealth``.
+    A 4xx or 5xx with no body is the problem the handler sends. ``POST /v1/jobs`` also returns the
+    runner's body when a stream stops on the runner's status."""
+    for status, answer in operation.get("responses", {}).items():
+        if not _error_status(status):
+            continue
+        if status not in ("4XX", "5XX") and answer.get("content"):
+            continue
+        content = dict(as_problem)
+        if path == "/v1/jobs" and method == "post" and status in ("4XX", "5XX"):
+            content["*/*"] = dict(_RUNNER_BODY)
+        answer["content"] = content
 
 
-def _status_handler(status: int) -> Any:
-    async def handler(_: Request, exc: Exception) -> Response:
-        return JSONResponse({"error": str(exc)}, status_code=status)
-
-    return handler
+def _error_status(status: str) -> bool:
+    """A wildcard error range, or one HTTP error status."""
+    return status in ("4XX", "5XX") or (len(status) == 3 and status.isdigit() and status[0] in "45")

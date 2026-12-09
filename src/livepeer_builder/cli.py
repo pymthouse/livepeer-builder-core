@@ -25,6 +25,7 @@ lpb gen-docs [--check] regenerate docs/generated (openapi.json, openapi-work.jso
 
 import argparse
 import asyncio
+import importlib.util
 import json
 import sys
 import tempfile
@@ -181,6 +182,9 @@ async def _bootstrap(args: argparse.Namespace) -> None:
 
 
 async def _gen_secret_key(_: argparse.Namespace) -> None:
+    """Print a new ``LPB_SECRET_KEY`` once. Stdout is that key, so it can go straight into the secret
+    manager. Nothing else is written: the logging handler is stderr, and this command does not log."""
+    # codeql[py/clear-text-logging-sensitive-data] stdout is the one-time key, not a log line
     print(generate_secret_key())
 
 
@@ -225,7 +229,11 @@ async def _serve(_: argparse.Namespace) -> None:
     except ImportError:
         print("the REST service needs: pip install 'livepeer-builder[server]'", file=sys.stderr)
         raise SystemExit(2) from None
-    await serve(EngineSettings.from_env())
+    settings = EngineSettings.from_env()
+    if settings.mcp and importlib.util.find_spec("mcp") is None:
+        print("LPB_MCP=true needs: pip install 'livepeer-builder[mcp]'", file=sys.stderr)
+        raise SystemExit(2)
+    await serve(settings)
 
 
 async def _payments_check(_: argparse.Namespace) -> int:

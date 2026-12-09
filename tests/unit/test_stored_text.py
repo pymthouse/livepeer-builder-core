@@ -9,6 +9,7 @@ An actor's secret reference is the exception: opaque text of any length (migrati
 
 import json
 from decimal import Decimal
+from secrets import token_hex
 from typing import Any
 
 import httpx
@@ -64,7 +65,7 @@ async def test_rest_refuses_a_lone_surrogate_in_a_job_s_text_with_422_before_any
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://engine") as client:
         answer = await client.post("/v1/jobs", content=body, headers=headers)
     assert answer.status_code == 422, answer.text
-    refusal = answer.json()["detail"][0]
+    refusal = answer.json()["errors"][0]
     assert (refusal["loc"], refusal["input"]) == (["body", field], SURROGATE)
     assert answer.content.isascii()  # the 422 repeats the surrogate as the escape it came in as
     assert await engine.jobs.list_jobs(admin) == [] and transport.calls == []
@@ -80,7 +81,7 @@ async def test_a_422_still_repeats_any_other_input_as_utf_8(
         headers = {"Authorization": f"Bearer {key.token}"}
         answer = await client.post("/v1/jobs", json={"app": "é\x00"}, headers=headers)
     assert answer.status_code == 422, answer.text
-    assert answer.headers["content-type"] == "application/json"
+    assert answer.headers["content-type"] == "application/problem+json"
     assert '"input":"é\\u0000"'.encode() in answer.content  # as FastAPI writes it: "é" is not escaped
 
 
@@ -113,7 +114,7 @@ class VaultSecretStore(MemorySecretStore):
     """A supplied SecretStore whose reference is a long path, as an external vault's can be."""
 
     async def put(self, name: str, secret: str) -> SecretRef:
-        ref = f"vault:{name}/{'p' * 300}"
+        ref = f"vault:{name}/{'p' * 300}/{token_hex(4)}"  # a new one for every put (#158)
         self.values[ref] = secret
         return SecretRef(ref=ref)
 

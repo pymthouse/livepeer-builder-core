@@ -37,11 +37,12 @@ uv sync --all-extras                     # install (Python 3.12, uv)
 uv run pytest                            # unit, store (SQLite) and structural tests
 uv run pytest --cov --cov-report=json && uv run python scripts/check_coverage.py   # coverage gates
 uv run diff-cover coverage.xml --compare-branch=origin/main --fail-under=90  # needs --cov-report=xml
-LPB_TEST_POSTGRES_URL=postgresql+asyncpg://... uv run pytest tests/store   # also on Postgres
+LPB_TEST_POSTGRES_URL=postgresql+asyncpg://... uv run pytest tests/store -n auto   # also on Postgres; each xdist worker gets its own database
 uv run ruff check . && uv run ruff format --check .
 uv run mypy                              # strict
 uv run python scripts/check_docs.py      # links, anchors, indexes, exec-plan shape
 uv run lpb gen-docs                      # regenerate docs/generated after schema/API changes
+uv run python scripts/check_api_compat.py  # REST breaks since the newest v* tag by PEP 440 (rest.md lists allowed ones under its heading)
 uv run lpb smoke                         # import, migrate, start, health, stop (a throwaway database)
 ```
 

@@ -28,6 +28,7 @@ from livepeer_builder.contracts import (
     ResultRef,
     SecretRef,
     SeenActor,
+    Session,
     SetAsideUsage,
     SyncCheckpoint,
     UsageRow,
@@ -102,8 +103,18 @@ class JobRepo(Protocol):
     async def get_job(self, job_id: UUID) -> Job | None: ...
 
     async def list_jobs(
-        self, tenant_id: str, actor_id: str | None, limit: int = 50, before: datetime | None = None
-    ) -> list[Job]: ...
+        self,
+        tenant_id: str,
+        actor_id: str | None,
+        limit: int = 50,
+        before: datetime | None = None,
+        after: UUID | None = None,
+    ) -> list[Job]:
+        """Newest first by ``(created_at, id)``. ``after`` (ISS-29) is the job a page continues after:
+        the jobs that follow it, in the same scope, and ``InvalidCursor`` when the scope holds no such
+        job. The engine passes ``after`` only for a next page, so a supplied store without it lists the
+        first page as before."""
+        ...
 
     async def start_attempt(self, attempt: Attempt, *, claim: int | None = None) -> bool:
         """Insert the attempt, before its call. ``claim`` is the number of the claim an async job runs
@@ -270,6 +281,56 @@ class OperationRepo(Protocol):
 
 
 @runtime_checkable
+class SessionRepo(Protocol):
+    """Optional for a store: persistent sessions (ISS-27). The packaged SQL store has it; with a supplied
+    store without it, the engine opens no session. A session's stop address is kept in the SecretStore,
+    and the record names it (``control_secret_ref``), never the address itself (P2)."""
+
+    async def create_session(self, session: Session) -> None: ...
+
+    async def get_session(self, session_id: UUID) -> Session | None: ...
+
+    async def list_sessions(
+        self, tenant_id: str, actor_id: str | None, limit: int = 50, after: UUID | None = None
+    ) -> list[Session]:
+        """Newest first by ``(created_at, id)``: a tenant's, or one actor's. ``after`` continues after that
+        session; one the list does not hold is ``InvalidCursor``."""
+        ...
+
+    async def save_session(self, session: Session, control_secret_ref: SecretRef | None) -> None:
+        """Write the session's state, ending and times, and the reference its stop address is kept under
+        (``None`` once it ended)."""
+        ...
+
+    async def live_sessions(self) -> list[tuple[Session, SecretRef | None]]:
+        """Every session still ``opening`` or ``open``, with its stop address's reference: what a restart
+        found and has to end."""
+        ...
+
+
+@runtime_checkable
+class PendingCostReads(Protocol):
+    """Optional for a store: the ended jobs whose cost is still ``pending`` (ISS-28, D71 Q4), for health's
+    count. The packaged SQL store has it; with a supplied store without it, ``/readyz`` publishes the count
+    as ``null``. Reconciliation does not read it: its list is ``PendingCostSnapshot.pending_costs_for``."""
+
+    async def pending_costs_ended_before(
+        self,
+        ended_before: datetime,
+        tenant_id: str | None = None,
+        actor_id: str | None = None,
+        limit: int = 100,
+    ) -> tuple[int, list[tuple[UUID, datetime]]]:
+        """How many jobs ended before ``ended_before`` with a cost still pending, and the oldest ``limit`` of
+        them with when each ended. Pending is what cost classification says: a manifest that is not
+        ``unpaid`` and is ``unmatched``, or ``matched`` with no applied usage row yet, unless a projection
+        stored after the job ended, from its current evidence, says otherwise (usage retention deletes rows
+        and leaves projections). Every tenant's when ``tenant_id`` is ``None``; one actor's when
+        ``actor_id`` is given."""
+        ...
+
+
+@runtime_checkable
 class UsageSetAsideRepo(Protocol):
     """Optional for a store: where cost sync records the usage rows it left out (#114, C13). The packaged
     SQL store has it. A supplied store without it still syncs: such a row is left out and logged once per
@@ -325,12 +386,30 @@ class CostSnapshot(Protocol):
         ...
 
     async def recent_with_projections(
-        self, tenant_id: str, actor_id: str | None, limit: int
-    ) -> list[tuple[Job, JobCost | None]]: ...
+        self, tenant_id: str, actor_id: str | None, limit: int, after: UUID | None = None
+    ) -> list[tuple[Job, JobCost | None]]:
+        """``after`` as ``JobRepo.list_jobs`` reads it (ISS-29)."""
+        ...
 
     async def usage_for_payment_sessions(self, payment_session_ids: Sequence[str]) -> list[UsageRow]: ...
 
     async def unattributed_usage(self, allocation_id: str) -> list[UsageRow]: ...
+
+
+@runtime_checkable
+class PendingCostSnapshot(CostSnapshot, Protocol):
+    """A cost snapshot that also reads the overdue pending costs one allocation paid for (ISS-28, D71 Q4),
+    so a reconciliation lists them from the same snapshot as its classes. Optional, as the others: without
+    it, the reconciliation's ``pending_too_long`` and ``pending_too_long_count`` are ``null``."""
+
+    async def pending_costs_for(
+        self,
+        allocation_id: str,
+        ended_before: datetime,
+        tenant_id: str,
+        actor_id: str | None,
+        limit: int = 100,
+    ) -> tuple[int, list[tuple[UUID, datetime]]]: ...
 
 
 @runtime_checkable
