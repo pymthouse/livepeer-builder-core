@@ -68,10 +68,7 @@ COMMA_SEPARATED = ("auth", "jwt_algorithms", "jwt_token_types", "jwt_audience", 
 
 
 class EngineSettings(UsageEventSettings, OpenAISettings):  # config/events.py, config/openai.py
-    # A refused value is never echoed: several settings are secrets, or may carry one (signer_url). This
-    # hides it from str(error); _a_refusal_holds_no_value, below every rule, from every other form. That
-    # keeps each rule's words, so no rule's words quote a value given: they name the setting and say what
-    # it needs (tests/unit/test_settings_refusals.py tries every refusal with a value of its own).
+    # Settings can contain secrets. Redact their values both in validation errors and in each refusal.
     model_config = ConfigDict(hide_input_in_errors=True)  # merged with Contract's frozen, extra="forbid"
 
     engine_id: str = Field(default="livepeer-builder", min_length=1)  # namespaces provider idempotency keys
