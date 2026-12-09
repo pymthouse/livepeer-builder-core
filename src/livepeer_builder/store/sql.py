@@ -38,6 +38,7 @@ from livepeer_builder.store.matching import (
 )
 from livepeer_builder.store.migrate import upgrade
 from livepeer_builder.store.operations import SqlOperations
+from livepeer_builder.store.pending_costs import SqlPendingCosts
 from livepeer_builder.store.rows import chunks, insert_once, load_jobs
 from livepeer_builder.store.served_tenants import SqlServedTenants
 from livepeer_builder.store.sessions import SqlSessions
@@ -75,6 +76,7 @@ class SqlStore(
     SqlSessions,
     SqlUsageEvents,
     SqlServedTenants,
+    SqlPendingCosts,
 ):
     def __init__(self, engine: AsyncEngine) -> None:
         self.engine = engine

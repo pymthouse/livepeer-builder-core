@@ -63,6 +63,7 @@ classDiagram
         +headers tuple~str str~[]
         +manifest_ids str[]
         +payment_sent bool
+        +released bool
         +status_code int
         +__aiter__() AsyncIterator
         +async aclose() None
@@ -177,6 +178,10 @@ classDiagram
         <<interface>>
         +async send(events) None
     }
+    class PendingCostReads {
+        <<interface>>
+        +async pending_costs_ended_before(ended_before, tenant_id, actor_id, limit) tuple~int tuple~UUID datetime~[]~
+    }
     class SessionRepo {
         <<interface>>
         +async create_session(session) None
@@ -239,6 +244,15 @@ classDiagram
         <<interface>>
         +async attempt_allocations(tenant_id, actor_id) map
         +async job_with_projection(job_id) tuple~Job JobCost?~?
+        +async projections_and_unprojected(tenant_id, actor_id, start, end) tuple~tuple~str JobCost~[] Job[]~
+        +async recent_with_projections(tenant_id, actor_id, limit, after) tuple~Job JobCost?~[]
+        +async unattributed_usage(allocation_id) UsageRow[]
+        +async usage_for_payment_sessions(payment_session_ids) UsageRow[]
+    }
+    class PendingCostSnapshot {
+        <<interface>>
+        +async job_with_projection(job_id) tuple~Job JobCost?~?
+        +async pending_costs_for(allocation_id, ended_before, tenant_id, actor_id, limit) tuple~int tuple~UUID datetime~[]~
         +async projections_and_unprojected(tenant_id, actor_id, start, end) tuple~tuple~str JobCost~[] Job[]~
         +async recent_with_projections(tenant_id, actor_id, limit, after) tuple~Job JobCost?~[]
         +async unattributed_usage(allocation_id) UsageRow[]
@@ -327,6 +341,7 @@ classDiagram
     ServedTenantKeys <|.. TenantWires
     ServedTenantRepo <|.. SqlStore
     UsageEventSink <|.. CloudEventsSink
+    PendingCostReads <|.. SqlStore
     SessionRepo <|.. SqlStore
     SessionAddresses <|.. StoredSessionAddresses
     ReservationTransport <|.. SdkRunnerTransport
@@ -336,6 +351,7 @@ classDiagram
     SessionSocket <|.. RelayedSocket
     CostSnapshot <|.. SqlCostSnapshot
     AllocationCostSnapshot <|.. SqlCostSnapshot
+    PendingCostSnapshot <|.. SqlCostSnapshot
     Clock <|.. SystemClock
     EventFeed <|.. ReservedEventFeed
     SessionManager <|.. ReservedSessions
@@ -382,6 +398,7 @@ classDiagram
 | `ServedTenantKeys` | `TenantWires` | `livepeer_builder.adapters.clearinghouse_tenants` |
 | `ServedTenantRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageEventSink` | `CloudEventsSink` | `livepeer_builder.adapters.usage_sink` |
+| `PendingCostReads` | `SqlStore` | `livepeer_builder.store.sql` |
 | `SessionRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `SessionAddresses` | `StoredSessionAddresses` | `livepeer_builder.runtime.session_parts` |
 | `ReservationTransport` | `SdkRunnerTransport` | `livepeer_builder.adapters.sdk` |
@@ -391,6 +408,7 @@ classDiagram
 | `SessionSocket` | `RelayedSocket` | `livepeer_builder.services.session_live` |
 | `CostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
 | `AllocationCostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
+| `PendingCostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
 | `Clock` | `SystemClock` | `livepeer_builder.adapters.clock` |
 | `EventFeed` | `ReservedEventFeed` | `livepeer_builder.services.reserved` |
 | `SessionManager` | `ReservedSessions` | `livepeer_builder.services.reserved` |

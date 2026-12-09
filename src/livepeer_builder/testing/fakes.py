@@ -126,6 +126,8 @@ class StreamScript:
     payment_sent: bool = True
     timings: CallTimings | None = None
     usage: MeasuredUsage | None = None  # what a token-priced stream measured, once it ended
+    released: bool = False  # the orchestrator released the paying session while the stream ran (T17)
+    released_at_close: bool = False  # ... with its 404 landing as the stream closes: the race T17 names
     open_delay_s: float = 0.0
     honors_deadline: bool = True
 
@@ -163,6 +165,10 @@ class ScriptedStream:
     @property
     def payment_sent(self) -> bool:
         return self._script.payment_sent
+
+    @property
+    def released(self) -> bool:
+        return self._script.released or (self._script.released_at_close and self.closed)
 
     def __aiter__(self) -> AsyncIterator[bytes]:
         return self._iterate()

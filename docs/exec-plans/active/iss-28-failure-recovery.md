@@ -57,12 +57,46 @@ From ISS-28, as amended on 13 November 2026.
   Migration 0019 changes no row and its downgrade writes the outcome back as `unreachable`. Shown by
   `tests/unit/test_connect_phase.py` (a real refused connection in `test_runner_call.py`) and
   `tests/store/test_not_connected_migration.py`.
-- [ ] Later in the stack: health's count of costs left `pending` past a threshold, and their listing
-  in reconciliation (Q4). Health already counts the usage rows cost sync set aside (#114).
-- [ ] After ISS-27's sessions: T17 from the SDK loop's result, the stream rows after a release, and the
-  session rows; then the consumers.
+- [x] **2 December 2026, slice 3d: costs pending too long (Q4).** Health counts the ended jobs whose
+  cost stayed `pending` past `LPB_COST_PENDING_ALERT_S` (default 3600) and the oldest's age
+  (`costs_pending_too_long`, `oldest_pending_cost_s`), counted after each cost sync, `null` when a sync
+  could not count them; reconciliation lists the reconciled allocation's (`pending_too_long`, `reporting` /
+  `admin`, the oldest 100, and their count): the jobs whose waiting payment session is on an attempt that
+  allocation paid, read in its snapshot. The store answers with one query (`store/pending_costs.py`) that
+  applies cost classification's pending rule, so no live classification pass is needed: health through
+  `PendingCostReads`, reconciliation through `PendingCostSnapshot.pending_costs_for`. The job and its cost class do not change.
+  Shown by `tests/store/test_pending_costs.py` and `tests/unit/test_pending_costs.py`.
+- [x] **2 December 2026, slice 3c: T17 and the session rows.** `RunnerStream.released` reads the SDK
+  payment loop's result (a renewal 404), and a stream that ends after a release ends `uncertain`,
+  `abandoned` with the new reason `released`, `execution` / `check`, however cleanly the runner ended it
+  (`services/streams.py`). Migration 0022 changes no row; its downgrade clears the reason. The
+  session-end rows this slice pins, already on the base from ISS-27 (#225): a session that was open ends
+  its job `succeeded` (its `ending` says why); one that never opened is classified as its failure says;
+  a session a restart found ends `interrupted` / `restart`, `check`, never `resume` — an open session's
+  attempt stays `in_flight`, and `final_save_failed` is the end only when its attempt had already
+  succeeded and the job's end was lost. T17 is closed. Shown by
+  `tests/unit/test_released_streams.py` (the loopback signer's renewal 404),
+  `tests/store/test_released_migration.py` and `tests/unit/test_session_recovery.py`.
+- [ ] The consumers (ChatLPT and inference-gateway) switch to `recovery`.
 
 ## Decision log
+
+- **2 December 2026, slice 3d (Q4).** The age is counted from the job's end, not from its last cost
+  sync, and health's figure is as of the last sync, so `/readyz` reads no database. Reconciliation
+  lists the reconciled actor's jobs (or the tenant's), whatever allocation paid them. Source: this pull
+  request, for Mike's review. **Changed 4 December 2026** (Cursor, #231): reconciliation answers for one
+  allocation (#115, C9), so the list and its count are that allocation's, read in its snapshot.
+  **Changed 8 December 2026** (review of #231): a job whose stored projection still stands for it
+  (stored after it ended, from its current evidence) and is not `pending` is not counted, whatever its
+  usage rows say now. Classification reads that projection in place of the rows, and
+  `LPB_RETENTION_USAGE_DAYS` deletes rows while keeping their jobs, so the raw rule alone counted
+  observed costs again once retention ran.
+
+- **2 December 2026, slice 3c.** A session released by its orchestrator ends its job `succeeded`, not
+  `failed` / `final` when no traffic flowed as #73's table proposed: the session was open and paid for,
+  its `ending` (`released`) says what happened, and nothing is left to recover (the decision of ISS-27's
+  slice 3). A stream's release is different: the answer the caller holds may be cut short, so it is
+  `uncertain`. Source: this pull request, for Mike's review.
 
 - **13 November 2026, D71.** Q1: the cost class follows the job. Q2: a connect-phase failure with
   nothing paid is `retry`, on a closed list. Q3: a runner's own 4xx is `validation` / `fix_request`,
@@ -110,3 +144,8 @@ From ISS-28, as amended on 13 November 2026.
   `sock_connect`, so a handshake that never finishes is a plain `TimeoutError`. It is `not_connected`
   when no connection exists, and `timeout` once one does. `not_connected` is the job's reason only
   when every attempt is that outcome. Source: review of this pull request, against D71 Q2.
+- **8 December 2026, the reason's migration is 0022, not 0021 (stack update).** ISS-27's `0021`, the
+  session's `relay` column, joined the stack first, and two revisions cannot share a number: this
+  branch's revision was renumbered to `0022`, revising `0021`. Its downgrade still clears the reason to
+  the release at 0021, which reads the same closed set the release at 0020 did. Source: stack update
+  after #227's review fix (#229, `ecac9ede`).

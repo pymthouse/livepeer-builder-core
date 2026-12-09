@@ -48,6 +48,8 @@ from livepeer_builder.protocols.persistence import EngineStore as EngineStore
 from livepeer_builder.protocols.persistence import JobRepo as JobRepo
 from livepeer_builder.protocols.persistence import KeyRepo as KeyRepo
 from livepeer_builder.protocols.persistence import OperationRepo as OperationRepo
+from livepeer_builder.protocols.persistence import PendingCostReads as PendingCostReads
+from livepeer_builder.protocols.persistence import PendingCostSnapshot as PendingCostSnapshot
 from livepeer_builder.protocols.persistence import SecretRepo as SecretRepo
 from livepeer_builder.protocols.persistence import ServedTenantRepo as ServedTenantRepo
 from livepeer_builder.protocols.persistence import SessionRepo as SessionRepo
@@ -183,6 +185,15 @@ class RunnerStream(Protocol):
 
     @property
     def payment_sent(self) -> bool: ...
+
+    @property
+    def released(self) -> bool:
+        """The orchestrator released the session that paid for the stream while it ran: a metered
+        stream's renewal answered 404 (T17). The work may not have run to its end, whatever the runner
+        then sent. It stays ``True`` after ``aclose`` once the payment loop returned ``True``, and the
+        engine reads it then, after closing the stream, so a release that lands as the runner ends the
+        body is kept; a loop still waiting for its next renewal at the close leaves it ``False``."""
+        ...
 
     def __aiter__(self) -> AsyncIterator[bytes]: ...
 

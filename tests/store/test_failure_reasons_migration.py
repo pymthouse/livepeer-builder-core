@@ -83,4 +83,5 @@ def test_a_downgrade_to_0019_clears_every_reason_added_since() -> None:
     since_0019 = import_module("livepeer_builder.store.migrations.versions.0020_failure_reasons")
     since_0020 = import_module("livepeer_builder.store.migrations.versions.0021_not_connected")
     cleared = since_0019.REASONS_SINCE_0019 | since_0020.REASONS_SINCE_0020
-    assert set(get_args(FailureReason)) - REASONS_AT_0019 == cleared
+    since_0023 = import_module("livepeer_builder.store.migrations.versions.0024_released")
+    assert set(get_args(FailureReason)) - REASONS_AT_0019 == cleared | since_0023.REASONS_SINCE_0023

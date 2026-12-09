@@ -32,6 +32,9 @@ release ([what changes](contracts/index.md#upgrading-to-the-domain-language-name
 | `LPB_ASYNC_POLL_S` | `1` | How often the async worker looks at the queue while jobs wait. A submit wakes it at once, and an engine with nothing queued does not look. It is also how long the worker backs off after a step that failed, how long a job that was given back or whose claim failed is left alone (doubling each time, up to 32 intervals), and how often an end the store refused is written again |
 | `LPB_ASYNC_DRAIN_TIMEOUT_S` | `30` | On stop, how long running async jobs may take to end before they are cancelled: one stopped before its first attempt goes back to the queue (on the third claim that counts it ends `failed`, `interrupted`; a claim given back by a job that only had to wait does not count), and any other ends `uncertain` when it may have paid |
 | `LPB_DISCOVERY_INTERVAL_S`, `LPB_COST_SYNC_INTERVAL_S` | `15`, `30` | Background loops |
+| `LPB_MCP_RESOURCE` | unset | The MCP endpoint's URL (its path is `LPB_MCP_PATH`): with `jwt`, the engine serves RFC 9728 metadata for it, and the endpoint takes only tokens for it, REST only the others ([mcp.md](contracts/mcp.md#authentication)) |
+| `LPB_MCP`, `LPB_MCP_PATH`, `LPB_MCP_ALLOWED_ORIGINS`, `LPB_MCP_MAX_RESULT_BYTES` | `false`, `/mcp`, none, `1048576` | The MCP endpoint (ISS-30, the `[mcp]` extra): on, where it is served beside the work routes, the `Origin`s it takes (any other is 403), and the largest result returned inline ([mcp.md](contracts/mcp.md)) |
+| `LPB_COST_PENDING_ALERT_S` | `3600` | How long after its job ended a cost may stay `pending` before health counts it and reconciliation lists it (ISS-28, Q4). Its usage has not arrived or not matched: look at the usage feed. The job and its cost class do not change |
 | `LPB_RATE_MAX_AGE_S` | `600` | An orchestrator-stamped rate older than this makes its offering `stale` ([engine.md](contracts/engine.md#rates-iss-10)). Catalog policy (D62 (3)). The default is two of livepeer/node `livepeer-discovery`'s default 5-minute refreshes |
 | `LPB_STREAM_FINALIZE_TIMEOUT_S` | `10` | The most a stream's closing writes may take; the slot is released regardless (D34) |
 | `LPB_STREAM_DRAIN_TIMEOUT_S` | `30` | On stop, how long open streams may finish before they are abandoned (D36) |
@@ -44,7 +47,7 @@ release ([what changes](contracts/index.md#upgrading-to-the-domain-language-name
 | `LPB_RETENTION_RESULTS_DAYS` | `7` | How long an async job's stored result is kept after the job ended (at least 1). In code, `EngineSettings(retention_results_days=None)` keeps it as long as its job. The job keeps its record ([persistence.md](contracts/persistence.md#retention)) |
 | `LPB_RETENTION_INTERVAL_S` | `21600` (6 h) | How often the retention purge runs, in every engine that runs jobs. With job or usage retention on, the first purge runs at start; otherwise one interval after it, so the default settings add no write at start. With every retention setting off it still runs: a result stored while results had a time keeps its `expires_at` and is deleted when that time comes |
 | `LPB_AUTH` | `api_keys` | `api_keys`, `jwt`, or `jwt,api_keys`: which credentials the REST service accepts ([access.md](contracts/access.md#jwt-bearer)). `jwt` alone turns engine API keys off |
-| `LPB_JWT_ISSUER`, `LPB_JWT_AUDIENCE` | unset | Required with `jwt`: the exact `iss` (`https`), and the value `aud` must contain |
+| `LPB_JWT_ISSUER`, `LPB_JWT_AUDIENCE` | unset | Required with `jwt`: the exact `iss` (`https`), and the values (comma-separated) one of which `aud` must contain (D73 point 2) |
 | `LPB_JWT_JWKS_URL` | unset | The issuer's keys (`https`); unset, found through the issuer's OpenID or RFC 8414 metadata |
 | `LPB_JWT_ALLOW_HTTP` | `false` | Development only: allows an `http` issuer and key URL, such as a local Keycloak |
 | `LPB_JWT_TOKEN_TYPES` | `at+jwt,application/at+jwt` | Accepted `typ` headers (RFC 9068). Adding `jwt` accepts plain JWTs and drops the `client_id` and `jti` requirements: weaker |
@@ -171,11 +174,11 @@ engine, so a health check may use either. The log line `http.listeners_bound` na
 
 Health is reported by `GET /readyz` (and `engine.health()`): the engine's role (#169), discovery
 freshness and errors, the last cost sync, its error and the count of usage rows it has set aside
-(`cost_sync_set_aside`), running jobs, the async jobs waiting (`queued_jobs`) and how long the oldest
-has waited in seconds (`oldest_queued_s`, `null` when none waits; ISS-26), the job events (when the
-sink last took a batch, `usage_events_at`; the last failure's code, `usage_events_error`; and how many
-events the sink refused and wait for an operator, `usage_events_parked`; all `null` when the engine
-sends none, [job events](contracts/engine.md#job-events)), and the version. Alert on
+(`cost_sync_set_aside`), the ended jobs whose cost has stayed `pending` longer than
+`LPB_COST_PENDING_ALERT_S` and how long ago the oldest ended (`costs_pending_too_long`,
+`oldest_pending_cost_s`, as of the last cost sync, `null` when that sync could not count them and logged
+`costs.pending_count_failed`; ISS-28, D71 Q4), running jobs, the async jobs waiting (`queued_jobs`) and how long the oldest
+has waited in seconds (`oldest_queued_s`, `null` when none waits; ISS-26), and the version. Alert on
 `oldest_queued_s`, not on the depth of the queue: a deep queue that drains is healthy, and one old
 job means nothing is being claimed. Both numbers are the worker's last count, read without a database
 call: a count under way when a job is queued is not kept, so for a moment they may say more than the

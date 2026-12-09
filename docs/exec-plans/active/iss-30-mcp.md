@@ -43,12 +43,55 @@ From ISS-30, as amended on 13 and 18 November 2026.
   never leaves the services. REST's handlers answer from it, with no change in what a caller sees.
   Shown by `tests/unit/test_error_description.py`: every answer is pinned as `releases/m4` gave it,
   checked over REST and against `describe`, and every engine error type is answered or named internal.
-- [ ] Slice 2: `mcp_server/` with `lpk_` keys, the tool table, the `[mcp]` extra and mounting; structure
-  tests.
-- [ ] Slice 3: the JWT audience list, RFC 9728 metadata, `resource_metadata` on a 401; the documents;
-  the interoperability evidence.
+- [x] **2 December 2026, slice 2: the MCP server.** `mcp_server/` (the gate, the tool table, the results)
+  and `http/mcp.py` come from the spike, onto this stack: errors take REST's problem and code from
+  `problems.describe`, so a failed job is `job_failed` over MCP as over REST; a tool answer that holds a
+  job has a schema with its `category` and `recovery`. `lpb serve` mounts it with `LPB_MCP=true` on each
+  listener that serves the work routes, never on an engine in its `clearinghouse` role. The `[mcp]`
+  extra pins `mcp==2.3.0` and `mcp-types==2.3.0` (the dev group too); the layer rules, the confined
+  imports and the import weight name them. Shown by `tests/unit/test_mcp.py`, `test_mcp_mounting.py` and
+  `test_mcp_serving.py`.
+- [x] **2 December 2026, slice 3: the protected resource.** `LPB_JWT_AUDIENCE` is a list (D73 point 2).
+  `LPB_MCP_RESOURCE` names the endpoint's URL: with `jwt`, the engine serves RFC 9728 metadata at
+  `/.well-known/oauth-protected-resource{LPB_MCP_PATH}` (`mcp_server/metadata.py`), MCP's 401 adds
+  `resource_metadata`, and the JWT authenticator takes a token for that resource on the MCP path alone and
+  REST's audiences elsewhere (Q2's proposal). Shown by `tests/unit/test_mcp_resource.py`.
+- [ ] The interoperability evidence with the pinned host (Claude Code, D73 point 7): it needs a dev stack
+  with an identity provider.
+- [x] **2 December 2026, slice 4: the tools D73 adds.** `whoami` and `cancel_job` (D73 point 1, from
+  ISS-29 and ISS-26); `list_offerings` answers short rows, filtered by a part of the app's name or a mode,
+  with the count of matches, and `describe_offering(app)` gives one app's offerings in full, as REST lists
+  them. Shown by `tests/unit/test_mcp.py`.
 
 ## Decision log
+
+- **8 December 2026, slice 3, which audience.** The JWT adapter chooses the MCP resource or REST's
+  audiences by the endpoint the engine routed the request to, which the MCP gate names on the
+  `AuthRequest` (`endpoint="mcp"`), not by comparing the path with `LPB_MCP_PATH`: `/mcp%0A` is routed to
+  the endpoint, and an app mounted under a prefix gives the whole path, and either took REST's audiences
+  there. `JwtSettings.mcp` (path, resource) becomes `mcp_resource`, refused when it is also a REST
+  audience, as `EngineSettings` refuses it. The resource's path stays `LPB_MCP_PATH`: the RFC 9728
+  document is served at the app's root. Source: review of #237, for Mike's review.
+
+- **2 December 2026, slice 3 (Q2).** The proposal is built: the MCP endpoint takes only a token for
+  `LPB_MCP_RESOURCE`, and REST only one for `LPB_JWT_AUDIENCE`, so neither can be replayed at the other;
+  the resource is not one of REST's audiences. The authenticator tells them apart by the request's path.
+  `LPB_MCP_RESOURCE`'s path must be `LPB_MCP_PATH`, so the metadata's URL is the one the engine serves.
+  The metadata asks no credential. Source: this pull request, for Mike's review. **Changed 8 December
+  2026** (review of #237): by the endpoint the request was routed to, not its path (above).
+
+- **8 December 2026, slice 2, the embedder's mount.** `mount_mcp` takes the engine's settings with no
+  default, so an embedder's mount serves its `LPB_MCP_*` and not `/mcp` with no allowed origin, and it
+  refuses an app that already serves its path, so `extend` cannot mount a second session manager beside
+  `LPB_MCP=true`'s. An embedder passes `functools.partial(mount_mcp, settings=settings)` as `extend`.
+  `WorkApi` does not grow a `settings` property for it. Source: review of #236, for Mike's review.
+
+- **2 December 2026, slice 2.** The spike's error codes of its own (`not_provisioned`, `cancelled`) give
+  way to REST's code table (D72, ISS-29): such a job is `job_failed`, with its `kind` and `reason`. A tool
+  answer's job is a `JobOutput`, whose schema is pydantic's serialization one: the SDK checks a tool's
+  structured content against a schema read in validation mode, which leaves out computed fields.
+  `invalid_arguments` stays MCP's own code for arguments the job contract refuses, as REST's is
+  `validation_failed`. Source: this pull request, for Mike's review.
 
 - **13 November 2026, D73.** Q1 to Q7: the guide's tools plus `whoami` and `cancel_job`, a compact and
   filterable `list_offerings`; `LPB_JWT_AUDIENCE` becomes a list; a result over the cap carries no bytes

@@ -5,6 +5,9 @@ The store keeps a session and the reference to its stop address, never the addre
 live ones for a restart. The downgrade leaves every job readable by the release at 0021, whose
 ``ExecutionMode`` is a closed set without ``session``: a session job reads ``immediate``, and one still
 running is resolved ``uncertain``, ``interrupted``, with a payment assumed.
+
+0022 (``released``, ISS-28) arrives after 0021 on this branch; the relay tests stop at 0021, the last
+revision this ticket owns.
 """
 
 import json
@@ -74,7 +77,7 @@ async def test_the_downgrade_reads_a_session_job_as_immediate_and_resolves_a_run
     engine = create_engine(database_url)
     try:
         await upgrade(engine)
-        assert await current_revision(engine) == head_revision() == "0023"
+        assert await current_revision(engine) == head_revision() == "0024"
         store = SqlStore(engine)
         running = make_job(clock, state="running").model_copy(update={"mode": "session"})
         ended = make_job(clock, state="succeeded").model_copy(update={"mode": "session"})
@@ -137,7 +140,7 @@ async def test_a_database_stamped_0022_gains_the_relay_column_from_0023(
                 )
             )
         await upgrade(engine)  # 0023: the column arrives on that row
-        assert await current_revision(engine) == head_revision() == "0023"
+        assert await current_revision(engine) == head_revision() == "0024"
         assert await stored(store, "SELECT relay FROM lpb_sessions WHERE id = :id", str(job.id)) == "verbatim"
         kept = await store.get_session(job.id)  # and the store reads what the column holds
         assert kept is not None and kept.relay == "verbatim"

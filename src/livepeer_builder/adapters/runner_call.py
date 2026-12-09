@@ -33,7 +33,7 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator
 from typing import Any
 
 import aiohttp
@@ -46,14 +46,13 @@ from livepeer_gateway.remote_signer import (
     get_signer_info,
 )
 
-from livepeer_builder.adapters.payment_events import PaymentEvents
+from livepeer_builder.adapters.payment_events import PaymentEvents, translated
 from livepeer_builder.adapters.reply_body import CHALLENGE_LIMIT, ReplyBody, answer_text, read_reply
 from livepeer_builder.adapters.runner_address import as_built, origin
 from livepeer_builder.adapters.runner_content_type import content_type_as_sent, headers_as_sent
 from livepeer_builder.adapters.runner_price import max_price, no_ceiling, payment_type
 from livepeer_builder.adapters.signer_failures import (
     classify,
-    runner_network_kind,
     signer_message,
     unavailable_before_signing,
 )
@@ -378,6 +377,7 @@ class SdkRunnerStream:
         self._events = events
         self._tokens = tokens
         self.usage: MeasuredUsage | None = None
+        self._released = False
 
     @property
     def status_code(self) -> int:
@@ -404,6 +404,12 @@ class SdkRunnerStream:
     def timings(self) -> CallTimings:
         return self._events.timer.timings
 
+    @property
+    def released(self) -> bool:
+        """The payment loop ended on its own with ``True``: a renewal answered 404 (T17). It is kept after
+        ``aclose``: a 404 that lands while the engine stops the loop is still the release."""
+        return self._released or _returned_true(self._funding)
+
     def __aiter__(self) -> AsyncIterator[bytes]:
         return self._iterate()
 
@@ -427,23 +433,13 @@ class SdkRunnerStream:
         try:
             await stop_funding(self._funding)
         finally:
+            self._released = self.released  # a cancel of a loop that had returned keeps its result
             self._funding = None
             self._response.close()
             await self._session.close()
 
 
-@contextlib.contextmanager
-def translated(events: PaymentEvents, prefix: str = "") -> Iterator[None]:
-    """Signer and network failures become ``RunnerCallError``. ``TimeoutError`` is an ``OSError``."""
-    try:
-        yield
-    except LivepeerGatewayError as error:
-        raise signer_error(error, events) from error
-    except (aiohttp.ClientError, OSError) as error:
-        raise events.error(runner_network_kind(error), f"{prefix}{error}") from error
-
-
-def signer_error(error: LivepeerGatewayError, events: PaymentEvents) -> RunnerCallError:
-    """The engine's account of a signer failure (``signer_failures.classify``, D58)."""
-    kind, message, status, reason = classify(error, unknown=events.unknown)
-    return events.error(kind, message, status_code=status, reason=reason)
+def _returned_true(task: asyncio.Task[Any] | None) -> bool:
+    if task is None or not task.done() or task.cancelled() or task.exception() is not None:
+        return False
+    return task.result() is True

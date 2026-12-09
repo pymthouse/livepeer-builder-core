@@ -11,6 +11,7 @@ the contract is fixed but the implementation is scheduled later; calling it answ
 | [payments.md](payments.md): allocations, allotment, units, cost classification | ISS-04 | Implemented for self-hosted payments; the payment clearinghouse (D82) is M4 work (ISS-31) |
 | [events.md](events.md): versioned event feed | ISS-02 | Defined; held in M3 (D60) |
 | [persistence.md](persistence.md): store, migrations, retention, backup | ISS-06 | Implemented |
+| [mcp.md](mcp.md): MCP tools over Streamable HTTP, beside the work routes, with REST's auth and problems | ISS-30 | Implemented, off by default (`LPB_MCP=true`, the `[mcp]` extra); served where the work routes are, never by an engine in its `clearinghouse` role. With `jwt` and `LPB_MCP_RESOURCE`, it serves RFC 9728 metadata and takes only tokens whose audience is the endpoint's (D73 point 2) |
 | [discovery.md](discovery.md): livepeer/node's `/discovery` contract | ISS-09, #45, D63 | `HttpDiscoverySource` reads `LPB_DISCOVERY_URL`. This repository ships no discovery process; a clearinghouse's engine serves the document it read (#166) |
 
 The REST surface is generated into [../generated/openapi.json](../generated/openapi.json): every route
@@ -32,6 +33,46 @@ in its `both` or `clearinghouse` role.
 | `WorkApi` (and so `EngineApi`) | No member for allotment | `own_allocations: OwnAllocationsApi \| None`: `allot(admin, actor_id, amount, *, label="", operation_ref)` and `get(admin, actor_id)`, with the tenant fixed at construction. `None` unless the engine is in its `work` role | A caller's own implementation of `WorkApi` or `EngineApi` adds the member; `None` serves no new route |
 | REST, `work` role | No route that allots | `POST` and `GET /v1/actors/{actor_id}/allocation`. The key goes into the engine's `SecretStore`, and the answer is the record (`ActorAllocation`, `AllocationRead`) with no key | Nothing. `engine.payments.allot` with the clearinghouse tenant still works in-process |
 | `lpb gen-docs` | Wrote `openapi.json` and `openapi-clearinghouse.json` | Writes `openapi-work.json` too, and `--check` holds it | Nothing |
+
+## Upgrading to audiences and the MCP resource (ISS-30)
+
+| What | Before | Now |
+| --- | --- | --- |
+| `LPB_JWT_AUDIENCE` | One value | A comma-separated list; a token for any of them is taken. One value reads as before |
+| `JwtSettings.audience` (embedding the JWT adapter) | `str` | `tuple[str, ...]` (a `str` is still taken as one); `mcp_resource` names the MCP endpoint's resource, and may not be one of `audience` |
+| `LPB_MCP_RESOURCE` | | The MCP endpoint's URL: with `jwt`, RFC 9728 metadata at `/.well-known/oauth-protected-resource{LPB_MCP_PATH}`, `resource_metadata` on MCP's 401, and a token for it is taken at MCP alone, and REST's at REST alone |
+| `AuthRequest` (a supplied authenticator) | | Also `endpoint`, `rest` or `mcp`: the endpoint the engine routed the request to. Defaults to `rest`; read it, not the path, to treat MCP apart |
+
+## Upgrading to the MCP endpoint (ISS-30)
+
+Additive, and off by default ([mcp.md](mcp.md)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `[mcp]` extra | | `mcp==2.3.0`, `mcp-types==2.3.0` (with `[server]`) |
+| Settings | | `LPB_MCP`, `LPB_MCP_PATH`, `LPB_MCP_ALLOWED_ORIGINS`, `LPB_MCP_MAX_RESULT_BYTES` |
+| `lpb serve` with `LPB_MCP=true` | | MCP at `LPB_MCP_PATH` on each listener that serves the work routes, with REST's authentication and problems; without the `[mcp]` extra, it exits 2 with what to install |
+
+## Upgrading to costs reported pending too long (ISS-28, Q4)
+
+Additive ([payments.md](payments.md#job-cost-status)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `EngineHealth` (`/readyz`) | | `costs_pending_too_long` and `oldest_pending_cost_s`: ended jobs whose cost stayed `pending` past `LPB_COST_PENDING_ALERT_S`, as of the last cost sync; `null` before it, with a store that cannot count them, or when the last sync could not (`costs.pending_count_failed` is logged) |
+| `Reconciliation` | | `pending_too_long` (`PendingTooLong`: `job_id`, `ended_at`, `reporting` / `admin`; the oldest 100) and `pending_too_long_count`: the reconciled allocation's, from its snapshot; both `null` when the store's snapshot cannot read them |
+| Settings | | `LPB_COST_PENDING_ALERT_S` (3600) |
+| A supplied store | | Optional `PendingCostReads.pending_costs_ended_before` for health (`null` without it) and `PendingCostSnapshot.pending_costs_for` on its cost snapshot for reconciliation (without it both are `null`: unknown, not none overdue) |
+
+## Upgrading to released streams (ISS-28, T17)
+
+| What | Before | Now |
+| --- | --- | --- |
+| A metered stream whose paying session the orchestrator released while it ran (a renewal 404) | `succeeded` when the runner then ended the stream cleanly | `uncertain`, `abandoned` / `released`, `execution` / `check` ([engine.md](engine.md#failures)) |
+| `FailureReason` | | Also `released`. A `match` on the reason needs a case for it, or a default |
+| `RunnerStream` (a supplied transport) | | Also `released`: `True` once the stream's payment loop ended on a release, and still `True` after `aclose`: the engine reads it after closing the stream. A stream with no renewals answers `False` |
+| A session job a restart found open | `interrupted` / `restart`, `execution` / `check` | unchanged (ISS-27, #225); this release's `test_session_recovery.py` pins the row |
+| Schema | Revision 0021 | 0022: no table and no column. A downgrade to 0021 sets the reason `released` to `null` ([persistence.md](persistence.md#migrations)) |
 
 ## Upgrading to the session WebSocket relay (ISS-27)
 
