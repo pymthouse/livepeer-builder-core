@@ -60,7 +60,7 @@ system ([contract](../../contracts/engine.md#job-events)).
   the backlog. Events go with their job under job retention.
 - 2026-12-01 (John): a correction sends a second cost event that carries only the difference, under its own
   id (`job/<id>/cost/<revision>`), so the sum of a job's cost events is its cost
-  ([T55](../tech-debt-tracker.md), closed). The difference is worked out in the transaction that stores
+  ([T58](../tech-debt-tracker.md), closed). The difference is worked out in the transaction that stores
   the correction, from the figures the earlier events recorded, so a cost event's money is fixed when it
   is owed and not read again when it is sent.
 - 2026-12-01 (John): the delivered event carries the job's measured usage when it was reported. The
