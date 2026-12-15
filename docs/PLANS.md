@@ -68,5 +68,10 @@ left open is in [milestones.md](product-specs/milestones.md#carried-forward-to-m
 | Job events to a CloudEvents sink (PymtHouse's OpenMeter export, Part 2) | [active/job-events.md](exec-plans/active/job-events.md) | John (Mike reviews) |
 | One work engine for several tenants (D89, proposed) | [active/served-tenants.md](exec-plans/active/served-tenants.md) | John (Mike reviews) |
 | Token-priced payments (D88; extends D62 and D53) | [active/token-payments.md](exec-plans/active/token-payments.md) | Mike reviews |
+| ISS-27 Persistent application endpoints (sessions) | [completed/iss-27-persistent-endpoints.md](exec-plans/completed/iss-27-persistent-endpoints.md) | John (Mike reviews) |
+| ISS-28 Failure classification and recovery across baseline modes | [completed/iss-28-failure-recovery.md](exec-plans/completed/iss-28-failure-recovery.md) | John (Mike reviews) |
+| ISS-29 REST coverage across the required execution modes | [completed/iss-29-rest-coverage.md](exec-plans/completed/iss-29-rest-coverage.md) | John (Mike reviews) |
+| ISS-30 The same authorized journey through MCP | [completed/iss-30-mcp.md](exec-plans/completed/iss-30-mcp.md) | John (Mike reviews) |
+| ISS-32 Package embedding, service consumption and enterprise extensions | [active/iss-32-embedding-and-extensions.md](exec-plans/active/iss-32-embedding-and-extensions.md) | John (Mike reviews) |
 
 Nothing closes without Mike's review. Josh reviews engine code.

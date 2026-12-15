@@ -63,6 +63,7 @@ classDiagram
         +headers tuple~str str~[]
         +manifest_ids str[]
         +payment_sent bool
+        +released bool
         +status_code int
         +__aiter__() AsyncIterator
         +async aclose() None
@@ -177,11 +178,65 @@ classDiagram
         <<interface>>
         +async send(events) None
     }
+    class PendingCostReads {
+        <<interface>>
+        +async pending_costs_ended_before(ended_before, tenant_id, actor_id, limit) tuple~int tuple~UUID datetime~[]~
+    }
+    class SessionRepo {
+        <<interface>>
+        +async create_session(session) None
+        +async get_session(session_id) Session?
+        +async list_sessions(tenant_id, actor_id, limit, after) Session[]
+        +async live_sessions() tuple~Session SecretRef?~[]
+        +async save_session(session, control_secret_ref) None
+    }
+    class SessionAddresses {
+        <<interface>>
+        +async forget(ref) None
+        +async keep(session_id, address) SecretRef
+        +async read(ref) str
+    }
+    class ReservationTransport {
+        <<interface>>
+        +async reserve(runner, credential, on_signed, timeout_s) Reservation
+        +async stop_reserved(control_url) None
+    }
+    class Reservation {
+        <<interface>>
+        +async connect(request) AppSocket
+        +async ended() enum?
+        +async forward(request) ProxiedReply
+        +async kept_alive(path, in_flight) None
+        +async stop() None
+    }
+    class ProxiedReply {
+        <<interface>>
+        +async aclose() None
+        +chunks() AsyncIterator
+    }
+    class AppSocket {
+        <<interface>>
+        +close_code int?
+        +protocol str?
+        +async close() None
+        +async receive() str or bytes?
+        +async send(frame) None
+    }
+    class SessionSocket {
+        <<interface>>
+        +close_code int?
+        +ending enum?
+        +protocol str?
+        +relay enum
+        +async close() None
+        +async receive() str or bytes?
+        +async send(frame) None
+    }
     class CostSnapshot {
         <<interface>>
         +async job_with_projection(job_id) tuple~Job JobCost?~?
         +async projections_and_unprojected(tenant_id, actor_id, start, end) tuple~tuple~str JobCost~[] Job[]~
-        +async recent_with_projections(tenant_id, actor_id, limit) tuple~Job JobCost?~[]
+        +async recent_with_projections(tenant_id, actor_id, limit, after) tuple~Job JobCost?~[]
         +async unattributed_usage(allocation_id) UsageRow[]
         +async usage_for_payment_sessions(payment_session_ids) UsageRow[]
     }
@@ -190,7 +245,16 @@ classDiagram
         +async attempt_allocations(tenant_id, actor_id) map
         +async job_with_projection(job_id) tuple~Job JobCost?~?
         +async projections_and_unprojected(tenant_id, actor_id, start, end) tuple~tuple~str JobCost~[] Job[]~
-        +async recent_with_projections(tenant_id, actor_id, limit) tuple~Job JobCost?~[]
+        +async recent_with_projections(tenant_id, actor_id, limit, after) tuple~Job JobCost?~[]
+        +async unattributed_usage(allocation_id) UsageRow[]
+        +async usage_for_payment_sessions(payment_session_ids) UsageRow[]
+    }
+    class PendingCostSnapshot {
+        <<interface>>
+        +async job_with_projection(job_id) tuple~Job JobCost?~?
+        +async pending_costs_for(allocation_id, ended_before, tenant_id, actor_id, limit) tuple~int tuple~UUID datetime~[]~
+        +async projections_and_unprojected(tenant_id, actor_id, start, end) tuple~tuple~str JobCost~[] Job[]~
+        +async recent_with_projections(tenant_id, actor_id, limit, after) tuple~Job JobCost?~[]
         +async unattributed_usage(allocation_id) UsageRow[]
         +async usage_for_payment_sessions(payment_session_ids) UsageRow[]
     }
@@ -205,6 +269,10 @@ classDiagram
     class SessionManager {
         <<interface>>
         +async close(actor, session_id) Session
+        +async connect(actor, session_id, request) SessionSocket
+        +async forward(actor, session_id, request) ProxiedReply
+        +async get(actor, session_id) Session
+        +async list_sessions(actor, limit, cursor) Session[]
         +async open(actor, request) Session
     }
     class ApiKeyAuthenticator
@@ -221,14 +289,19 @@ classDiagram
     class JwtBearerAuthenticator
     class MostCapacityFirst
     class PaymentsService
+    class RelayedSocket
     class ReservedEventFeed
     class ReservedSessions
     class RoutingSecretStore
+    class SdkAppSocket
+    class SdkProxiedReply
+    class SdkReservation
     class SdkRunnerStream
     class SdkRunnerTransport
     class SqlCostSnapshot
     class SqlMaintenance
     class SqlStore
+    class StoredSessionAddresses
     class SystemClock
     class TenantWires
     Authenticator <|.. ApiKeyAuthenticator
@@ -268,8 +341,17 @@ classDiagram
     ServedTenantKeys <|.. TenantWires
     ServedTenantRepo <|.. SqlStore
     UsageEventSink <|.. CloudEventsSink
+    PendingCostReads <|.. SqlStore
+    SessionRepo <|.. SqlStore
+    SessionAddresses <|.. StoredSessionAddresses
+    ReservationTransport <|.. SdkRunnerTransport
+    Reservation <|.. SdkReservation
+    ProxiedReply <|.. SdkProxiedReply
+    AppSocket <|.. SdkAppSocket
+    SessionSocket <|.. RelayedSocket
     CostSnapshot <|.. SqlCostSnapshot
     AllocationCostSnapshot <|.. SqlCostSnapshot
+    PendingCostSnapshot <|.. SqlCostSnapshot
     Clock <|.. SystemClock
     EventFeed <|.. ReservedEventFeed
     SessionManager <|.. ReservedSessions
@@ -316,8 +398,17 @@ classDiagram
 | `ServedTenantKeys` | `TenantWires` | `livepeer_builder.adapters.clearinghouse_tenants` |
 | `ServedTenantRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageEventSink` | `CloudEventsSink` | `livepeer_builder.adapters.usage_sink` |
+| `PendingCostReads` | `SqlStore` | `livepeer_builder.store.sql` |
+| `SessionRepo` | `SqlStore` | `livepeer_builder.store.sql` |
+| `SessionAddresses` | `StoredSessionAddresses` | `livepeer_builder.runtime.session_parts` |
+| `ReservationTransport` | `SdkRunnerTransport` | `livepeer_builder.adapters.sdk` |
+| `Reservation` | `SdkReservation` | `livepeer_builder.adapters.reservation` |
+| `ProxiedReply` | `SdkProxiedReply` | `livepeer_builder.adapters.reservation` |
+| `AppSocket` | `SdkAppSocket` | `livepeer_builder.adapters.reservation` |
+| `SessionSocket` | `RelayedSocket` | `livepeer_builder.services.session_live` |
 | `CostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
 | `AllocationCostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
+| `PendingCostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
 | `Clock` | `SystemClock` | `livepeer_builder.adapters.clock` |
 | `EventFeed` | `ReservedEventFeed` | `livepeer_builder.services.reserved` |
 | `SessionManager` | `ReservedSessions` | `livepeer_builder.services.reserved` |

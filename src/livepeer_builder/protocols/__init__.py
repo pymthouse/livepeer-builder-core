@@ -23,6 +23,7 @@ from livepeer_builder.contracts import (
     NewAllocationKey,
     Operation,
     PaymentKey,
+    ProxiedRequest,
     ResourceRef,
     Runner,
     RunnerReply,
@@ -47,10 +48,20 @@ from livepeer_builder.protocols.persistence import EngineStore as EngineStore
 from livepeer_builder.protocols.persistence import JobRepo as JobRepo
 from livepeer_builder.protocols.persistence import KeyRepo as KeyRepo
 from livepeer_builder.protocols.persistence import OperationRepo as OperationRepo
+from livepeer_builder.protocols.persistence import PendingCostReads as PendingCostReads
+from livepeer_builder.protocols.persistence import PendingCostSnapshot as PendingCostSnapshot
 from livepeer_builder.protocols.persistence import SecretRepo as SecretRepo
 from livepeer_builder.protocols.persistence import ServedTenantRepo as ServedTenantRepo
+from livepeer_builder.protocols.persistence import SessionRepo as SessionRepo
 from livepeer_builder.protocols.persistence import StoreMaintenance as StoreMaintenance
 from livepeer_builder.protocols.persistence import UsageSetAsideRepo as UsageSetAsideRepo
+from livepeer_builder.protocols.sessions import AppSocket as AppSocket
+from livepeer_builder.protocols.sessions import FundingEnd as FundingEnd
+from livepeer_builder.protocols.sessions import ProxiedReply as ProxiedReply
+from livepeer_builder.protocols.sessions import Reservation as Reservation
+from livepeer_builder.protocols.sessions import ReservationTransport as ReservationTransport
+from livepeer_builder.protocols.sessions import SessionAddresses as SessionAddresses
+from livepeer_builder.protocols.sessions import SessionSocket as SessionSocket
 from livepeer_builder.protocols.usage_events import UsageEventRepo as UsageEventRepo
 from livepeer_builder.protocols.usage_events import UsageEventSink as UsageEventSink
 
@@ -89,7 +100,18 @@ class AccessPolicy(Protocol):
 class SecretStore(Protocol):
     """Holds secrets (payment keys). Records, events and logs only ever hold the SecretRef."""
 
-    async def put(self, name: str, secret: str) -> SecretRef: ...
+    async def put(self, name: str, secret: str) -> SecretRef:
+        """Store ``secret`` and return its reference, which no earlier ``put`` of this store returned:
+        for the same ``name`` too, and whether or not the earlier secret was deleted since (#158).
+        ``name`` says whose secret it is (``lpg/<tenant>/<actor>``), for people and for the store; it is
+        not the reference.
+
+        The engine deletes a secret by its reference, and a record may name a reference long after its
+        secret was stored. A store that returns one reference for a name (one path for an actor) is
+        not supported: each ``put`` writes over the secret the actor's row names before the row moves,
+        and a command that then deletes its own copy deletes the live key's secret
+        (docs/contracts/payments.md#allotment)."""
+        ...
 
     async def get(self, ref: SecretRef) -> str: ...
 
@@ -164,6 +186,15 @@ class RunnerStream(Protocol):
     @property
     def payment_sent(self) -> bool: ...
 
+    @property
+    def released(self) -> bool:
+        """The orchestrator released the session that paid for the stream while it ran: a metered
+        stream's renewal answered 404 (T17). The work may not have run to its end, whatever the runner
+        then sent. It stays ``True`` after ``aclose`` once the payment loop returned ``True``, and the
+        engine reads it then, after closing the stream, so a release that lands as the runner ends the
+        body is kept; a loop still waiting for its next renewal at the close leaves it ``False``."""
+        ...
+
     def __aiter__(self) -> AsyncIterator[bytes]: ...
 
     async def aclose(self) -> None: ...
@@ -175,9 +206,10 @@ class StreamingRunnerTransport(RunnerTransport, Protocol):
 
     ``open`` returns once the runner answered with its status and headers. It must give up after
     ``request.first_byte_timeout_s``. A deadline during signer identity, before the runner is asked, is
-    ``payment`` / ``signer_unavailable`` (nothing was signed, D58 (4)); any later one is
-    ``RunnerCallError("timeout", ...)`` with the payment evidence so far. The engine stops an ``open``
-    that runs well past that and treats it as paid (D35).
+    ``payment`` / ``signer_unavailable`` (nothing was signed, D58 (4)). One that fires before any
+    connection exists is ``RunnerCallError("not_connected", ...)`` (D71 Q2). One after a connection
+    exists is ``RunnerCallError("timeout", ...)`` with the payment evidence so far. The engine stops an
+    ``open`` that runs well past that and treats it as paid (D35).
     """
 
     async def open(
@@ -370,8 +402,29 @@ class EventFeed(Protocol):
 
 
 class SessionManager(Protocol):
-    """Persistent runner sessions, proxied by the engine (M4, ISS-27)."""
+    """Persistent runner sessions, proxied by the engine (M4, ISS-27). ``jobs.run`` opens, closes and uses
+    a session, and ``jobs.read`` reads one (D70 point 3); another actor's is ``NotFound``."""
 
     async def open(self, actor: ActorContext, request: SessionRequest) -> Session: ...
 
     async def close(self, actor: ActorContext, session_id: UUID) -> Session: ...
+
+    async def get(self, actor: ActorContext, session_id: UUID) -> Session: ...
+
+    async def list_sessions(
+        self, actor: ActorContext, *, limit: int = 50, cursor: str | None = None
+    ) -> Sequence[Session]:
+        """Newest first; ``cursor`` continues after a page's last session (ISS-29)."""
+        ...
+
+    async def forward(self, actor: ActorContext, session_id: UUID, request: ProxiedRequest) -> "ProxiedReply":
+        """One request to an open session's app, its answer streamed back. The traffic restarts the idle
+        timer, and a session that is not open is ``NotFound``."""
+        ...
+
+    async def connect(
+        self, actor: ActorContext, session_id: UUID, request: ProxiedRequest
+    ) -> "SessionSocket":
+        """A WebSocket to an open session's app, at ``request``'s path and query with its headers (its
+        method and body are not used). No idle ending while it is open; it closes when the session ends."""
+        ...

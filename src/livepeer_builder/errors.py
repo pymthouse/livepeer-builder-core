@@ -1,4 +1,6 @@
-"""Engine errors. Each maps to one HTTP status in livepeer_builder.http (see docs/contracts/engine.md)."""
+"""Engine errors. ``livepeer_builder.problems`` says how each answers a caller: an RFC 9457 problem with
+one HTTP status and a stable code, on every adapter (docs/contracts/engine.md#problems).
+"""
 
 from livepeer_builder.contracts import (
     ActorAllocation,
@@ -28,6 +30,11 @@ class NotFound(EngineError):
 
 class InvalidRequest(EngineError):
     """The request is malformed or names an unsupported option (400)."""
+
+
+class InvalidCursor(InvalidRequest):
+    """A paging cursor the engine did not write, written for another list, or naming an item that is not
+    in the caller's list (400, ``invalid_cursor``; ISS-29). List again from the first page."""
 
 
 class OperationExists(EngineError):
@@ -141,8 +148,20 @@ class AlreadyAllotted(EngineError):
         self.actor = actor
 
 
+class SessionAppUnavailable(EngineError):
+    """A session's app could not be reached through its proxy (502, ``session_app_unavailable``; ISS-27):
+    no connection, or the connection broke before its answer began. The session stays open: send again,
+    or close it."""
+
+
 class ProviderUnavailable(EngineError):
-    """The payment provider or its usage feed cannot be reached or is not configured (503)."""
+    """The payment provider or its usage feed cannot be reached or is not configured (503). Nothing
+    was sent."""
+
+
+class IdentityUnavailable(ProviderUnavailable):
+    """The identity provider's signing keys cannot be read (503). A retry, and not a payment: nothing
+    was sent. A ``ProviderUnavailable``, so callers that catch that keep working."""
 
 
 class ProviderOutcomeUnknown(ProviderUnavailable):

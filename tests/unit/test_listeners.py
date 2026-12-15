@@ -126,6 +126,8 @@ async def clearinghouse(make_engine: EngineFactory, admin: ActorContext) -> Clea
             "actor_id": "alice",
             "key_id": alice.key.key_id,
             "job_id": str(uuid4()),
+            "session_id": str(uuid4()),
+            "path": "x",
         },
         clearinghouse_admin=bearer((await engine.keys.bootstrap_admin()).token),
         tenant_admin=bearer(tenant_admin.token),
@@ -321,6 +323,10 @@ async def test_a_route_an_extension_adds_takes_the_credentials_its_listener_take
 
 # Mount functions that add no group of their own: they call the groups, or the table.
 COMPOSERS = {"mount_clearinghouse_routes", "mount_listener_routes"}
+# A mount function that adds no group of REST routes: the MCP endpoint (ISS-30), one mounted route
+# that is no APIRoute. It is given to the listeners in the same module, by ``serves_the_work_half``,
+# which follows the work half's group (tests/unit/test_mcp_mounting.py).
+NOT_A_ROUTE_GROUP = {"mount_mcp"}
 
 
 def test_every_group_of_routes_is_given_to_a_listener() -> None:
@@ -338,8 +344,9 @@ def test_every_group_of_routes_is_given_to_a_listener() -> None:
     sides = (listeners.EVERY_LISTENER, listeners.PUBLIC_ONLY, listeners.PRIVATE_ONLY)
     given = {mount.__name__ for side in sides for mount in side}
     assert sum(len(side) for side in sides) == len(given), "a group is given to two sides"
-    assert groups - COMPOSERS == given, (
-        f"not given to a listener: {sorted(groups - COMPOSERS - given)}. Add the group as a RouteGroup "
+    assert groups - COMPOSERS - NOT_A_ROUTE_GROUP == given, (
+        f"not given to a listener: {sorted(groups - COMPOSERS - NOT_A_ROUTE_GROUP - given)}. "
+        "Add the group as a RouteGroup "
         "to ROUTE_GROUPS in src/livepeer_builder/http/listeners.py, with the half of the engine it "
         'belongs to, and served_on="private" when only a clearinghouse admin calls it, so it is never '
         'served on the public listener, or served_on="public" when only a tenant\'s own credentials do.'
@@ -432,8 +439,8 @@ async def test_the_published_schema_says_which_half_and_so_which_role_serves_a_r
     for path, methods in only.openapi()["paths"].items():
         for method, operation in methods.items():
             tags = set(operation.get("tags", []))
-            if path == "/readyz":
-                assert not tags  # health is what the halves share
+            if path in ("/readyz", "/v1/me"):
+                assert not tags  # health, and who is asking (ISS-29), are what the halves share
                 continue
             expected = clearinghouse_tag if path.startswith("/v1/clearinghouse/") else work_tag
             if tags & {work_tag, clearinghouse_tag} != {expected}:

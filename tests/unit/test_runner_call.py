@@ -23,6 +23,8 @@ from livepeer_builder.errors import RunnerCallError
 from tests.unit.livepeer_net import Net, Reply, start
 
 APP = "example/echo"
+# JSON nested past the depth the decoder reads (about 10,000); 40 KB, under CHALLENGE_LIMIT
+NESTED = b"[" * 20_000 + b"]" * 20_000
 
 
 @pytest.fixture
@@ -240,6 +242,7 @@ async def test_a_runner_refusal_after_signing_keeps_the_payment(
         (b'{"ok": 1}', "application/vnd.api+json", {"ok": 1}),
         (b"[1, 2]", "application/json", None),  # valid JSON, not an object: still the result
         (b"not json", "application/json", None),
+        (NESTED, "application/json", None),  # past the decoder's depth: the paid result is still kept
     ],
 )
 async def test_a_delivered_reply_keeps_its_bytes_whatever_its_shape(
@@ -259,7 +262,8 @@ async def test_unreachable_runner_or_signer_is_unpaid() -> None:
     )  # fmt: skip
     with pytest.raises(RunnerCallError) as runner_down:
         await transport.call(target, JobRequest(app=APP), None)
-    assert (runner_down.value.kind, runner_down.value.payment_sent) == ("unreachable", False)
+    # a refused connection: nothing was written, so it is not_connected (D71 Q2), and a repeat may dispatch
+    assert (runner_down.value.kind, runner_down.value.payment_sent) == ("not_connected", False)
     with pytest.raises(RunnerCallError) as signer_down:
         await SdkRunnerTransport(closed).call(target, JobRequest(app=APP), "lpg_k")
     # D58: the signer is not a runner; every runner shares it, so this is not a reason to fail over
@@ -344,7 +348,7 @@ OTHER_HOST = b'{"payment_params": "p", "manifest_id": "m-1", "payment_url": "htt
 
 
 @pytest.mark.parametrize(
-    "body", [b"not json", b"[]", b'{"manifest_id": "m-1"}', b'{"payment_params": ""}', OTHER_HOST]
+    "body", [b"not json", b"[]", b'{"manifest_id": "m-1"}', b'{"payment_params": ""}', OTHER_HOST, NESTED]
 )
 async def test_an_invalid_payment_challenge_is_refused_before_signing(net: Net, body: bytes) -> None:
     net.challenge_body = body
@@ -396,6 +400,49 @@ async def test_a_stream_cut_mid_way_is_a_runner_error_that_keeps_the_payment(net
     await stream.aclose()
     assert received == [b"x"] and "stream failed" in str(cut.value)
     assert (cut.value.payment_sent, cut.value.manifest_ids) == (True, ("m-1",))
+
+
+async def test_noting_a_connection_returns_without_yielding() -> None:
+    """The trace callback runs inside ``TCPConnector.connect``. Awaiting a finished future does not yield."""
+    holder = PaidRequest.__new__(PaidRequest)
+    holder.connected = False
+    done = holder._note_connected()
+    assert done.done()  # already finished: awaiting it does not give the loop a turn
+    await done
+    assert holder.connected is True
+
+
+async def test_a_stream_whose_connect_never_finishes_is_not_connected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first-byte deadline cancels a connect that is still hanging, as a plain ``TimeoutError``.
+    No connection exists, so the attempt is ``not_connected``: nothing was sent (D71 Q2). A connect
+    that finished and then sent no headers stays ``timeout``."""
+    transport = SdkRunnerTransport(None)
+    target = Runner(
+        url="http://192.0.2.1:9", app=APP, mode="single-shot", orchestrator_url="http://192.0.2.1:9",
+        capacity=1, capacity_available=1,
+    )  # fmt: skip
+
+    async def hangs(self: PaidRequest, connect_timeout_s: float) -> object:
+        await asyncio.sleep(5)
+        raise AssertionError(connect_timeout_s)
+
+    monkeypatch.setattr(PaidRequest, "open", hangs)
+    with pytest.raises(RunnerCallError) as hanging:
+        await transport.open(target, JobRequest(app=APP, first_byte_timeout_s=0.1), None)
+    assert hanging.value.kind == "not_connected"
+    assert "0.1s" in str(hanging.value)
+
+    async def hangs_once_connected(self: PaidRequest, connect_timeout_s: float) -> object:
+        self.connected = True
+        await asyncio.sleep(5)
+        raise AssertionError(connect_timeout_s)
+
+    monkeypatch.setattr(PaidRequest, "open", hangs_once_connected)
+    with pytest.raises(RunnerCallError) as answered:
+        await transport.open(target, JobRequest(app=APP, first_byte_timeout_s=0.1), None)
+    assert answered.value.kind == "timeout"
 
 
 async def test_opening_is_bounded_by_first_byte_timeout_whether_or_not_it_paid(net: Net) -> None:

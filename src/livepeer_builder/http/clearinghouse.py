@@ -45,7 +45,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Query, Response
+from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import TypeAdapter, ValidationError
 
@@ -68,7 +68,8 @@ from livepeer_builder.contracts import (
     UsagePage,
     WalletReport,
 )
-from livepeer_builder.contracts.common import GrantId
+from livepeer_builder.contracts.common import GrantId, StoredText
+from livepeer_builder.contracts.paging import actor_cursor
 from livepeer_builder.errors import AccessDenied
 from livepeer_builder.http.auth import actor_dependency
 from livepeer_builder.http.bodies import (
@@ -81,8 +82,11 @@ from livepeer_builder.http.bodies import (
     TenantStatusBody,
 )
 from livepeer_builder.http.delivered import DeliveredAllocationBody, delivered_body
+from livepeer_builder.http.paging import QueryCursor, link_next
 from livepeer_builder.http.params import GrantTenantId, PathId, QueryId
+from livepeer_builder.http.query_names import engine_routes
 from livepeer_builder.http.replies import replay, replayed
+from livepeer_builder.problems import PROBLEM_CONTENT_TYPE, problem
 
 CLEARINGHOUSE = "/v1/clearinghouse"
 TENANTS = CLEARINGHOUSE + "/tenants"
@@ -98,6 +102,7 @@ KEYS = "/keys"
 KEY = KEYS + "/{key_id}"
 TENANT_KINDS: frozenset[CredentialKind] = frozenset({"tenant_admin", "auditor"})
 _GRANT_ID = TypeAdapter(GrantId)
+_STORED_TEXT = TypeAdapter(StoredText)
 
 
 @dataclass(frozen=True)
@@ -132,6 +137,7 @@ def mount_clearinghouse_routes(
     mount_clearinghouse_admin_routes(app, engine)
 
 
+@engine_routes
 def mount_clearinghouse_admin_routes(app: FastAPI, engine: ClearinghouseApi) -> None:
     """Add what only a clearinghouse admin does: onboarding, the tenant list, a grant's top-up, a
     tenant's status and the wallet report. Onboarding, the list and the status need the tenant desk."""
@@ -181,6 +187,7 @@ def mount_clearinghouse_admin_routes(app: FastAPI, engine: ClearinghouseApi) -> 
         return replay(response, state)
 
 
+@engine_routes
 def mount_runner_list_routes(app: FastAPI, engine: ClearinghouseApi) -> None:
     """Add the clearinghouse's runner list, which any credential of a tenant reads (#166)."""
     if engine.runner_list is None:  # needs a discovery source that holds the document it read
@@ -201,11 +208,14 @@ def mount_runner_list_routes(app: FastAPI, engine: ClearinghouseApi) -> None:
         Any credential of a tenant may read it."""
         document = runner_list.document(actor)
         if document is None:  # never an empty list for an unknown one: a reader would empty its catalog
-            unread = {"error": "the clearinghouse has read no runner list yet"}
-            return JSONResponse(unread, status_code=503, headers={"Retry-After": "5"})
+            unread = problem(503, "runner_list_unread", "the clearinghouse has read no runner list yet")
+            return JSONResponse(
+                unread.body, status_code=503, headers={"Retry-After": "5"}, media_type=PROBLEM_CONTENT_TYPE
+            )
         return Response(content=document, media_type="application/json")
 
 
+@engine_routes
 def mount_tenant_routes(app: FastAPI, engine: ClearinghouseApi, *, deliver_allocation_keys: bool) -> None:
     """Add a tenant's own routes, at paths that name no tenant: the tenant is the credential's. A tenant
     admin or auditor credential is taken, and any other is refused (403) before the service is asked.
@@ -224,6 +234,19 @@ def mount_tenant_routes(app: FastAPI, engine: ClearinghouseApi, *, deliver_alloc
                 f"a {actor.credential_kind} credential acts for no tenant: a tenant's own routes take a "
                 "tenant admin or auditor credential"
             )
+        # The tenant id goes into records and requests a handler builds (an allotment, a key), which hold
+        # it as stored text. Issuing a key on these routes refuses such an id before the key is stored.
+        # A key already stored with one (SQLite accepted the row before this check) is copied into the
+        # credential unchanged and refused here too, as is a JWT tenant claim that holds a NUL and
+        # anything a supplied authenticator carries. It is refused before any handler builds from it
+        # (#195).
+        try:
+            _STORED_TEXT.validate_python(actor.tenant_id)
+        except ValidationError:
+            raise AccessDenied(
+                "this credential's tenant id cannot be stored: a tenant id is at most 200 characters, "
+                "with no NUL"
+            ) from None
         return TenantScope(actor, actor.tenant_id)
 
     # A tenant whose grant the route reads: its id goes into the payment provider's URL path. A path that
@@ -245,6 +268,7 @@ def mount_tenant_routes(app: FastAPI, engine: ClearinghouseApi, *, deliver_alloc
     _mount_tenant_scoped(app, engine, CLEARINGHOUSE, own_tenant, own_grant_tenant, deliver_allocation_keys)
 
 
+@engine_routes
 def mount_named_tenant_routes(
     app: FastAPI, engine: ClearinghouseApi, *, deliver_allocation_keys: bool
 ) -> None:
@@ -318,14 +342,26 @@ def _mount_tenant_scoped(
     @app.get(prefix + ACTORS)
     async def list_actors(
         scope: Scope,
+        request: Request,
+        response: Response,
         status: AllocationStatus | None = None,
         allotted: bool | None = None,
         limit: Annotated[int, Query(ge=1, le=1000)] = 500,
+        cursor: QueryCursor = None,
     ) -> list[KnownActor]:
-        """The tenant's allotted actors and the people an identity provider signed in (D46, D48)."""
-        return await engine.payments.list_actors(
-            scope.actor, tenant_id=scope.tenant_id, status=status, allotted=allotted, limit=limit
+        """The tenant's allotted actors and the people an identity provider signed in (D46, D48), by
+        actor. A full page has a `Link: rel="next"` header whose `cursor` continues after it (ISS-29)."""
+        actors = await engine.payments.list_actors(
+            scope.actor,
+            tenant_id=scope.tenant_id,
+            status=status,
+            allotted=allotted,
+            limit=limit,
+            cursor=cursor,
         )
+        following = actor_cursor(actors[-1].tenant_id, actors[-1].actor_id) if actors else None
+        link_next(request, response, count=len(actors), limit=limit, cursor=following)
+        return actors
 
     @app.get(prefix + ALLOCATION)
     async def get_actor(scope: Scope, actor_id: PathId) -> AllocationRead:

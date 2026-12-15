@@ -6,7 +6,7 @@ The engine is a resource server. It verifies a token's signature against the iss
 
 The chain rule (docs/design-docs/extending-the-engine.md): a credential that is not a JWT, or a JWT from
 another issuer, is not ours (``None``); a token from our issuer that fails a check is ``NotAuthenticated``.
-When the provider's keys cannot be read, nobody can be authenticated by token: ``ProviderUnavailable``.
+When the provider's keys cannot be read, nobody can be authenticated by token: ``IdentityUnavailable``.
 
 Only RFC 9068 access tokens are accepted by default (``typ: at+jwt``, with ``client_id``, ``jti`` and
 ``iat``), so an ID token or a logout token with the right audience is not an API credential. A token may live
@@ -18,7 +18,7 @@ import binascii
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,16 +30,13 @@ from livepeer_builder.adapters.auth import bearer_token
 from livepeer_builder.adapters.jwt_claims import JwtSettings, actor_from_claims
 from livepeer_builder.config import EngineSettings
 from livepeer_builder.contracts import ActorContext, AuthRequest
-from livepeer_builder.errors import NotAuthenticated, ProviderUnavailable
+from livepeer_builder.errors import IdentityUnavailable, NotAuthenticated
 
 _LOG = logging.getLogger(__name__)
-
 
 UNAVAILABLE = "the identity provider's signing keys cannot be read"  # the 503 body: no URL, no client error
 MAX_DOCUMENT_BYTES = 1024 * 1024  # a discovery document or key set larger than this is refused
 SIGNATURE_KEY_TYPES = frozenset({"RSA", "EC", "OKP"})  # never "oct": a shared secret is not a published key
-# The key type each algorithm family verifies with (RFC 7518 3, RFC 8037). A key published without "alg" lets
-# the token's header choose, and PyJWT raises TypeError for a family the key cannot serve (#50 review).
 KEY_TYPE_FOR_ALGORITHM = {"RS": "RSA", "PS": "RSA", "ES": "EC", "Ed": "OKP"}
 
 
@@ -135,7 +132,7 @@ class JwksCache:
         """The fetch in flight, or a new one. Concurrent callers share one request, and only that fetch
         publishes, so an older response can never replace a newer key set (#50 review)."""
         if self._fetching is None and self._paused():
-            raise ProviderUnavailable(UNAVAILABLE)  # a fetch just failed: leave the provider alone a moment
+            raise IdentityUnavailable(UNAVAILABLE)  # a fetch just failed: leave the provider alone a moment
         await asyncio.shield(self._start())  # a caller that goes away does not cancel the shared fetch
 
     async def _settled(self) -> None:
@@ -189,7 +186,7 @@ class JwksCache:
                     "error": unreadable.error,
                 },
             )
-            raise ProviderUnavailable(UNAVAILABLE) from None
+            raise IdentityUnavailable(UNAVAILABLE) from None
         if self._configured_url is None:
             self._discovered_url = url
         self._keys, self._fetched_at, self._failed_at = keys, started, None
@@ -283,7 +280,10 @@ class JwtBearerAuthenticator:
             header = jwt.get_unverified_header(token)
         except (jwt.PyJWTError, RecursionError) as exc:  # a nested header is unreadable too (#113, C22)
             raise NotAuthenticated(f"the token's header is invalid: {type(exc).__name__}") from exc
-        claims = await self._verified(token, header)
+        resource = self._settings.mcp_resource  # Q2: by the endpoint the engine routed to, never the path
+        on_mcp = resource is not None and request.endpoint == "mcp"
+        audience = [resource] if resource is not None and on_mcp else self._settings.audience
+        claims = await self._verified(token, header, audience)
         return actor_from_claims(self._settings, claims)
 
     def challenge(self) -> str | None:
@@ -301,32 +301,19 @@ class JwtBearerAuthenticator:
         if not isinstance(kind, str) or kind.lower() not in self._settings.token_types:
             raise NotAuthenticated(f"the token type {kind!r} is not an access token (at+jwt)")
 
-    async def _verified(self, token: str, header: dict[str, Any]) -> dict[str, Any]:
+    async def _verified(self, token: str, header: dict[str, Any], audience: Sequence[str]) -> dict[str, Any]:
         settings = self._settings
         algorithm = header.get("alg")
         if algorithm not in settings.algorithms:
             raise NotAuthenticated(f"the token's algorithm {algorithm!r} is not allowed")
         self._check_type(header)
-        kid = header.get("kid")
-        signing = await self._keys.key(kid)
-        if signing is None:
-            if kid is None:
-                raise NotAuthenticated("the token has no kid and the identity provider has several keys")
-            raise NotAuthenticated(f"unknown signing key {kid!r}")
-        if signing.algorithm is not None and signing.algorithm != algorithm:  # RFC 8725 3.1
-            raise NotAuthenticated(
-                f"the token's algorithm {algorithm!r} is not the one its key was published for"
-            )
-        if KEY_TYPE_FOR_ALGORITHM.get(algorithm[:2]) != signing.key.key_type:
-            raise NotAuthenticated(
-                f"the token's algorithm {algorithm!r} cannot use its {signing.key.key_type} key"
-            )
+        signing = await self._signing_key(header.get("kid"), algorithm)
         try:
             claims = jwt.decode(
                 token,
                 signing.key.key,
                 algorithms=[algorithm],
-                audience=settings.audience,
+                audience=[audience] if isinstance(audience, str) else list(audience),  # one, or a list
                 issuer=settings.issuer,
                 leeway=settings.leeway_s,
                 options={"require": _required(settings), "enforce_minimum_key_length": True},
@@ -357,16 +344,33 @@ class JwtBearerAuthenticator:
             )
         return claims
 
+    async def _signing_key(self, kid: str | None, algorithm: str) -> SigningKey:
+        """The published key the token's ``kid`` names, if ``algorithm`` may use it."""
+        signing = await self._keys.key(kid)
+        if signing is None:
+            if kid is None:
+                raise NotAuthenticated("the token has no kid and the identity provider has several keys")
+            raise NotAuthenticated(f"unknown signing key {kid!r}")
+        if signing.algorithm is not None and signing.algorithm != algorithm:  # RFC 8725 3.1
+            raise NotAuthenticated(
+                f"the token's algorithm {algorithm!r} is not the one its key was published for"
+            )
+        if KEY_TYPE_FOR_ALGORITHM.get(algorithm[:2]) != signing.key.key_type:
+            raise NotAuthenticated(
+                f"the token's algorithm {algorithm!r} cannot use its {signing.key.key_type} key"
+            )
+        return signing
+
 
 def jwt_authenticator(settings: EngineSettings, *, timeout_s: float = 3.0) -> JwtBearerAuthenticator:
     """The authenticator ``LPB_AUTH=jwt`` builds from ``LPB_JWT_*``; the caller closes it (``aclose``)."""
-    if settings.jwt_issuer is None or settings.jwt_audience is None:
-        raise ValueError(
-            "LPB_JWT_ISSUER and LPB_JWT_AUDIENCE are required for jwt"
-        )  # the settings check it first
+    if settings.jwt_issuer is None or not settings.jwt_audience:  # the settings check it first
+        raise ValueError("LPB_JWT_ISSUER and LPB_JWT_AUDIENCE are required for jwt")
     config = JwtSettings(
+        attribute_claims=tuple(settings.jwt_attribute_claims.items()),
         issuer=settings.jwt_issuer,
         audience=settings.jwt_audience,
+        mcp_resource=settings.mcp_resource or None,
         algorithms=settings.jwt_algorithms,
         actor_claim=settings.jwt_actor_claim,
         tenant_claim=settings.jwt_tenant_claim,
@@ -379,7 +383,6 @@ def jwt_authenticator(settings: EngineSettings, *, timeout_s: float = 3.0) -> Jw
         token_types=settings.jwt_token_types,
         max_lifetime_s=settings.jwt_max_lifetime_s,
         name_claim=settings.jwt_name_claim,
-        attribute_claims=tuple(settings.jwt_attribute_claims.items()),
     )
     client = httpx.AsyncClient(timeout=timeout_s, follow_redirects=False)
     keys = JwksCache(

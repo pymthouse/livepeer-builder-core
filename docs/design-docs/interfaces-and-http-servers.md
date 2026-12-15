@@ -795,47 +795,41 @@ engine with both halves stores each payment key and returns none. Mounted by its
 `deliver_allocation_keys=True`, that set hands each key to the caller once. The keyword is required
 ([payments.md](../contracts/payments.md#payment-keys)). Every route is a closure over `engine`: nothing is looked up from a
 global or from `app.state`. `actor_dependency(engine)` is the authentication dependency, and routes you
-add with `extend` use the same one.
+add with `extend` use the same one. Each function that adds the engine's routes is marked
+`@engine_routes` (`http/query_names.py`), so every route it adds is an `EngineRoute`, which refuses a
+query name it does not declare with a 422 (#158, [access.md](../contracts/access.md#answers)). The
+routes you add are not.
+
+A mount function adds its routes to an app directly, and takes the app by position or by keyword
+(`mount_work_routes(app=app, engine=engine)`). The app may be your own:
+
+- A dependency you declared on the app before the mount (`FastAPI(dependencies=[Depends(trace)])`) is
+  read when each route is built. Its query parameters are names the engine's routes take: a parameter
+  under the name it has in a query string, a query parameter model (`Annotated[Filters, Query()]`) under
+  each of its fields' names, and an API key that `APIKeyQuery` reads from the query under the scheme's
+  name.
+- A route class you set on the app (`app.router.route_class`) is kept: the engine's routes there are
+  both your class and `EngineRoute`, so what your class does in `get_route_handler()` is done for them.
+- **Not supported:** including the engine's routes under a parent router whose dependencies read a
+  query (`host.include_router(sub.router, dependencies=[Depends(trace)])`). The dependency is added
+  after the routes were built: the schema publishes its query parameter for the engine's routes, and
+  they refuse it with the 422. Declare such a dependency on the app the routes are mounted on.
 
 ### Routes
 
 Each route authenticates, then makes one engine call. Authorization happens in the services. Health and
-`GET /v1/offerings` are public (D51, proposed). Health belongs to the app both halves share. The rows
-from `/v1/offerings` to `/v1/keys` are the work set, and the rows under `/v1/clearinghouse` are the
-clearinghouse set.
+`GET /v1/offerings` are public (D51); `GET /livez`, outside the schema, answers `{"status": "ok"}`.
+Health belongs to the app both halves share; the work set and the clearinghouse set are mounted by role.
 
-| Route | Engine call | Answer |
-| --- | --- | --- |
-| `GET /livez` | none | `{"status": "ok"}` |
-| `GET /readyz` | `health()` | `EngineHealth`, `503` until the first discovery attempt |
-| `GET /v1/offerings?app=` | `discovery.offerings` | `Offering[]` |
-| `GET /v1/runners?app=` | `discovery.runners` | `Runner[]` |
-| `POST /v1/jobs` | `jobs.run` | the runner's status, type and body, with `Livepeer-Job-Id` |
-| `POST /v1/jobs?stream=true`, or `Accept: text/event-stream` | `jobs.streaming.stream` | the body streamed as it arrives; `400` if the transport cannot stream |
-| `GET /v1/jobs`, `GET /v1/jobs/{id}` | `jobs.list_jobs`, `jobs.get` | `Job[]`, `Job` |
-| `GET /v1/jobs/{id}/result` | `jobs.result` | `501` until M4 |
-| `POST /v1/jobs/{id}/usage` | `jobs.report_usage` | `Job` |
-| `GET /v1/jobs/{id}/cost` | `costs.for_job` | `JobCost` |
-| `GET /v1/costs/projections`, `GET /v1/costs/summary` | `costs.recent`, `costs.summary` | `JobCost[]`, `CostSummary` |
-| `GET /v1/costs/reconciliation` | `costs.reconcile` | `Reconciliation` |
-| `POST /v1/costs/sync` | `costs.sync_now` | `SyncReport` |
-| `GET /v1/allowance` | `payments.allowance` | `Allowance` |
-| `GET /v1/events`, `POST /v1/sessions` | `events.after`, `sessions.open` | `501`: the events feed is held (D60), sessions are M4 |
-| `POST, GET /v1/keys`, `GET /v1/keys/{id}`, `POST /v1/keys/{id}/rotate`, `POST /v1/keys/{id}/revoke` | `keys.*` | only when `engine.keys` is set |
-| `GET /v1/clearinghouse/tenants/{tenant}/actors`, `GET /v1/clearinghouse/tenants/{tenant}/actors/{actor}/allocation` | `payments.list_actors`, `payments.get_actor` | `KnownActor[]` (allotted, signed in, or both: D46, D48), `ActorAllocation` |
-| `POST /v1/clearinghouse/tenants/{tenant}/actors/{actor}/allocation` (and `/top-up`, `/status`, `/revoke`, `/rotate-payment-key`) | `payments.allot`, `top_up`, `set_status`, `revoke`, `rotate_payment_key`; mounted with `deliver_allocation_keys`, allot and rotate call `payments.allot_for_delivery` and `rotate_for_delivery` | `ActorAllocation`; with `deliver_allocation_keys`, allot and rotate answer the allocation with `allocation_api_key` (the actor's payment key, once), `replayed` and `resumed` (#166) |
-| `GET /v1/clearinghouse/tenants/{tenant}/usage` | `payments.usage.page` | `UsagePage`; only when `payments.usage` is set |
-| `GET /v1/clearinghouse/discovery` | `runner_list.document` | livepeer/node's `/discovery` document, as the clearinghouse read it; only when `runner_list` is set |
-| `POST, GET /v1/clearinghouse/tenants`, `GET /v1/clearinghouse/tenants/{tenant}/grant`, `POST /v1/clearinghouse/tenants/{tenant}/status` | `payments.tenants.onboard`, `list_tenants`, `grant`, `set_status` | `OnboardedTenant`, `TenantGrant[]`, `TenantGrant`, `TenantState`; only when `payments.tenants` is set |
-| `POST /v1/clearinghouse/tenants/{tenant}/grant/top-up` | `payments.top_up_grant` | `204` |
-| `GET /v1/clearinghouse/wallet` | `payments.wallet.report` | `WalletReport`; only when `payments.wallet` is set. With two listeners, on the private one only (#167) |
-| `POST, GET /v1/clearinghouse/tenants/{tenant}/keys`, `GET .../keys/{id}`, `POST .../keys/{id}/rotate`, `POST .../keys/{id}/revoke` | `keys.*`, with the tenant from the path | only when `engine.keys` is set |
-
-The generated schema is [generated/openapi.json](../generated/openapi.json); CI fails when it drifts.
+Every operation, with the facade call it makes, the permission the service checks, where it is served and
+what it answers, is in the [REST contract](../contracts/rest.md). `tests/structure/test_rest_coverage.py`
+keeps that list equal to the routes each role serves and to the facade, so it is the one to read. The
+generated schema is [generated/openapi.json](../generated/openapi.json); CI fails when it drifts.
 
 ### Errors and their statuses
 
-Services raise `EngineError`s. `_install_error_handlers` maps each one to a status, so no route catches
+Services raise `EngineError`s. One handler answers each with its problem (`problems.describe`, ISS-29;
+[engine.md](../contracts/engine.md#problems)), so no route catches
 anything.
 
 ```mermaid
