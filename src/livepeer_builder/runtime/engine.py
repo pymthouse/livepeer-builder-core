@@ -9,12 +9,15 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Coroutine
+from datetime import timedelta
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 
 from livepeer_builder.config import EngineSettings
-from livepeer_builder.contracts import EngineHealth, PurgeReport, Role
+from livepeer_builder.contracts import ActorContext, EngineHealth, Me, PurgeReport, Role
+from livepeer_builder.protocols import EventRepo
 from livepeer_builder.runtime.assembly import Decorate, EngineServices, EngineSupply, build
+from livepeer_builder.services.sessions import SessionService
 from livepeer_builder.utils import run_shielded
 
 _LOG = logging.getLogger(__name__)
@@ -105,6 +108,8 @@ class BuilderEngine:
             await self._require_current_schema()
             if runs_jobs:
                 await self.jobs.recover_interrupted()
+                if isinstance(self.sessions, SessionService):  # what a restart left open (ISS-27)
+                    await self.sessions.recover()
                 # what the async worker finds waiting (ISS-26): counted here, before any loop runs, so
                 # the worker's loop reads the queue only while a job waits
                 await self.jobs.worker.count_queue()
@@ -143,6 +148,8 @@ class BuilderEngine:
         # and paid while the streams below are given their time (ISS-26). Running ones carry on.
         self.jobs.worker.close()
         await self.jobs.close_streams()  # before the store closes: open streams drain, then end abandoned
+        if isinstance(self.sessions, SessionService):  # open sessions end engine_stopped (ISS-27)
+            await self.sessions.drain()
         self._stop.set()
         await self.jobs.worker.drain()  # running async jobs end or are cancelled, and every end is written
         for task in self._tasks:
@@ -162,8 +169,13 @@ class BuilderEngine:
     async def __aexit__(self, *_: object) -> None:
         await self.stop()
 
+    async def whoami(self, actor: ActorContext) -> Me:  # NOSONAR - async by protocol (ActorApi)
+        """Who is asking (ISS-29, ``GET /v1/me``): any authenticated caller, of either half."""
+        return Me.of(actor)
+
     def health(self) -> EngineHealth:
         snapshot = self.discovery.snapshot
+        pending = self.costs.pending_too_long  # as of the last cost sync (ISS-28, Q4)
         return EngineHealth(
             role=self.role,
             ready=snapshot.last_attempt_at is not None,
@@ -173,6 +185,9 @@ class BuilderEngine:
             cost_sync_at=self.costs.last_synced_at,
             cost_sync_error=self.costs.last_error,
             cost_sync_set_aside=self.costs.set_aside_rows,
+            costs_pending_too_long=None if pending is None else pending[0],
+            oldest_pending_cost_s=None if pending is None else pending[1],
+            payments_without_id=self.jobs.payments_without_id,
             running_jobs=self.admission.running,
             queued_jobs=self.jobs.worker.queued_jobs,
             oldest_queued_s=self.jobs.worker.oldest_queued_s,
@@ -180,12 +195,17 @@ class BuilderEngine:
         )
 
     async def purge(self) -> PurgeReport:
+        now, settings = self.clock.now(), self.settings
         maintenance = self.store.maintenance
-        if maintenance is None:
-            return PurgeReport(jobs_deleted=0, usage_rows_deleted=0)
-        return await maintenance.purge(
-            self.clock.now(), self.settings.retention_jobs_days, self.settings.retention_usage_days
-        )
+        # Unset, events go when jobs do: deleting jobs must not leave their records in the log (#295 review).
+        events_days = settings.retention_events_days or settings.retention_jobs_days
+        report = PurgeReport(jobs_deleted=0, usage_rows_deleted=0)
+        if maintenance is not None:
+            report = await maintenance.purge(now, settings.retention_jobs_days, settings.retention_usage_days)
+        if events_days is not None and isinstance(self.store, EventRepo):  # the event log (ISS-46)
+            deleted = await self.store.purge_events(now - timedelta(days=events_days))
+            report = report.model_copy(update={"events_deleted": deleted})
+        return report
 
     async def schema_revision(self) -> str | None:
         maintenance = self.store.maintenance
@@ -211,7 +231,7 @@ class BuilderEngine:
 
     async def _retention_loop(self) -> None:
         """Purge every ``retention_interval_s``, in every engine that runs jobs. The first purge runs at
-        start where it did before ISS-26: with job or usage retention on. Otherwise it waits one
+        start where it did before ISS-26: with job, usage or event retention on. Otherwise it waits one
         interval first, so an engine with the default settings, where results retention alone is on
         (D69 (6)), adds no write at start beside its caller's own first ones.
 
@@ -221,7 +241,12 @@ class BuilderEngine:
         expired result is never served meanwhile (``read_result`` reads its ``expires_at``): only its
         space waits. With no setting on and no such result, a purge deletes nothing."""
         settings = self.settings
-        at_start = settings.retention_jobs_days is not None or settings.retention_usage_days is not None
+        kept_for = (
+            settings.retention_jobs_days,
+            settings.retention_usage_days,
+            settings.retention_events_days,
+        )
+        at_start = any(days is not None for days in kept_for)
         if not at_start and await self._stopped_within(settings.retention_interval_s):
             return
         while not self._stop.is_set():

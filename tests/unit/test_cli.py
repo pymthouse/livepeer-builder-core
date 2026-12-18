@@ -36,7 +36,7 @@ def output(capsys: pytest.CaptureFixture[str]) -> dict[str, object]:
 
 def test_migrate_and_revision(db: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert run("migrate") == 0
-    assert output(capsys) == {"revision": "0017"}
+    assert output(capsys) == {"revision": "0027"}
     assert run("revision") == 0
     assert output(capsys)["up_to_date"] is True
 
@@ -49,7 +49,7 @@ def test_revision_reports_a_database_that_is_behind(db: Path, capsys: pytest.Cap
 
     asyncio.run(at_first_revision())
     assert run("revision") == 2
-    assert output(capsys) == {"database": "0001", "package_head": "0017", "up_to_date": False}
+    assert output(capsys) == {"database": "0001", "package_head": "0027", "up_to_date": False}
 
 
 def test_backup_verify_and_restore(db: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -84,9 +84,14 @@ def test_gen_secret_key_smoke_and_purge(db: Path, capsys: pytest.CaptureFixture[
     assert len(generated.out.strip()) == 44  # a Fernet key
     assert run("smoke") == 0
     smoke = output(capsys)
-    assert smoke["ok"] is True and smoke["schema_revision"] == "0017"
+    assert smoke["ok"] is True and smoke["schema_revision"] == "0027"
     assert run("purge") == 0
-    assert output(capsys) == {"jobs_deleted": 0, "usage_rows_deleted": 0, "results_deleted": 0}  # ISS-26
+    assert output(capsys) == {
+        "jobs_deleted": 0,
+        "usage_rows_deleted": 0,
+        "results_deleted": 0,
+        "events_deleted": 0,
+    }  # ISS-26, ISS-46
 
 
 async def _running_job(db: Path) -> Job:
@@ -284,3 +289,17 @@ def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
         run("--version")
     assert exited.value.code == 0
     assert capsys.readouterr().out.strip()
+
+
+def test_a_new_epoch_is_written_after_pg_restore(db: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``lpb restore`` does it itself; PostgreSQL's restore is not the engine's (ISS-46)."""
+
+    def stored() -> str:
+        with sqlite3.connect(db) as conn:
+            return str(conn.execute("SELECT epoch FROM lpb_event_log").fetchone()[0])
+
+    assert run("migrate") == 0
+    before = stored()
+    capsys.readouterr()
+    assert run("events", "new-epoch") == 0
+    assert output(capsys) == {"epoch": stored()} and stored() != before

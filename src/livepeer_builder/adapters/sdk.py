@@ -18,14 +18,17 @@ from pydantic import SecretStr
 
 from livepeer_builder.adapters.clean_errors import bare, raised
 from livepeer_builder.adapters.discovery_inventory import read_inventory
-from livepeer_builder.adapters.reply_body import json_object
+from livepeer_builder.adapters.payment_events import PaymentEvents
+from livepeer_builder.adapters.reservation import SdkReservation, post_stop, reserve
 from livepeer_builder.adapters.runner_address import runner_address
-from livepeer_builder.adapters.runner_call import PaidRequest, PaymentEvents, SdkRunnerStream
+from livepeer_builder.adapters.runner_call import PaidRequest, SdkRunnerStream
 from livepeer_builder.adapters.signer_failures import unavailable_before_signing
+from livepeer_builder.adapters.signer_state import require_state
 from livepeer_builder.contracts import JobRequest, Runner, RunnerReply, SignerNotReady, SignerReadiness
 from livepeer_builder.contracts.payments import payable_rate
 from livepeer_builder.errors import InvalidRequest
 from livepeer_builder.protocols import OnSigned
+from livepeer_builder.utils import json_body
 
 _LOG = logging.getLogger(__name__)
 _JSON = "application/json"  # what the discovery reader asks for, and a runner's default content type
@@ -195,11 +198,13 @@ class SdkRunnerTransport:
     """The Live Runner call with the actor's credential as the signer bearer. Unpaid when there is none.
 
     ``on_signed`` gets each session the signer signed, before the paid request goes out (D42). A recorder
-    that implements ``remember`` is told the manifest, from ``LivePaymentSession.manifest_id``, before
-    ``get_payment`` (D53).
+    that implements ``remember`` is told of it before ``get_payment`` (D53), and one that implements
+    ``ended`` gets the final counts of signings when the call's paying is over (ISS-49).
     """
 
     def __init__(self, signer_url: str | None, max_payment_challenge_retries: int = 3) -> None:
+        if signer_url is not None:
+            require_state()
         self._signer_url = signer_url
         self._retries = max_payment_challenge_retries
 
@@ -244,6 +249,24 @@ class SdkRunnerTransport:
     ) -> RunnerReply:
         return await self._call(runner, request, credential, on_signed, None)
 
+    async def reserve(
+        self,
+        runner: Runner,
+        credential: str | None,
+        on_signed: OnSigned | None = None,
+        *,
+        timeout_s: float = 30.0,
+    ) -> SdkReservation:
+        """A persistent runner's reservation (ISS-27, ``ReservationTransport``): the paid ``POST`` to its
+        reserve route, its URL, with an empty JSON object as the runner call sends for no payload."""
+        events = PaymentEvents(on_signed)
+        paid = self._request(runner, JobRequest(app=runner.app, timeout_s=timeout_s), credential, events)
+        return await reserve(paid, runner, events, timeout_s)
+
+    async def stop_reserved(self, control_url: str) -> None:
+        """``ReservationTransport.stop_reserved``: the stop a reservation sends, from a stored address."""
+        await post_stop(control_url)
+
     async def call_bounded(
         self,
         runner: Runner,
@@ -274,8 +297,8 @@ class SdkRunnerTransport:
             content=body.content,
             content_type=content_type or _JSON,
             # a kept reply is parsed when its owner reads it back, never here for nobody (jobs.result)
-            data=json_object(body.content, content_type) if max_bytes is None else None,
-            manifest_ids=events.ids,
+            data=json_body(body.content, content_type) if max_bytes is None else None,
+            payments=events.payments,
             payment_sent=events.signed,
             timings=events.timer.timings,
             size_bytes=body.size_bytes,
@@ -298,8 +321,10 @@ class SdkRunnerTransport:
         events = PaymentEvents(on_signed)
         paid = self._request(runner, request, credential, events)
         try:
+            # sock_connect is the first-byte budget. The deadline above starts first, so a dropped
+            # handshake is usually this TimeoutError; no connection yet means nothing was sent (D71 Q2).
             async with asyncio.timeout(request.first_byte_timeout_s):
-                return await paid.open(connect_timeout_s=request.timeout_s)
+                return await paid.open(connect_timeout_s=request.first_byte_timeout_s)
         except TimeoutError as error:  # the deadline; the call's own timeouts are already RunnerCallError
             if paid.identifying:  # the signer never answered: nothing signed, no runner asked (D58 (4))
                 message = f"the signer did not identify itself within {request.first_byte_timeout_s:g}s"
@@ -308,5 +333,8 @@ class SdkRunnerTransport:
                 raise events.error(
                     "timeout", "the signer gave no answer while signing; it may have charged"
                 ) from error
+            if not paid.connected:  # the handshake never finished: nothing was written (D71 Q2)
+                message = f"could not connect to {paid.url} within {request.first_byte_timeout_s:g}s"
+                raise events.error("not_connected", message) from error
             message = f"no response from {paid.url} within {request.first_byte_timeout_s:g}s"
             raise events.error("timeout", message) from error

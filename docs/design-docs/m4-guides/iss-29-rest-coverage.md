@@ -7,9 +7,17 @@
 >
 > **Amended on 18 November 2026** by the payment clearinghouse (D82 to D86). See [Amended on 18
 > November 2026](#amended-on-18-november-2026).
+>
+> **Built and merged** into `releases/m4`: the error model (#221), the contract and its checks (#222) and
+> paging and `GET /v1/me` (#223) on 3 December 2026, and the compatibility check (#232), the REST side of
+> the facade contract (#235) and the session routes (#227) on 8 December 2026. The cost summary's window
+> needs an offset since 9 December 2026 (T25, #264). The [test plan](#test-plan-test-driven) is marked,
+> the contract is [rest.md](../../contracts/rest.md), and the work is recorded in
+> [the exec plan](../../exec-plans/completed/iss-29-rest-coverage.md).
 
-**Status:** proposal for discussion, 29 October 2026. Nothing here is decided until it is locked; locked
-rules become decisions (numbered then).\
+**Status:** locked (D72, amended by D83), built and merged (#221, #222, #223, #227, #232, #235, #264). The
+proposal below, from "Decision proposed" on, is kept as it was locked: where a locked answer, the
+amendment or a later decision differs, that one wins.\
 **Tracker:** ISS-29 ([Network-Engineering-SPE#43](https://github.com/Cloud-SPE/Network-Engineering-SPE/issues/43)).\
 **Owner:** John (engine). **Reviewers:** Mike, John.\
 **Verified against:** builder-core `releases/m3` at `d3df806`; builder console `main` at `938db3e`.
@@ -107,7 +115,7 @@ the policy), matching `JobService.result`.
 `code` to every problem. Codes per error type: `not_authenticated`, `access_denied`, `not_found`,
 `invalid_request`, `validation_failed` (the 422, which also gets `{"error", "code", "detail"}`),
 `not_provisioned`, `operation_exists`, `operation_in_progress`, `operation_conflict` (idempotency guide),
-`no_capacity`, `provider_unavailable`, `provider_rejected` (a passed-through Batteries 4xx gains a code
+`no_capacity`, `identity_unavailable` (the identity provider's keys cannot be read; not a payment failure), `provider_unavailable`, `provider_outcome_unknown` (a command was sent and no answer says whether it was applied), `provider_rejected` (a passed-through Batteries 4xx gains a code
 that says so), `job_failed` (with `kind` = `Failure.kind` and `reason` from the ISS-12 guide),
 `cursor_expired`, `not_implemented`, `internal` (a new catch-all `EngineError` handler, generic message).
 An `ErrorBody` model is declared app-wide through FastAPI's `responses=`, so the spec and the console's
@@ -179,31 +187,33 @@ there is no `code`).
 
 ```text
 Error model
-[ ] every EngineError type maps to exactly one code (table test over EngineError subclasses)
-[ ] a 422 body is {"error", "code": "validation_failed", "detail"}
-[ ] an unmapped EngineError is 500 code=internal with a generic message, no exception text
-[ ] JobFailed carries code=job_failed and kind; not_provisioned stays 402
-[ ] a passed-through Batteries 409 says code=provider_rejected
-[ ] the OpenAPI spec declares ErrorBody on every operation
+[x] every EngineError type maps to exactly one code (table test over EngineError subclasses)
+[=] a 422 body is an RFC 9457 problem, code=validation_failed, its fields under errors (D72 Q2)
+[x] an unmapped EngineError is 500 code=internal with a generic message, no exception text
+[x] JobFailed carries code=job_failed and kind; not_provisioned stays 402
+[x] a passed-through Batteries 409 says code=provider_rejected
+[=] the OpenAPI spec declares ProblemBody, not ErrorBody (D72), for every operation's 4XX and 5XX;
+    GET /readyz's 503 and a streamed POST /v1/jobs's runner body are the exceptions engine.md names
+    (test_the_published_schema_declares_the_problem_on_every_operation)
 Coverage and shared behavior
-[ ] every OpenAPI operation has a rest.md row and every facade member a row or a reason
-[ ] the facade contract cases pass on the REST side (journey, failures, streams, repeats)
-[ ] access sweep: 401, 403, 404, auditor-write 403 for every operation
-[ ] the seven M3 journey calls answer as pinned
+[x] every OpenAPI operation has a rest.md row and every facade member a row or a reason
+[x] the facade contract cases pass on the REST side (journey, failures, streams read to their end, repeats)
+[x] access sweep: 401, 403, 404, auditor-write 403 for every operation
+[x] the seven M3 journey calls answer as pinned
 Paging
-[ ] GET /v1/jobs?before= returns the next page, newest first, own jobs only
-[ ] two jobs with the same created_at are neither skipped nor repeated across pages
-[ ] Link rel=next is present until the last page
-[ ] projections and actors page the same way
+[x] GET /v1/jobs?before= returns the next page, newest first, own jobs only
+[x] two jobs with the same created_at are neither skipped nor repeated across pages
+[x] Link rel=next is present until the last page
+[x] projections and actors page the same way
 Modes (land with ISS-26, ISS-27)
-[ ] async submit is 202 with Location and a queued Job
-[ ] result while running is 409 job_not_finished; after success the stored bytes
-[ ] session open, read, list, close round trip; another actor's session is 404
-[ ] events: EventPage and 410 cursor_expired                  (lands with ISS-46)
+[x] async submit is 202 with Location and a queued Job
+[x] result while running is 409 job_not_finished; after success the stored bytes
+[x] session open, read, list, close round trip; another actor's session is 404
+[-] events: EventPage and 410 cursor_expired                  (ISS-46's; D72 Q1: ISS-29 does not wait)
 Compatibility
-[ ] check_api_compat fails on a removed operation and on a new required field
-[ ] check_api_compat passes on an added optional field
-[ ] GET /v1/me returns the caller's actor, tenant, kind and permissions
+[x] check_api_compat fails on a removed operation and on a new required field
+[x] check_api_compat passes on an added optional field
+[x] GET /v1/me returns the caller's actor, tenant, kind and permissions
 ```
 
 **Gears.** Obvious Implementation for the codes and handlers; Triangulate the keyset paging across ties.
@@ -211,6 +221,8 @@ Compatibility
 **Definition of done.** Every item `[x]`, `[=]` or `[-]` with a reason; the `AGENTS.md` checks green
 (`uv run pytest`, coverage gates, `ruff`, `mypy` strict, `scripts/check_docs.py`, `lpb gen-docs --check`),
 `tests/store` on PostgreSQL, the new compatibility check in CI, and the console re-pinned to the spec.
+The console re-pin is `[-]`: it is the console repository's change, made with its own release, and does
+not hold ISS-29 open ([the exec plan](../../exec-plans/completed/iss-29-rest-coverage.md#decision-log)).
 
 ## Upstream dependencies
 

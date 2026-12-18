@@ -84,7 +84,7 @@ async def test_a_path_or_query_id_the_store_cannot_hold_is_422_before_any_query(
         url, params = template, REQUIRED.get(template, {}) | {query: bad}
     answer = await client.request(method, url, params=params, json=body, headers=admin)
     assert answer.status_code == 422, answer.text
-    (error,) = answer.json()["detail"]
+    (error,) = answer.json()["errors"]
     assert error["loc"][0] == ("query" if query else "path")
 
 
@@ -108,7 +108,7 @@ async def test_a_query_time_that_utc_cannot_hold_is_422_before_any_query(
     client, admin = api
     answer = await client.get(path, params={query: bad}, headers=admin)
     assert answer.status_code == 422, answer.text
-    (error,) = answer.json()["detail"]
+    (error,) = answer.json()["errors"]
     assert error["loc"] == ["query", query]
 
 
@@ -125,15 +125,29 @@ async def test_the_first_and_the_last_time_utc_holds_are_still_read(
         assert (page.status_code, page.json()) == (200, [])
 
 
+@pytest.mark.parametrize("name", ["start", "end"])
+async def test_a_summary_bound_with_no_offset_is_422(
+    api: tuple[httpx.AsyncClient, dict[str, str]], name: str
+) -> None:
+    """T25: a client's local time without its zone would read as another instant, so the summary refuses
+    it, as ``before`` on ``GET /v1/jobs`` does (D59)."""
+    client, admin = api
+    answer = await client.get("/v1/costs/summary", params={name: "2026-01-01T00:00:00"}, headers=admin)
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["code"] == "validation_failed"
+    (error,) = answer.json()["errors"]
+    assert (error["loc"], error["type"]) == (["query", name], "timezone_aware")
+
+
 @pytest.mark.parametrize(
     "written",
-    ["2026-01-01T02:00:00+02:00", "2026-01-01T00:00:00", "2026-01-01T00:00:00Z"],
-    ids=["+02:00", "no offset", "Z"],
+    ["2026-01-01T02:00:00+02:00", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00Z"],
+    ids=["+02:00", "+00:00", "Z"],
 )
 async def test_a_summary_s_window_is_answered_in_utc_however_it_was_written(
     api: tuple[httpx.AsyncClient, dict[str, str]], written: str
 ) -> None:
-    """A time with no offset is read as UTC, as before; the answer now says so."""
+    """Every offset names one instant, and the answer says it in UTC."""
     client, admin = api
     window = {"start": written, "end": "2026-02-01T00:00:00+00:00"}
     summary = await client.get("/v1/costs/summary", params=window, headers=admin)
@@ -156,7 +170,7 @@ async def test_a_summary_whose_default_start_utc_cannot_hold_is_400_naming_end(
     client, admin = api
     answer = await client.get("/v1/costs/summary", params={"end": end}, headers=admin)
     assert answer.status_code == 400, answer.text
-    assert answer.json() == {"error": "end: must be 0001-01-31T00:00:00Z or later when no start is given"}
+    assert answer.json()["detail"] == "end: must be 0001-01-31T00:00:00Z or later when no start is given"
 
 
 async def test_the_first_end_with_a_default_start_and_an_earlier_end_with_its_own_start_still_answer(

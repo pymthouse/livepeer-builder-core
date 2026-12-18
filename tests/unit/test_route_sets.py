@@ -46,7 +46,8 @@ from tests.conftest import EngineFactory, allot
 from tests.unit.role_engines import in_role
 from tests.unit.test_assembly import HeaderAuthenticator
 
-HEALTH = {("GET", "/livez"), ("GET", "/readyz")}
+# What both halves serve: health, and who is asking (ISS-29)
+HEALTH = {("GET", "/livez"), ("GET", "/readyz"), ("GET", "/v1/me")}
 WORK = {
     ("GET", "/v1/offerings"),
     ("GET", "/v1/runners"),
@@ -63,7 +64,14 @@ WORK = {
     ("POST", "/v1/costs/sync"),
     ("GET", "/v1/allowance"),
     ("GET", "/v1/events"),
-    ("POST", "/v1/sessions"),
+    ("POST", "/v1/sessions"),  # persistent sessions and their proxy (ISS-27)
+    ("GET", "/v1/sessions"),
+    ("GET", "/v1/sessions/{session_id}"),
+    ("POST", "/v1/sessions/{session_id}/close"),
+    *(
+        (method, "/v1/sessions/{session_id}/app/{path:path}")
+        for method in ("GET", "POST", "PUT", "PATCH", "DELETE")
+    ),
 }
 KEYS = {  # the engine's own access keys: in the work set, and only when engine API keys are on
     ("POST", "/v1/keys"),
@@ -328,7 +336,7 @@ async def test_the_actor_list_that_took_a_tenant_in_its_query_is_a_tenants_own_a
         named = await client.get(OWN + "/actors", params={"tenant_id": "other"}, headers=headers)
         own = await client.get(OWN + "/actors", headers=headers)
     assert named.status_code == 422
-    assert [(entry["type"], entry["loc"]) for entry in named.json()["detail"]] == [
+    assert [(entry["type"], entry["loc"]) for entry in named.json()["errors"]] == [
         ("extra_forbidden", ["query", "tenant_id"])
     ]
     assert own.status_code == 200

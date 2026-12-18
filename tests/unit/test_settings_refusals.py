@@ -189,6 +189,17 @@ REFUSED_IN_CODE = [
         ),
         id="the role rule: a clearinghouse that is a tenant",
     ),
+    pytest.param(  # D85 point 2, with everything a token needs: only the role refuses it
+        {"role": "clearinghouse", "http_private_port": 8081, "auth": "jwt,api_keys", "jwt_tenant_id": "t"}
+        | {"jwt_issuer": f"https://{CREDENTIAL}.invalid", "jwt_audience": "a", "jwt_role_claim": "role"},
+        (
+            "value_error",
+            (),
+            "Value error, LPB_ROLE=clearinghouse takes engine keys only, so LPB_AUTH cannot include jwt: an "
+            "identity provider signs people in at their enterprise's own engine",
+        ),
+        id="the role rule: a clearinghouse that takes tokens",
+    ),
     pytest.param(  # #169
         {"role": "clearinghouse"},
         (
@@ -425,28 +436,24 @@ RULE_REFUSALS: dict[str, list[Refused]] = {
             value_error(None, "LPB_JWT_ISSUER is required when LPB_AUTH includes jwt"),
         ),
         Refused(
+            "an MCP resource that is not the MCP endpoint's address",
+            {"mcp_resource": f"https://engine.invalid/{CREDENTIAL}"},
+            value_error(None, "LPB_MCP_RESOURCE must be the MCP endpoint's URL: its path is LPB_MCP_PATH"),
+        ),
+        Refused(
+            "an MCP resource that is a REST audience too",
+            {
+                "mcp_resource": f"https://{CREDENTIAL}.invalid/mcp",
+                "jwt_audience": f"https://{CREDENTIAL}.invalid/mcp",
+            },
+            value_error(
+                None, "LPB_MCP_RESOURCE is in LPB_JWT_AUDIENCE: REST would take a token meant for MCP"
+            ),
+        ),
+        Refused(
             "an issuer that is not https",
             {"jwt_issuer": f"http://idp.invalid/{CREDENTIAL}"},
             value_error(None, "LPB_JWT_ISSUER must be https (LPB_JWT_ALLOW_HTTP=true for local development)"),
-        ),
-        Refused(
-            "an admin scope ordinary tokens carry",
-            {"jwt_scope_prefix": f"{CREDENTIAL}:", "jwt_admin_scope": f"{CREDENTIAL}:openid"},
-            value_error(
-                None,
-                "jwt_admin_scope is a scope ordinary tokens carry (an operation's name or a standard "
-                "scope, as written or after LPB_JWT_SCOPE_PREFIX), so every user would be an admin",
-            ),
-        ),
-        Refused(
-            "a read-only admin scope that is the admin scope",
-            {"jwt_admin_scope": f"admin-{CREDENTIAL}", "jwt_admin_read_scope": f"admin-{CREDENTIAL}"},
-            value_error(
-                None,
-                "jwt_admin_read_scope is a scope ordinary tokens carry (an operation's name or a "
-                "standard scope, as written or after LPB_JWT_SCOPE_PREFIX), or the admin scope, so it "
-                "would not mark a read-only admin",
-            ),
         ),
     ],
     "_jwt_names_one_tenant_source": [  # #163 review
@@ -549,6 +556,16 @@ RULE_REFUSALS: dict[str, list[Refused]] = {
                 "LPB_ROLE=clearinghouse needs LPB_HTTP_PRIVATE_PORT: what only a clearinghouse admin does "
                 "(onboarding, grant top-ups, tenant status, the wallet) is served on the private "
                 "listener and nowhere else",
+            ),
+        ),
+        Refused(
+            "a clearinghouse that takes tokens",  # D85 point 2
+            {"role": "clearinghouse", "http_private_port": 8081, "auth": "jwt", "jwt_tenant_id": "t"}
+            | {"jwt_issuer": f"https://{CREDENTIAL}.invalid", "jwt_audience": CREDENTIAL},
+            value_error(
+                None,
+                "LPB_ROLE=clearinghouse takes engine keys only, so LPB_AUTH cannot include jwt: an "
+                "identity provider signs people in at their enterprise's own engine",
             ),
         ),
     ],

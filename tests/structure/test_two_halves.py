@@ -51,7 +51,7 @@ from livepeer_builder import EngineSettings, api, protocols
 from livepeer_builder.http import listeners
 from livepeer_builder.http.clearinghouse import mount_clearinghouse_routes
 from livepeer_builder.http.work import mount_work_routes
-from livepeer_builder.protocols import clearinghouse, conditional_writes, persistence
+from livepeer_builder.protocols import clearinghouse, conditional_writes, event_log, persistence, sessions
 from livepeer_builder.runtime import payment_defaults
 from livepeer_builder.services.costs import CostService, CostSyncWorker
 from livepeer_builder.services.dispatch import Dispatcher
@@ -62,6 +62,10 @@ GUIDE = "docs/design-docs/m4-guides/iss-31-payment-configurations.md"
 # Network capabilities, runner choice, the runner call, streaming, job records and the cost of each job.
 WORK = {
     "services/admission.py",
+    "services/sessions.py",  # persistent sessions: a job that holds a reservation (ISS-27)
+    "services/session_live.py",  # an open session and its clock (ISS-27)
+    "services/redaction.py",  # what a reader sees of a session job's manifests (ISS-27, P2)
+    "services/session_opening.py",  # how a session comes up, and what a restart does with one (ISS-27)
     "services/async_held.py",  # a job the worker holds, and the end the worker owes it (ISS-26)
     "services/async_jobs.py",  # the worker that runs queued jobs (ISS-26)
     "services/job_runners.py",  # who could run a job, and with which credential
@@ -70,18 +74,23 @@ WORK = {
     "services/costs.py",
     "services/discovery.py",
     "services/dispatch.py",  # the paid call, which every way of running a job goes through (ISS-26)
+    "services/events.py",  # the events feed (ISS-46)
     "services/evidence.py",
     "services/failover.py",
     "services/failure_codes.py",
     "services/jobs.py",
     "services/operations.py",
     "services/reconciliation.py",
+    "services/results.py",  # what a job records of a result it does not keep
     "services/request_identity.py",
-    "services/reserved.py",  # events and sessions: the events feed belongs to the work half
+    "services/reserved.py",  # what stands in for the feed and the sessions of an engine without them
     "services/streams.py",
     "services/usage_intake.py",
     "services/usage_reports.py",
     "http/job_handles.py",  # an async job's result and its cancel (ISS-26)
+    "http/mcp.py",  # mounts the MCP endpoint, the work half's journey over another transport (ISS-30)
+    "http/sessions.py",  # persistent sessions and their proxy (ISS-27)
+    "http/session_relay.py",  # how a relayed socket starts and ends (ISS-27)
     "http/streaming.py",
     "http/work.py",
 }
@@ -105,6 +114,8 @@ CLEARINGHOUSE = {
 # that mounts the sets. A shared module may be imported by either half.
 SHARED = {
     "services/__init__.py",
+    "services/paging.py",  # the lists' cursors (ISS-29): jobs and costs are the work half's, actors both
+    "http/paging.py",
     "services/arguments.py",  # an in-process argument checked by the REST body's rule (#106 review)
     "services/keys.py",
     "services/ledger.py",
@@ -126,7 +137,15 @@ SHARED = {
 
 # The five ports. Signing has no protocol of its own: it happens inside the runner transport, which may
 # also stream a reply (D33) or read one with a bound for an async job (ISS-26): the same call and payment.
-SIGNING_INSIDE = {"RunnerTransport", "StreamingRunnerTransport", "BoundedRunnerTransport", "RunnerStream"}
+# A persistent runner's reserve is a runner call with the signing inside it, as a stream's open is (ISS-27).
+SIGNING_INSIDE = {
+    "RunnerTransport",
+    "StreamingRunnerTransport",
+    "BoundedRunnerTransport",
+    "RunnerStream",
+    "ReservationTransport",
+    "Reservation",
+}
 PORTS = SIGNING_INSIDE | {"CredentialResolver", "AllocationManager", "AllowanceReader", "UsageSource"}
 # Payment protocols that are not ports: where payment keys and allocation records are kept. The work
 # half reads both through CredentialResolver and AllowanceReader. EngineStore is here because it holds
@@ -151,6 +170,7 @@ BEHIND_THE_PORTS = {
     "SecretRepo",
     "ActorRepo",
     "ActorCommandRepo",
+    "ActorByAllocation",  # the actor that holds an allocation, for the clearinghouse allowance read (A12)
     "AllocationsByActor",
     "OneKeyPerAllocation",
     "ReadyBeforeCommands",
@@ -160,6 +180,11 @@ BEHIND_THE_PORTS = {
     "EngineStore",
 }
 NOT_PAYMENTS = {
+    "SessionRepo",  # sessions and the reference to their stop address (ISS-27); no key, no allocation
+    "SessionAddresses",  # a session's stop address, kept apart from payment keys (ISS-27, D84)
+    "ProxiedReply",  # a session app's answer, streamed back through the proxy (ISS-27)
+    "AppSocket",  # a WebSocket to a session's app, relayed by the proxy (ISS-27)
+    "SessionSocket",  # that socket as the session manager hands it out, with the session's ending
     "Clock",
     "Authenticator",
     "AccessPolicy",
@@ -171,11 +196,15 @@ NOT_PAYMENTS = {
     "OperationRepo",
     "UsageOnceRepo",
     "UsageSetAsideRepo",
+    "PendingCostReads",  # ended jobs whose cost is still pending, for health's count (ISS-28, Q4)
     "CostRepo",
     "CostSnapshot",
     "AllocationCostSnapshot",
+    "PendingCostSnapshot",
+    "PurgedFeesSnapshot",
     "StoreMaintenance",
     "EventFeed",
+    "EventRepo",
     "SessionManager",
 }
 FIVE = (
@@ -258,7 +287,7 @@ def protocol_names(relative: str) -> set[str]:
 def declared_protocols() -> set[str]:
     return {
         name
-        for module in (protocols, clearinghouse, conditional_writes, persistence)
+        for module in (protocols, clearinghouse, conditional_writes, event_log, persistence, sessions)
         for name, value in vars(module).items()
         if isinstance(value, type)
         and getattr(value, "_is_protocol", False)

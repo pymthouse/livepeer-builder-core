@@ -10,6 +10,7 @@ lpb revision           show the database revision and the package head
 lpb backup FILE        consistent SQLite backup (online)
 lpb restore FILE       restore a verified backup (engine stopped)
 lpb verify FILE        integrity-check a backup and print its revision
+lpb events new-epoch   after pg_restore: every reader of the events feed resyncs
 lpb purge              apply the configured retention now
 lpb bootstrap-admin    issue the first admin key (one time; printed once)
 lpb gen-secret-key     print a new LPB_SECRET_KEY
@@ -19,12 +20,16 @@ lpb serve              run the REST service (needs the [server] extra)
 lpb payments check     probe what the engine's role needs for payments, with GET requests only: the
                        signer, and Batteries or the payment clearinghouse of an engine in its work role
                        (exit 0 ready, 1 a probe failed, 2 settings refused)
+lpb costs verify       rebuild every cost in a copy, from the engine's records and the provider's usage, and
+                       print what differs; the database is only read (exit 0 equal, 1 something
+                       differs, 2 the check could not be made)
 lpb gen-docs [--check] regenerate docs/generated (openapi.json, openapi-clearinghouse.json for the
                        clearinghouse role, db-schema.md, interfaces.md, contracts.md)
 """
 
 import argparse
 import asyncio
+import importlib.util
 import json
 import sys
 import tempfile
@@ -36,7 +41,7 @@ from typing import Any
 from pydantic import SecretStr
 
 from livepeer_builder import EngineError, EngineSettings, generate_secret_key
-from livepeer_builder.runtime import BuilderEngine, check_payments, package_version
+from livepeer_builder.runtime import BuilderEngine, check_payments, package_version, verify_costs
 from livepeer_builder.store import SqlStore, backup, current_revision, head_revision, restore, upgrade, verify
 
 
@@ -67,6 +72,10 @@ def _parser() -> argparse.ArgumentParser:
     restore_cmd.add_argument("file", type=Path)
     restore_cmd.add_argument("--yes", action="store_true", help="confirm overwriting the database")
     command("verify", _verify, "integrity-check a backup").add_argument("file", type=Path)
+    events = command("events", _new_epoch, "the event log").add_subparsers(required=True, metavar="ACTION")
+    events.add_parser(
+        "new-epoch", help="after pg_restore: make every reader of the events feed resync"
+    ).set_defaults(handler=_new_epoch)
     command("purge", _purge, "apply configured retention now")
     command("bootstrap-admin", _bootstrap, "issue the first admin key").add_argument(
         "--label", default="bootstrap"
@@ -80,6 +89,12 @@ def _parser() -> argparse.ArgumentParser:
     payments.add_parser(
         "check", help="probe the signer, and Batteries or the payment clearinghouse; never writes"
     ).set_defaults(handler=_payments_check)
+    costs = command("costs", _costs_verify, "check the costs the engine keeps").add_subparsers(
+        required=True, metavar="CHECK"
+    )
+    costs.add_parser(
+        "verify", help="rebuild every cost in a copy and print what differs; only reads the database"
+    ).set_defaults(handler=_costs_verify)
     docs = command("gen-docs", _gen_docs, "regenerate docs/generated")
     docs.add_argument("--out", type=Path, default=Path("docs/generated"))
     docs.add_argument("--check", action="store_true", help="fail if the committed files are stale")
@@ -155,6 +170,12 @@ async def _restore(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _new_epoch(_: argparse.Namespace) -> None:
+    """``lpb restore`` does this itself; ``pg_restore`` cannot (ISS-46, docs/RELIABILITY.md)."""
+    async with _open_store() as store:
+        _emit({"epoch": await store.new_epoch()})
+
+
 async def _verify(args: argparse.Namespace) -> None:
     _emit({"file": str(args.file), "revision": await asyncio.to_thread(verify, args.file)})
 
@@ -220,7 +241,11 @@ async def _serve(_: argparse.Namespace) -> None:
     except ImportError:
         print("the REST service needs: pip install 'livepeer-builder[server]'", file=sys.stderr)
         raise SystemExit(2) from None
-    await serve(EngineSettings.from_env())
+    settings = EngineSettings.from_env()
+    if settings.mcp and importlib.util.find_spec("mcp") is None:
+        print("LPB_MCP=true needs: pip install 'livepeer-builder[mcp]'", file=sys.stderr)
+        raise SystemExit(2)
+    await serve(settings)
 
 
 async def _payments_check(_: argparse.Namespace) -> int:
@@ -233,6 +258,25 @@ async def _payments_check(_: argparse.Namespace) -> int:
         print(json.dumps({"error": str(refused), "type": "InvalidSettings"}), file=sys.stderr)
         return 2
     report = await check_payments(settings)
+    _emit(report.model_dump(mode="json"))
+    return 0 if report.ok else 1
+
+
+async def _costs_verify(_: argparse.Namespace) -> int:
+    """Read-only (ISS-35, D79): the database is opened so that it refuses a write, and the provider is sent
+    GET requests. Exit 1 says something differs and nothing else does, so whatever stops the check, a
+    provider that is away or a row it cannot read, is 2 here and not the 1 or the traceback of another
+    command."""
+    try:
+        settings = EngineSettings.from_env()
+    except ValueError as refused:  # pydantic's, which names the settings and echoes no value
+        print(json.dumps({"error": str(refused), "type": "InvalidSettings"}), file=sys.stderr)
+        return 2
+    try:
+        report = await verify_costs(settings)
+    except Exception as exc:
+        print(json.dumps({"error": str(exc), "type": type(exc).__name__}), file=sys.stderr)
+        return 2
     _emit(report.model_dump(mode="json"))
     return 0 if report.ok else 1
 

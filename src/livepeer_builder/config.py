@@ -17,7 +17,7 @@ from pydantic import (
 )
 
 from livepeer_builder.contracts import Contract, Currency, Role
-from livepeer_builder.contracts.access import reserved_scope
+from livepeer_builder.contracts.access import CLEARINGHOUSE_TAKES_KEYS, resource_refusal, role_claim_refusal
 from livepeer_builder.contracts.common import GrantId, without_input
 
 ENV_PREFIX = "LPB_"
@@ -36,12 +36,8 @@ ASYMMETRIC_ALGORITHMS = frozenset(
     {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
 )
 
-
-# What a refused admin scope is, in the refusal's words. No refusal repeats the value it was given.
-_ORDINARY_SCOPE = (
-    "a scope ordinary tokens carry (an operation's name or a standard scope, as written or after "
-    "LPB_JWT_SCOPE_PREFIX)"
-)
+# What named an admin before the role claim (D77). With jwt, an engine still set with one does not start.
+_REMOVED_ADMIN_SCOPES = ("LPB_JWT_ADMIN_SCOPE", "LPB_JWT_ADMIN_READ_SCOPE")
 # What an engine asked to start without LPB_DISCOVERY_URL is told (#154).
 DISCOVERY_URL_REQUIRED = (
     "LPB_DISCOVERY_URL is required to start the engine: it reads its runners from that address, as "
@@ -62,17 +58,16 @@ def _runner_list_by_default(values: dict[str, Any]) -> dict[str, Any]:
     return {**values, "discovery_url": address.strip().rstrip("/") + CLEARINGHOUSE_RUNNER_LIST}
 
 
+COMMA_SEPARATED = ("auth", "jwt_algorithms", "jwt_token_types", "jwt_audience", "mcp_allowed_origins")
+
+
 class EngineSettings(Contract):
-    # A refused value is never echoed: several settings are secrets, or may carry one (signer_url). This
-    # hides it from str(error); _a_refusal_holds_no_value, below every rule, from every other form. That
-    # keeps each rule's words, so no rule's words quote a value given: they name the setting and say what
-    # it needs (tests/unit/test_settings_refusals.py tries every refusal with a value of its own).
+    # A refused value is never echoed (a setting may be a secret): this hides it from str(error), and
+    # _a_refusal_holds_no_value every other form (tests/unit/test_settings_refusals.py tries every refusal).
     model_config = ConfigDict(hide_input_in_errors=True)  # merged with Contract's frozen, extra="forbid"
 
     engine_id: str = Field(default="livepeer-builder", min_length=1)  # namespaces provider idempotency keys
-    # Which half of the engine this deployment runs (D84, #169): "both" for self-hosted payments, "work"
-    # for an enterprise that uses a payment clearinghouse, "clearinghouse" for one, which never runs jobs.
-    # It chooses the routes, the payment adapters and what starts; the settings below must agree with it.
+    # The half this deployment runs (D84, #169): both, work (uses a clearinghouse) or clearinghouse (no jobs)
     role: Role = "both"
 
     # persistence
@@ -80,25 +75,29 @@ class EngineSettings(Contract):
     auto_migrate: bool = True  # production can set False and run `lpb migrate` explicitly
     retention_jobs_days: int | None = Field(default=None, ge=1)  # None keeps completed jobs forever
     retention_usage_days: int | None = Field(default=None, ge=1)  # None keeps cached usage rows forever
+    retention_events_days: int | None = Field(default=None, ge=1)  # None: as long as jobs (ISS-46)
     # a stored async result's bytes go after this many days (D69); None keeps them as long as the job
     retention_results_days: int | None = Field(default=7, ge=1)
     retention_interval_s: float = Field(default=6 * 3600, gt=0)  # how often the retention purge runs
 
     # network
     signer_url: str | None = None
-    # GET this URL for the livepeer/node /discovery contract (D63). The engine does not start without it,
-    # and it does not fall back to a built-in list. Settings without it are read: start() checks it, so a
-    # command that builds an engine and never starts it needs none (#154, require_discovery_url).
+    # livepeer/node's /discovery contract (D63), no built-in list; start() requires it, nothing else (#154)
     discovery_url: str | None = None
     discovery_interval_s: float = Field(default=15.0, gt=0)
-    # How old an orchestrator-stamped rate may be before its offering is stale (D62 (3)). D63: the reader
-    # keeps price_info as advertised, and this age is catalog policy.
+    # How old an orchestrator-stamped rate may be before its offering is stale (D62 (3); D63: catalog policy)
     rate_max_age_s: float = Field(default=600.0, gt=0)
     max_payment_challenge_retries: int = Field(default=3, ge=0)
 
     # admission (checked before any payment)
     max_concurrent_jobs: int | None = Field(default=64, ge=1)
     max_concurrent_jobs_per_app: int | None = Field(default=None, ge=1)
+    # sessions (ISS-27, D70): limits checked before any payment, a request's ceilings, the stop's drain
+    max_sessions: int = Field(default=16, ge=1)
+    max_sessions_per_actor: int = Field(default=2, ge=1)
+    session_max_duration_s: int = Field(default=86_400, ge=1)
+    session_max_idle_s: int = Field(default=3600, ge=1)
+    session_drain_timeout_s: float = Field(default=10.0, ge=0)
 
     # async jobs (D69, ISS-26; docs/contracts/engine.md#async-jobs)
     async_workers: int = Field(default=4, ge=1)  # queued jobs dispatched at once, inside the limits above
@@ -125,10 +124,9 @@ class EngineSettings(Contract):
     batteries_timeout_s: float = Field(default=30.0, gt=0)  # each Batteries HTTP request
     secret_key: SecretStr | None = None  # Fernet key for the encrypted-database SecretStore
     cost_sync_interval_s: float = Field(default=30.0, gt=0)
-    # An engine that uses a payment clearinghouse (D84, #168): its address, the tenant admin key and the
-    # tenant's id, which is its grant's id (D83). Set together or not at all, and never with a Batteries
-    # setting: allotment, the allowance and usage then reach the clearinghouse. Signing does not: the
-    # engine signs at signer_url, the clearinghouse's published signer, with each actor's own key.
+    cost_pending_alert_s: float = Field(default=3600.0, gt=0)  # how long an ended job's cost may stay pending
+    # A payment clearinghouse (D84, #168): address, tenant admin key, tenant id (D83); all or none, never with
+    # Batteries; allotment, allowance and usage go there, signing to signer_url with each actor's own key.
     clearinghouse_url: str | None = None
     clearinghouse_token: SecretStr | None = None  # the tenant admin key; sent as a bearer, never logged
     clearinghouse_tenant_id: GrantId | None = None
@@ -141,17 +139,16 @@ class EngineSettings(Contract):
     auth: tuple[AuthMode, ...] = ("api_keys",)  # LPB_AUTH=api_keys | jwt | jwt,api_keys
     jwt_issuer: str | None = None  # matched exactly against iss; its discovery document gives the JWKS
     jwt_jwks_url: str | None = None  # overrides discovery
-    jwt_audience: str | None = None  # must be in aud: this engine
+    jwt_audience: tuple[str, ...] = ()  # one must be in aud: this engine's (a list, D73 point 2)
     jwt_algorithms: tuple[str, ...] = ("RS256", "ES256")
     jwt_actor_claim: str = Field(default="sub", min_length=1)
-    # With jwt, exactly one says a token's tenant, and neither has a default (#163 review): the claim that
-    # names it, or the one tenant every token is in, at most 200 characters as records store it
+    # With jwt, exactly one, no default (#163 review): the claim naming a token's tenant, or every token's one
     jwt_tenant_claim: str | None = Field(default=None, min_length=1)
     jwt_tenant_id: str | None = Field(default=None, min_length=1, max_length=200)
     jwt_scope_claim: str = Field(default="scope", min_length=1)
     jwt_scope_prefix: str = ""  # stripped before scopes are matched to operations
-    jwt_admin_scope: str | None = None  # None: no token is an admin credential
-    jwt_admin_read_scope: str | None = None  # an auditor: a read-only admin (D46); the admin scope wins
+    # The claim that says clearinghouse_admin, tenant_admin or auditor (D77); None: no token is an admin
+    jwt_role_claim: str | None = Field(default=None, min_length=1)
     jwt_leeway_s: float = Field(default=30.0, ge=0)
     # RFC 9068 access tokens only; add "jwt" for a provider that cannot send at+jwt (weaker, D47)
     jwt_token_types: tuple[str, ...] = ("at+jwt", "application/at+jwt")
@@ -164,15 +161,18 @@ class EngineSettings(Contract):
     log_json: bool = True
     http_host: str = "127.0.0.1"
     http_port: int = Field(default=8080, ge=1, le=65535)
-    # The private listener (D84, #167). Unset: one listener, which serves every route. Set: http_host and
-    # http_port are the public listener, without the routes only a clearinghouse admin calls, and this
-    # one serves a clearinghouse admin only, without a tenant's own routes. Loopback unless set otherwise.
+    # The private listener (D84, #167): unset, one serves all; set, it alone serves the clearinghouse admin's
     http_private_host: str = "127.0.0.1"
     http_private_port: int | None = Field(default=None, ge=1, le=65535)
     # A /v1/ body over this is refused with 413 before it is read (D59); fits an 8 MiB raw_body as base64
     http_max_request_bytes: int = Field(default=16 * 1024 * 1024, ge=1024)
+    mcp: bool = False  # MCP beside the work routes (ISS-30, docs/contracts/mcp.md; the [mcp] extra)
+    mcp_path: str = Field(default="/mcp", pattern=r"^/[A-Za-z0-9/_-]*[A-Za-z0-9_-]$")
+    mcp_allowed_origins: tuple[str, ...] = ()  # a request with another Origin is 403 (DNS rebinding)
+    mcp_max_result_bytes: int = Field(default=1024 * 1024, ge=0)  # larger results: ResultRef and a note
+    mcp_resource: str | None = None  # the MCP endpoint's URL: its RFC 9728 metadata and JWT audience (Q2)
 
-    @field_validator("auth", "jwt_algorithms", "jwt_token_types", mode="before")
+    @field_validator(*COMMA_SEPARATED, mode="before")
     @classmethod
     def _comma_separated(cls, value: Any) -> Any:
         return (
@@ -363,6 +363,8 @@ class EngineSettings(Contract):
                 "(onboarding, grant top-ups, tenant status, the wallet) is served on the private "
                 "listener and nowhere else"
             )
+        if not self.runs_jobs and "jwt" in self.auth:
+            raise ValueError(CLEARINGHOUSE_TAKES_KEYS)
         return self
 
     def _work_needs_a_clearinghouse(self) -> str:
@@ -407,31 +409,26 @@ class EngineSettings(Contract):
 
     @model_validator(mode="after")
     def _jwt_is_configured(self) -> "EngineSettings":
-        if "jwt" in self.auth:
-            for name in ("jwt_issuer", "jwt_audience"):
-                if not getattr(self, name):
-                    raise ValueError(f"LPB_{name.upper()} is required when LPB_AUTH includes jwt")
-        if not self.jwt_allow_http:
-            for name in ("jwt_issuer", "jwt_jwks_url"):
-                value = getattr(self, name)
-                if value and not value.startswith("https://"):
-                    raise ValueError(
-                        f"LPB_{name.upper()} must be https (LPB_JWT_ALLOW_HTTP=true for local development)"
-                    )
-        if self.jwt_admin_scope is not None and reserved_scope(self.jwt_admin_scope, self.jwt_scope_prefix):
-            raise ValueError(f"jwt_admin_scope is {_ORDINARY_SCOPE}, so every user would be an admin")
-        read = self.jwt_admin_read_scope
-        if read is not None and (reserved_scope(read, self.jwt_scope_prefix) or read == self.jwt_admin_scope):
+        missing = next((name for name in ("jwt_issuer", "jwt_audience") if not getattr(self, name)), None)
+        if "jwt" in self.auth and missing:
+            raise ValueError(f"LPB_{missing.upper()} is required when LPB_AUTH includes jwt")
+        why = self.mcp_resource and resource_refusal(self.mcp_resource, self.mcp_path, self.jwt_allow_http)
+        others = (self.jwt_scope_claim, self.jwt_actor_claim, self.jwt_tenant_claim, self.jwt_name_claim)
+        why = why or role_claim_refusal(self.jwt_role_claim, others)  # an admin's claim is its own (#296)
+        if why:  # the resource is published in RFC 9728's document and in every 401 (Cursor, #237)
+            raise ValueError(why)
+        if self.mcp_resource is not None and self.mcp_resource in self.jwt_audience:  # D73 point 2, one each
+            raise ValueError("LPB_MCP_RESOURCE is in LPB_JWT_AUDIENCE: REST would take a token meant for MCP")
+        plain = [n for n in ("jwt_issuer", "jwt_jwks_url") if (u := getattr(self, n)) and u[:8] != "https://"]
+        if plain and not self.jwt_allow_http:
             raise ValueError(
-                f"jwt_admin_read_scope is {_ORDINARY_SCOPE}, or the admin scope, so it would not mark a "
-                "read-only admin"
+                f"LPB_{plain[0].upper()} must be https (LPB_JWT_ALLOW_HTTP=true for local development)"
             )
         return self
 
     @model_validator(mode="after")
     def _jwt_names_one_tenant_source(self) -> "EngineSettings":
-        """An engine still set with a variable the rename retired reads none of the two, and with a default
-        it put every token in one tenant: users of different organisations shared it (#163 review)."""
+        """No default: it would put the users of different organisations in one tenant (#163 review)."""
         if "jwt" not in self.auth:
             return self
         named = (self.jwt_tenant_claim is not None) + (self.jwt_tenant_id is not None)
@@ -443,8 +440,7 @@ class EngineSettings(Contract):
             )
         return self
 
-    # The last model validator: pydantic runs each one defined after it outside it, where its refusal would
-    # carry every setting given (tests/unit/test_settings_refusals.py fails if one is).
+    # The last model validator: one defined after it would run outside it and its refusal show every setting
     @model_validator(mode="wrap")
     @classmethod
     def _a_refusal_holds_no_value(
@@ -473,14 +469,22 @@ class EngineSettings(Contract):
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "EngineSettings":
         """Build settings from ``LPB_<FIELD>`` variables; unset variables keep their defaults, and an
-        empty variable is unset."""
+        empty variable is unset. With ``jwt``, a removed admin scope variable is refused by name."""
         source = os.environ if env is None else env
         values: dict[str, Any] = {}
         for name in cls.model_fields:
             raw = source.get(ENV_PREFIX + name.upper())
             if raw is not None and raw != "":
                 values[name] = raw
-        return cls.model_validate(_runner_list_by_default(values))
+        settings = cls.model_validate(_runner_list_by_default(values))
+        removed = [name for name in _REMOVED_ADMIN_SCOPES if source.get(name)]
+        if removed and "jwt" in settings.auth:
+            raise ValueError(
+                f"{', '.join(removed)} no longer exists: no scope makes a token an admin's. Set "
+                "LPB_JWT_ROLE_CLAIM to the claim that names the role (clearinghouse_admin, tenant_admin or "
+                "auditor), have the identity provider issue it, and remove the old variable"
+            )
+        return settings
 
     @classmethod
     def database_url_from_env(cls, env: Mapping[str, str] | None = None) -> str:

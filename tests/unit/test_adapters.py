@@ -22,9 +22,11 @@ from livepeer_builder.config import EngineSettings
 from livepeer_builder.contracts import Money, SecretRef
 from livepeer_builder.errors import (
     CursorMismatch,
+    EngineError,
     InvalidRequest,
     NotFound,
     ProviderError,
+    ProviderOutcomeUnknown,
     ProviderUnavailable,
 )
 from livepeer_builder.store import SqlStore
@@ -132,7 +134,7 @@ async def test_a_created_grant_is_read_back_since_batteries_answers_with_its_id_
 
 async def test_a_grant_created_but_not_read_back_is_an_unknown_outcome_not_a_refusal() -> None:
     """The grant exists once the create answered, so a failed read must not free the reference (a 4xx is a
-    definite refusal to the ledger, D57): it is unavailable, and a resume adopts the grant by its tag."""
+    definite refusal to the ledger, D57): the outcome is unknown, and a resume adopts the grant by its tag."""
 
     def handle(request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
@@ -140,7 +142,7 @@ async def test_a_grant_created_but_not_read_back_is_an_unknown_outcome_not_a_ref
         return httpx.Response(404, json={"error": "not found"})
 
     client = BatteriesClient("https://batteries.test", "t", client=mock_client(httpx.MockTransport(handle)))
-    with pytest.raises(ProviderUnavailable, match="grant_9"):
+    with pytest.raises(ProviderOutcomeUnknown, match="grant_9"):
         await client.create_grant("ops", Money(amount=Decimal("2.5"), currency="USD"))
 
 
@@ -153,8 +155,8 @@ async def test_a_grant_carries_the_engines_tag_as_batteries_metadata() -> None:
         if request.method == "POST":
             sent.append(json.loads(request.content))
             return httpx.Response(201, json={"id": "grant_9"})
-        tagged = {"id": "grant_9", "name": "ops", "metadata": '{"lpb_operation": "abc"}'}
-        free_text = {"id": "grant_1", "name": "legacy", "metadata": "set up by hand"}
+        tagged = {"id": "grant_9", "name": "ops", "currency": "usd", "metadata": '{"lpb_operation": "abc"}'}
+        free_text = {"id": "grant_1", "name": "legacy", "currency": "usd", "metadata": "set up by hand"}
         if request.url.path != "/v1/grants":  # the read-back of the one grant
             return httpx.Response(200, json=tagged)
         return httpx.Response(200, json={"items": [free_text, tagged], "next_cursor": ""})
@@ -173,8 +175,10 @@ async def test_the_grant_list_reads_every_page() -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         seen.append(dict(request.url.params))
         if "cursor" not in request.url.params:
-            return httpx.Response(200, json={"items": [{"id": "grant_1"}], "next_cursor": "c1"})
-        return httpx.Response(200, json={"items": [{"id": "grant_2"}], "next_cursor": ""})
+            return httpx.Response(
+                200, json={"items": [{"id": "grant_1", "currency": "usd"}], "next_cursor": "c1"}
+            )
+        return httpx.Response(200, json={"items": [{"id": "grant_2", "currency": "usd"}], "next_cursor": ""})
 
     client = BatteriesClient("https://batteries.test", "t", client=mock_client(httpx.MockTransport(handle)))
     assert [grant.id for grant in await client.list_grants()] == ["grant_1", "grant_2"]
@@ -268,8 +272,9 @@ async def test_secret_stores(store: SqlStore, clock: FixedClock) -> None:
     database = EncryptedDbSecretStore(store, key, clock)
     ref = await database.put("lpg/default/alice", "lpg_alice")
     assert await database.get(ref) == "lpg_alice"
-    with pytest.raises(InvalidRequest, match="decrypted"):
+    with pytest.raises(EngineError, match="decrypted") as wrong_key:  # the operator's, a 500 (A9)
         await EncryptedDbSecretStore(store, generate_secret_key(), clock).get(ref)
+    assert wrong_key.type is EngineError
 
     built_in = RoutingSecretStore(database)
     assert await built_in.get(ref) == "lpg_alice"
@@ -506,5 +511,68 @@ async def test_a_batteries_call_has_one_deadline_for_the_whole_request() -> None
     client = BatteriesClient(
         "https://batteries.test", "t", client=mock_client(httpx.MockTransport(slow)), timeout_s=0.05
     )
-    with pytest.raises(ProviderUnavailable, match=r"0\.05 s"):
+    with pytest.raises(ProviderUnavailable, match=r"0\.05 s") as unread:
         await client.list_grants()
+    assert not isinstance(unread.value, ProviderOutcomeUnknown)  # a read: nothing was sent
+
+
+async def test_a_timed_out_write_may_already_have_left() -> None:
+    async def slow(_: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(1)
+        return httpx.Response(201, json={"id": "grant_9"})
+
+    client = BatteriesClient(
+        "https://batteries.test", "t", client=mock_client(httpx.MockTransport(slow)), timeout_s=0.05
+    )
+    with pytest.raises(ProviderOutcomeUnknown, match=r"0\.05 s"):
+        await client.create_grant("ops", Money(amount=Decimal("1"), currency="USD"))
+
+
+def _created_then(read: httpx.Response | Exception) -> httpx.MockTransport:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            return httpx.Response(201, json={"id": "grant_9"})
+        if isinstance(read, Exception):
+            raise read
+        return read
+
+    return httpx.MockTransport(handle)
+
+
+async def test_a_timed_out_read_back_of_a_created_grant_is_an_unknown_outcome() -> None:
+    async def slow(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            await asyncio.sleep(1)
+        return httpx.Response(201, json={"id": "grant_9"})
+
+    client = BatteriesClient(
+        "https://batteries.test", "t", client=mock_client(httpx.MockTransport(slow)), timeout_s=0.05
+    )
+    with pytest.raises(ProviderOutcomeUnknown, match="grant_9"):
+        await client.create_grant("ops", Money(amount=Decimal("1"), currency="USD"))
+
+
+async def test_a_lost_read_back_of_a_created_grant_is_an_unknown_outcome() -> None:
+    for failure in (httpx.ConnectError("refused"), httpx.ReadError("reset")):
+        client = BatteriesClient("https://batteries.test", "t", client=mock_client(_created_then(failure)))
+        with pytest.raises(ProviderOutcomeUnknown, match="grant_9"):
+            await client.create_grant("ops", Money(amount=Decimal("1"), currency="USD"))
+
+
+async def test_a_dropped_write_may_already_have_left() -> None:
+    def dropped(_: httpx.Request) -> httpx.Response:
+        raise httpx.ReadError("reset")
+
+    client = BatteriesClient("https://batteries.test", "t", client=mock_client(httpx.MockTransport(dropped)))
+    with pytest.raises(ProviderOutcomeUnknown, match="unreachable"):
+        await client.create_grant("ops", Money(amount=Decimal("1"), currency="USD"))
+
+
+async def test_a_write_that_never_connected_sent_nothing() -> None:
+    def refused(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    client = BatteriesClient("https://batteries.test", "t", client=mock_client(httpx.MockTransport(refused)))
+    with pytest.raises(ProviderUnavailable, match="unreachable") as unread:
+        await client.create_grant("ops", Money(amount=Decimal("1"), currency="USD"))
+    assert not isinstance(unread.value, ProviderOutcomeUnknown)

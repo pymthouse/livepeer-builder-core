@@ -34,8 +34,8 @@ from livepeer_builder.testing import (
     ScriptedStreamTransport,
     ScriptedTransport,
     make_engine,
+    paid,
 )
-from livepeer_builder.testing.fakes import report_signed
 from tests.store.conftest import make_attempt
 from tests.unit.test_costs import row
 
@@ -131,6 +131,22 @@ async def test_a_queued_job_and_one_claimed_with_no_attempt_each_run_once_after_
     assert len(after.calls) == 2  # and nothing ran again while the engine stopped
 
 
+async def test_a_queued_job_and_one_claimed_with_no_attempt_read_resume_across_a_restart(
+    database_url: str, clock: FixedClock
+) -> None:
+    """ISS-28: the engine runs both by itself, so the caller has nothing to do (D69 (2))."""
+    async with engine_on(database_url, clock, ScriptedStreamTransport()) as first:
+        await allot(first)
+        waiting = await first.jobs.submit(ALICE, queued(1))
+        claimed = await first.jobs.submit(ALICE, queued(2))
+        assert await first.store.claim_job(claimed.id, clock.now()) is not None  # then the process dies
+
+    async with engine_on(database_url, clock, ScriptedStreamTransport()) as second:
+        await second.jobs.recover_interrupted()  # what start() does before its worker claims anything
+        read = [await second.jobs.get(ALICE, job.id) for job in (waiting, claimed)]
+        assert [(job.state, job.category, job.recovery) for job in read] == [("queued", None, "resume")] * 2
+
+
 async def test_a_job_with_a_paid_attempt_in_flight_is_uncertain_after_a_restart_and_never_run_again(
     database_url: str, clock: FixedClock
 ) -> None:
@@ -169,8 +185,8 @@ async def test_a_paid_answer_that_a_restart_cut_from_its_job_is_never_billed_as_
 ) -> None:
     """The runner answered and was paid, the attempt was recorded ``succeeded``, and the engine died
     before the transaction that stores the answer and ends the job. The restart ends the job
-    ``uncertain``; nobody can read the answer, so its cost is ``failed_after_payment``, not
-    ``delivered`` (D69 (4))."""
+    ``uncertain`` / ``final_save_failed``. The caller may never have had the answer, so the cost is
+    ``uncertain``, not ``delivered`` and not a known loss (D71 (1))."""
     usage = FakeUsageSource()
     supply = EngineSupply(usage_source=usage)
     async with engine_on(database_url, clock, ScriptedStreamTransport(), supply=supply) as first:
@@ -186,15 +202,18 @@ async def test_a_paid_answer_that_a_restart_cut_from_its_job_is_never_billed_as_
         await second.start()
         left = await second.jobs.get(ALICE, job.id)
         assert left.failure is not None
-        assert (left.state, left.failure.kind, left.result) == ("uncertain", "interrupted", None)
+        assert (left.state, left.failure.kind, left.failure.reason, left.result) == (
+            "uncertain",
+            "interrupted",
+            "final_save_failed",
+            None,
+        )
         assert [(a.outcome, a.payment_sent) for a in left.attempts] == [("succeeded", True)]
 
         usage.rows = [row("u1", "sess-1", "0.25", allocation=allotted.allocation_id, manifest="m-1")]
         await second.costs.sync_now(ADMIN)
         cost = await second.costs.for_job(ALICE, job.id)
-        assert [(a.cost_class, a.fees.fee_eth) for a in cost.attempts] == [
-            ("failed_after_payment", Decimal("0.25"))
-        ]
+        assert [(a.cost_class, a.fees.fee_eth) for a in cost.attempts] == [("uncertain", Decimal("0.25"))]
         assert (cost.billable.fee_eth, cost.billable.row_count) == (Decimal(0), 0)
 
 
@@ -236,23 +255,24 @@ async def test_a_job_claimed_three_times_without_an_attempt_fails_interrupted(
 class PaysThenWaits(ScriptedStreamTransport):
     """A runner call that is paid for and then takes as long as the test lets it."""
 
-    def __init__(self) -> None:
+    def __init__(self, manifest: str = "m-1") -> None:
         super().__init__()
+        self.manifest = manifest
         self.release = asyncio.Event()
 
     async def call(
         self, runner: Runner, request: JobRequest, credential: str | None, on_signed: OnSigned | None = None
     ) -> RunnerReply:
         self.calls.append((runner.url, credential))
-        await report_signed(on_signed, ("m-1",), True)
+        await self.signs.report(on_signed, paid(self.manifest), True)
         await self.release.wait()
-        return ScriptedTransport.ok(b"late", manifest_ids=("m-1",))
+        return ScriptedTransport.ok(b"late", manifest_ids=(self.manifest,))
 
 
 async def test_stop_waits_for_a_running_job_and_one_still_running_after_that_ends_uncertain(
     database_url: str, clock: FixedClock
 ) -> None:
-    quick, slow = PaysThenWaits(), PaysThenWaits()
+    quick, slow = PaysThenWaits("m-1"), PaysThenWaits("m-2")
     async with engine_on(database_url, clock, quick, async_drain_timeout_s=5) as drained:
         await allot(drained)
         await drained.start()

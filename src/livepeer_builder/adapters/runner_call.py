@@ -32,35 +32,31 @@ import asyncio
 import contextlib
 import json
 import logging
-import re
-from collections.abc import AsyncIterator, Iterator
-from typing import Any, Protocol, runtime_checkable
+from collections.abc import AsyncIterator
+from typing import Any
 
 import aiohttp
 from livepeer_gateway.errors import LivepeerGatewayError, LivepeerHTTPError, SignerRefreshRequired
 from livepeer_gateway.remote_signer import (
     GetPaymentResponse,
     LivePaymentChallenge,
-    LivePaymentSession,
     SignerMaterial,
     get_signer_info,
 )
 
-from livepeer_builder.adapters.call_timer import CallTimer
+from livepeer_builder.adapters.payment_events import PaymentEvents, translated
 from livepeer_builder.adapters.reply_body import CHALLENGE_LIMIT, ReplyBody, answer_text, read_reply
 from livepeer_builder.adapters.runner_address import as_built, origin
 from livepeer_builder.adapters.runner_content_type import content_type_as_sent, headers_as_sent
 from livepeer_builder.adapters.runner_price import max_price, no_ceiling, payment_type
 from livepeer_builder.adapters.signer_failures import (
     classify,
-    network_kind,
-    refused_by_signer,
     signer_message,
     unavailable_before_signing,
 )
-from livepeer_builder.contracts import AttemptOutcome, CallTimings, NetworkRate, PaymentReason
+from livepeer_builder.adapters.signer_state import CountedPaymentSession, storable_id
+from livepeer_builder.contracts import AttemptOutcome, CallTimings, NetworkRate, PaymentReport
 from livepeer_builder.errors import RunnerCallError
-from livepeer_builder.protocols import OnSigned
 from livepeer_builder.utils import BODY_LIMIT
 
 _LOG = logging.getLogger(__name__)
@@ -68,77 +64,6 @@ _LOG = logging.getLogger(__name__)
 PAYMENT_HEADER = "Livepeer-Payment"
 SEGMENT_HEADER = "Livepeer-Segment"
 PAYER_ADDRESS_HEADER = "Livepeer-Payer-Address"
-MANIFEST_ID_LIMIT = 200  # ``lpb_payment_sessions.manifest_id``
-_NOT_STORED = re.compile(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]")  # a control character or a lone surrogate
-
-
-@runtime_checkable
-class RemembersManifest(Protocol):
-    async def remember(self, manifest_id: str) -> None: ...
-
-
-@runtime_checkable
-class RefusesManifest(Protocol):
-    async def refused(self, manifest_id: str) -> None: ...
-
-
-class PaymentEvents:
-    """Sessions of one call. ``unknown`` is ``payment_unknown``: the signer was asked and may have charged."""
-
-    def __init__(self, on_signed: OnSigned | None = None) -> None:
-        self.signed = False
-        self.unknown = False
-        self.manifest_ids: list[str] = []
-        self.timer = CallTimer()
-        self._on_signed = on_signed
-
-    @property
-    def ids(self) -> tuple[str, ...]:
-        return tuple(self.manifest_ids)
-
-    async def remember(self, manifest_id: str) -> None:
-        """Before the signer is asked: the recorder stores the manifest as ``unknown`` (D54). Its failure
-        propagates, and nothing is signed."""
-        callback = self._on_signed
-        if isinstance(callback, RemembersManifest):
-            await callback.remember(manifest_id)
-
-    async def confirmed(self, manifest_id: str) -> None:
-        self.signed = True
-        self.manifest_ids.append(manifest_id)
-        if self._on_signed is not None:
-            await self._on_signed(manifest_id)
-
-    async def note_failure(self, manifest_id: str, error: Exception) -> None:
-        """A refusal, or a request that never reached the signer (Q3), makes the stored manifest
-        ``unpaid``. Anything else leaves it ``unknown``: the signer may have charged."""
-        if not refused_by_signer(error):
-            self.unknown = True
-            return
-        callback = self._on_signed
-        if isinstance(callback, RefusesManifest):
-            await callback.refused(manifest_id)
-
-    def error(
-        self,
-        kind: AttemptOutcome,
-        message: str,
-        *,
-        status_code: int | None = None,
-        body: str | None = None,
-        reason: PaymentReason | None = None,
-    ) -> RunnerCallError:
-        return RunnerCallError(
-            kind,
-            message,
-            payment_sent=self.signed,
-            manifest_ids=self.ids,
-            status_code=status_code,
-            body=body,
-            payment_unknown=self.unknown,
-            reason=reason,
-            timings=self.timer.timings,
-        )
 
 
 class PaidRequest:
@@ -180,41 +105,60 @@ class PaidRequest:
         self._payment_type = ""  # set by the first 402: a unit matters only when payment is asked for
         self._max_price = max_price(rate) if signer_url is not None else None
         self.identifying = False  # waiting on /sign-orchestrator-info: nothing signed, no runner asked
+        self.connected = False  # a runner connection exists; a later deadline may follow a send
 
     async def respond(self, timeout_s: float, max_bytes: int | None = None) -> tuple[int, ReplyBody, str]:
-        async with self._session(aiohttp.ClientTimeout(total=timeout_s)) as session:
+        async with self.client_session(aiohttp.ClientTimeout(total=timeout_s)) as session:
             with translated(self._events):
-                response, funding = await self._timed_answer(session)
+                response, funding = await self.answer(session)
                 try:
                     body = await read_reply(response, max_bytes)  # whole, or in pieces with a bound
                 finally:
-                    await stop_funding(funding)
+                    try:
+                        await stop_funding(funding)
+                    finally:
+                        self._events.ended()
                     response.release()
         return response.status, body, content_type_as_sent(response.raw_headers)
 
     async def open(self, connect_timeout_s: float) -> "SdkRunnerStream":
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=connect_timeout_s, sock_read=None)
-        session = self._session(timeout)
+        session = self.client_session(timeout)
         try:
             with translated(self._events):
-                response, funding = await self._timed_answer(session)
+                response, funding = await self.answer(session)
         except BaseException:
             await session.close()
             raise
         return SdkRunnerStream(session, response, funding, self._events)
 
-    def _session(self, timeout: aiohttp.ClientTimeout) -> aiohttp.ClientSession:
-        session = aiohttp.ClientSession(timeout=timeout, auto_decompress=not self._return_http_errors)
+    def _note_connected(self, *_args: object, **_kwargs: object) -> asyncio.Future[None]:
+        """Already-done future: awaiting it inside TCPConnector.connect does not yield."""
+        self.connected = True
+        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        done.set_result(None)
+        return done
+
+    def client_session(self, timeout: aiohttp.ClientTimeout) -> aiohttp.ClientSession:
+        trace = aiohttp.TraceConfig()
+        trace.on_connection_create_end.append(self._note_connected)
+        trace.on_connection_reuseconn.append(self._note_connected)
+        session = aiohttp.ClientSession(
+            timeout=timeout, auto_decompress=not self._return_http_errors, trace_configs=[trace]
+        )
         # aiohttp sends an idempotent request again when a reused connection drops; a paid request
         # carries a payment, so it goes out once (tests/unit/test_native_runner_call.py).
         session._retry_connection = False
         return session
 
-    async def _timed_answer(
+    async def answer(
         self, session: aiohttp.ClientSession
     ) -> tuple[aiohttp.ClientResponse, asyncio.Task[Any] | None]:
         try:
             return await self._answered(session)
+        except BaseException:  # a cancel too. Whatever funding there was has been stopped
+            self._events.ended()
+            raise
         finally:
             self._events.timer.log(self._events.ids, self._events.signed)
 
@@ -233,7 +177,7 @@ class PaidRequest:
         challenge: LivePaymentChallenge | None = None
         while len(self._events.manifest_ids) <= self._retries:  # signatures, not passes (#112, C1)
             sent = dict(headers)
-            payment: LivePaymentSession | None = None
+            payment: CountedPaymentSession | None = None
             if challenge is not None and self._signer_url is not None:
                 payment = self._payment_session(challenge)
                 try:
@@ -324,30 +268,30 @@ class PaidRequest:
                 error.kind, f"{self.url} asks for payment: {error}", status_code=402
             ) from None
 
-    async def _sign(self, session: LivePaymentSession) -> GetPaymentResponse:
+    async def _sign(self, session: CountedPaymentSession) -> GetPaymentResponse:
         """``manifest_id`` is known before ``get_payment`` returns."""
         manifest_id = session.manifest_id
         try:
-            await self._events.remember(manifest_id)
+            await self._events.remember(session)
         except Exception as error:  # fail closed: nothing is signed without the intent on record (D54)
             raise self._events.error("payment", f"could not record payment intent: {error}") from error
         try:
             signed = await self._signer_answer(session)
         except SignerRefreshRequired as error:
-            await self._events.note_failure(manifest_id, error)
+            await self._events.note_failure(error)
             raise
         except Exception as error:
             self._log_signer_error(manifest_id, error)  # before the write: a cancel there skips the rest
-            await self._events.note_failure(manifest_id, error)
+            await self._events.note_failure(error)
             raise
         except BaseException as error:  # cancelled while signing: the signer may have charged
             self._events.unknown = True
             self._log_signer_error(manifest_id, error)
             raise
-        await self._events.confirmed(manifest_id)
+        await self._events.confirmed()
         return signed
 
-    async def _signer_answer(self, session: LivePaymentSession) -> GetPaymentResponse:
+    async def _signer_answer(self, session: CountedPaymentSession) -> GetPaymentResponse:
         started = self._events.timer.start()
         try:
             return await session.get_payment()
@@ -368,8 +312,8 @@ class PaidRequest:
             },
         )
 
-    def _payment_session(self, challenge: LivePaymentChallenge) -> LivePaymentSession:
-        return LivePaymentSession(
+    def _payment_session(self, challenge: LivePaymentChallenge) -> CountedPaymentSession:
+        return CountedPaymentSession(
             self._signer_url,
             signer_headers=self._signer_headers,
             type=self._payment_type,
@@ -382,7 +326,7 @@ class PaidRequest:
         if not whole:  # only its start was read: it is not parsed, and nothing is signed
             message = f"payment challenge from {self.url} is over {CHALLENGE_LIMIT} bytes"
             raise self._events.error("http", message, status_code=402)
-        with contextlib.suppress(json.JSONDecodeError):
+        with contextlib.suppress(json.JSONDecodeError, RecursionError):  # nested past what the decoder reads
             data = json.loads(body)
             if isinstance(data, dict):
                 fields = {key: data.get(key) for key in ("payment_params", "manifest_id", "payment_url")}
@@ -396,7 +340,7 @@ class PaidRequest:
     def _refuse_unstorable(self, manifest_id: str) -> None:
         """The manifest is stored before the signer is asked (D54), so one the store cannot keep is refused
         here, unsigned (#114, C13): the orchestrator chose it, and another orchestrator may do the work."""
-        if len(manifest_id) > MANIFEST_ID_LIMIT or _NOT_STORED.search(manifest_id):
+        if not storable_id(manifest_id):
             message = f"{self.url} sent a payment challenge whose manifest id the engine cannot record"
             raise self._events.error("payment_refused", message, status_code=402)
 
@@ -413,6 +357,7 @@ class SdkRunnerStream:
         self._response = response
         self._funding = funding
         self._events = events
+        self._released = False
 
     @property
     def status_code(self) -> int:
@@ -428,8 +373,8 @@ class SdkRunnerStream:
         return headers_as_sent(self._response.raw_headers)
 
     @property
-    def manifest_ids(self) -> tuple[str, ...]:
-        return self._events.ids
+    def payments(self) -> tuple[PaymentReport, ...]:
+        return self._events.payments
 
     @property
     def payment_sent(self) -> bool:
@@ -438,6 +383,12 @@ class SdkRunnerStream:
     @property
     def timings(self) -> CallTimings:
         return self._events.timer.timings
+
+    @property
+    def released(self) -> bool:
+        """The payment loop ended on its own with ``True``: a renewal answered 404 (T17). It is kept after
+        ``aclose``: a 404 that lands while the engine stops the loop is still the release."""
+        return self._released or _returned_true(self._funding)
 
     def __aiter__(self) -> AsyncIterator[bytes]:
         return self._iterate()
@@ -451,29 +402,20 @@ class SdkRunnerStream:
         try:
             await stop_funding(self._funding)
         finally:
+            self._released = self.released  # a cancel of a loop that had returned keeps its result
             self._funding = None
+            self._events.ended()
             self._response.close()
             await self._session.close()
 
 
-@contextlib.contextmanager
-def translated(events: PaymentEvents, prefix: str = "") -> Iterator[None]:
-    """Signer and network failures become ``RunnerCallError``. ``TimeoutError`` is an ``OSError``."""
-    try:
-        yield
-    except LivepeerGatewayError as error:
-        raise signer_error(error, events) from error
-    except (aiohttp.ClientError, OSError) as error:
-        raise events.error(network_kind(error), f"{prefix}{error}") from error
+def _returned_true(task: asyncio.Task[Any] | None) -> bool:
+    if task is None or not task.done() or task.cancelled() or task.exception() is not None:
+        return False
+    return task.result() is True
 
 
-def signer_error(error: LivepeerGatewayError, events: PaymentEvents) -> RunnerCallError:
-    """The engine's account of a signer failure (``signer_failures.classify``, D58)."""
-    kind, message, status, reason = classify(error, unknown=events.unknown)
-    return events.error(kind, message, status_code=status, reason=reason)
-
-
-def start_funding(payment: LivePaymentSession | None) -> asyncio.Task[Any] | None:
+def start_funding(payment: CountedPaymentSession | None) -> asyncio.Task[Any] | None:
     return None if payment is None else asyncio.create_task(payment.run_payments())
 
 

@@ -1,4 +1,6 @@
-"""Engine errors. Each maps to one HTTP status in livepeer_builder.http (see docs/contracts/engine.md)."""
+"""Engine errors. ``livepeer_builder.problems`` says how each answers a caller: an RFC 9457 problem with
+one HTTP status and a stable code, on every adapter (docs/contracts/engine.md#problems).
+"""
 
 from livepeer_builder.contracts import (
     ActorAllocation,
@@ -7,6 +9,7 @@ from livepeer_builder.contracts import (
     Job,
     OperationRecord,
     PaymentReason,
+    PaymentReport,
 )
 
 
@@ -28,6 +31,24 @@ class NotFound(EngineError):
 
 class InvalidRequest(EngineError):
     """The request is malformed or names an unsupported option (400)."""
+
+
+class InvalidCursor(InvalidRequest):
+    """A paging cursor the engine did not write, written for another list, or naming an item that is not
+    in the caller's list (400, ``invalid_cursor``; ISS-29). List again from the first page."""
+
+
+class CursorExpired(EngineError):
+    """The events feed cannot go on from this cursor (410, ``cursor_expired``; ISS-46): the events after it
+    were deleted by retention, or the database was restored. Rebuild what you hold from the jobs and their
+    costs, and from the events after ``floor`` for jobs no longer listed, then read on from ``resume_after``
+    with ``epoch`` (docs/contracts/events.md#resync)."""
+
+    def __init__(self, message: str, *, floor: int, resume_after: int, epoch: str) -> None:
+        super().__init__(message)
+        self.floor = floor
+        self.resume_after = resume_after
+        self.epoch = epoch
 
 
 class OperationExists(EngineError):
@@ -141,8 +162,20 @@ class AlreadyAllotted(EngineError):
         self.actor = actor
 
 
+class SessionAppUnavailable(EngineError):
+    """A session's app could not be reached through its proxy (502, ``session_app_unavailable``; ISS-27):
+    no connection, or the connection broke before its answer began. The session stays open: send again,
+    or close it."""
+
+
 class ProviderUnavailable(EngineError):
-    """The payment provider or its usage feed cannot be reached or is not configured (503)."""
+    """The payment provider or its usage feed cannot be reached or is not configured (503). Nothing
+    was sent."""
+
+
+class IdentityUnavailable(ProviderUnavailable):
+    """The identity provider's signing keys cannot be read (503). A retry, and not a payment: nothing
+    was sent. A ``ProviderUnavailable``, so callers that catch that keep working."""
 
 
 class ProviderOutcomeUnknown(ProviderUnavailable):
@@ -204,8 +237,8 @@ class RunnerCallError(EngineError):
     ``payment_sent`` is True once the signer's payment for the call was validated, before the paid
     request goes out (D41, D53): the allocation is charged, whatever happens next. The job may then
     fail over only to another orchestrator, and only when the failure did not run the work (D52).
-    ``manifest_ids`` lists the orchestrator sessions the signer signed, one per session in signing
-    order; with the Live Runner transport, a non-empty list means ``payment_sent``.
+    ``payments`` reports each payment session the signer was asked for, in order, with its id and its final
+    counts of signings (``PaymentReport``).
     ``payment_unknown`` is True when the signer was asked and gave no validated answer (a lost or
     malformed reply, a 5xx, a cancel): it may have charged, so the job must not pay anyone else.
     ``reason`` says why a payment failed, for the builder (D58); it becomes ``Failure.reason``.
@@ -217,7 +250,7 @@ class RunnerCallError(EngineError):
         message: str,
         *,
         payment_sent: bool,
-        manifest_ids: tuple[str, ...] = (),
+        payments: tuple[PaymentReport, ...] = (),
         status_code: int | None = None,
         body: str | None = None,
         payment_unknown: bool = False,
@@ -227,7 +260,7 @@ class RunnerCallError(EngineError):
         super().__init__(message)
         self.kind = kind
         self.payment_sent = payment_sent
-        self.manifest_ids = manifest_ids
+        self.payments = payments
         self.status_code = status_code
         self.body = body
         self.payment_unknown = payment_unknown

@@ -14,6 +14,12 @@ implements it with SQLAlchemy Core (async) for **SQLite (default)** and **Postgr
 - **Tables** are prefixed `lpb_`, so they can share a database with application tables.
   Applications never write them.
 - **Money and fees** are exact decimal strings, summed in Python.
+- **Every change to a job, its usage or its final cost writes an event** (`lpb_events`, ISS-46, migration
+  0024), in the same transaction and as its last write, so neither is ever there without the other. The
+  number comes from the one row of `lpb_event_log`, whose lock is held until the commit: events become
+  visible in the order of their numbers. Event-writing transactions therefore wait for each other for the
+  length of a commit. `lpb_events.job_id` has no foreign key: an event outlives its job.
+- **SQLite 3.35 or newer** (March 2021), for `UPDATE ... RETURNING`.
 - **Timestamps** are UTC. Lists that are queried (payment sessions) live in child tables.
 - **Payment keys** are not stored. `lpb_actors.secret_ref` holds a `SecretRef`: opaque text of any
   length, in an unbounded `text` column (migration 0013, #115; it was `varchar(200)`, which PostgreSQL
@@ -58,7 +64,9 @@ implements it with SQLAlchemy Core (async) for **SQLite (default)** and **Postgr
   | --- | --- | --- |
   | `UsageSetAsideRepo` (#114, C13) | the record of usage rows cost sync left out | the row is left out and logged once per process ([payments.md](payments.md#cost-classification)) |
   | `AllocationCostSnapshot` (#115, C9), on the cost snapshot | `attempt_allocations`: which allocation paid each attempt, so reconciliation counts one allocation at a time | reconciliation counts every attempt of the actor against the current allocation, as before, and knows no earlier allocation ([payments.md](payments.md#cost-classification)) |
+  | `PurgedFeesSnapshot` (ISS-35), on the cost snapshot | `purged_fees`: the fees of one allocation that retention removed from the books | a reconciliation's `purged` is `null`, and an allocation the store purged jobs or usage rows of no longer balances ([Retention](#retention)) |
   | `UsageOnceRepo` (#115, C20) | `set_usage_once`: a job's usage is written only where it has none and is `succeeded`, in one statement | the engine checks the job it read and calls `set_usage` (unconditional); two usage reports at the same moment can still both succeed ([engine.md](engine.md#measured-usage)) |
+  | `ActorByAllocation` (A12) | `actor_by_allocation`: the actor of a tenant that holds one allocation, one row by the allocation id's unique index | an engine that uses a payment clearinghouse finds the actor whose allowance it reads among every actor of the tenant (`list_actors`) ([payments.md](payments.md#the-remote-adapters)) |
   | `ActorCommandRepo` (#115, C4) | `set_actor_status`, `set_actor_key`: each admin command writes only its own actor columns, with its condition in the statement | the engine reads the actor again, checks the condition itself and saves the whole row with `save_actor`; two commands on one actor at the same moment can still overwrite each other ([payments.md](payments.md#allotment)) |
 
   `ActorCommandRepo` has a third write, `allot_actor`, and its key write takes the key the rotation
@@ -198,26 +206,80 @@ like a source checkout. Version table: `lpb_alembic_version`.
   database back to 0016 and migrate again: the step back changes no row, and the revision then runs
   again (`lpb` has no command for the step back;
   `livepeer_builder.store.migrate.downgrade(engine, "0016")` makes it).
+- **0018, failure reasons (ISS-28, D71):** it adds no table and no column and changes no row.
+  `Failure.reason` in `lpb_jobs.failure` gains three values this release writes: `restart` and
+  `final_save_failed` on an `interrupted` job, and `queue_expired` on an async job that failed
+  `no_capacity` because it was never dispatched. A job stored earlier keeps no reason
+  ([engine.md](engine.md#category-and-recovery)). The revision exists for the step back: the release at
+  0017 reads a reason only from its closed set, so a downgrade sets these three to `null`, a page of
+  jobs at a time, and keeps the kind, the message and `payment_sent`, which say what happened. Any
+  other reason, `cancelled` included, is left as it is (`tests/store/test_failure_reasons_migration.py`).
+  It can be applied under running replicas of the release at 0017: they keep reading every job until
+  one of them reads a job this release ended with a new reason, so upgrade them before long.
+- **0019, a runner the engine could not connect to (ISS-28, D71 Q2):** it adds no table and no column and
+  changes no row. `lpb_attempts.outcome` gains `not_connected`, for an attempt whose request never went
+  out because the engine could not connect to the runner, and `Failure.reason` gains `not_connected`, for
+  the `unreachable` job such attempts end. An attempt stored earlier keeps `unreachable`. A downgrade
+  writes `not_connected` attempts as `unreachable`, the outcome the release at 0018 gave them, and sets
+  that reason to `null`; the kind, the message and `payment_sent` stay
+  (`tests/store/test_not_connected_migration.py`). It can be applied under running replicas as 0018 can.
 - **Drift:** `tests/store/test_durability.py::test_migrations_match_the_schema` fails if `schema.py`
   and the migrations disagree.
 - **Retained records:** `test_upgrade_preserves_records_written_at_each_revision` writes rows at
   revision 0001 and upgrades.
+- **0020, persistent sessions (ISS-27, D70):** it adds `lpb_sessions`, one row per session, whose job is
+  the `lpb_jobs` row with mode `session`. The session's stop address is never in it (P2):
+  `control_secret_ref` names where it is kept, and is cleared when the session ends. The upgrade changes
+  no row. A downgrade drops the table and writes each session job's mode as `immediate`, which the release
+  at 0019 reads; one still `running` is resolved `uncertain`, `interrupted`, with a payment assumed.
+- **0021, the session's relay (ISS-27, D70):** it adds `lpb_sessions.relay`, `VARCHAR(16) NOT NULL` with
+  a server default of `verbatim`, so every row stored before it reads `verbatim` and the upgrade changes
+  no row. The column is not inside 0020: a database already stamped `0020` never runs that file again
+  (Cursor, #227). A downgrade drops the column.
+- **0022, a metered stream the orchestrator released (ISS-28, T17):** no table and no column. The failure
+  reason `released` is written from now on, on a streamed job that ended `uncertain` / `abandoned` after a
+  release. The upgrade changes no row; a downgrade to 0021 sets that reason to `null`.
+- **0023, the usage key index:** no table, no column, no row. It adds `lpb_usage_rows_key` on
+  `lpb_usage_rows` (`allocation_id`, `manifest_id`), the key cost sync looks up for each unmatched and
+  ambiguous session-log entry on every sync. The upgrade builds it over the rows already stored. On
+  PostgreSQL, writes to the table wait while it does. On SQLite, any other writer gives up after
+  `busy_timeout` (5 seconds), so run `lpb migrate` while no engine is writing. A downgrade drops it.
+- **0024, the event log (ISS-46, D75):** it adds `lpb_events`, the one-row tables `lpb_event_log` (the next
+  sequence number and the log's epoch) and `lpb_event_floor`, and `lpb_cost_projections.revision`. It sets
+  `revision` to 1 on every cost that is already final and changes no other row: there is no backfill, so a
+  job stored before it gets events only for what happens to it afterwards, and a final cost's next change
+  is a correction. A downgrade drops all of it, and an upgrade after that starts a new log with another
+  epoch.
+- **0025, what retention removed (ISS-35, D79):** it adds `lpb_purged_fees`, `lpb_purged_usage` and
+  `lpb_purged_keys` ([below](#what-a-purge-keeps-of-the-books)), all empty. It also clears the sync
+  cursor, so **the first cost sync after the upgrade reads the provider's whole ledger once**. An earlier release
+  purged usage rows and left no record of them: they are cached again, so a kept job has all of its rows,
+  and the fees of a purged job are in `unattributed` and no longer missing. A downgrade drops the three tables and the totals in them.
+- **0026, the content of a set-aside usage row (ISS-35, #158):** it adds `lpb_usage_set_aside.content`, null
+  for every record already there. A downgrade drops the column.
+- **0027, costs by payment id (ISS-49, D88):** it adds `lpb_payment_sessions.answered` and `unanswered`, the
+  session's signings (`null` is unknown: every payment from before it), and `lpb_jobs.cost_open`, with an
+  index that holds only the jobs that have it. `payment_session_id` becomes unique. No database should hold
+  one id twice; if one does, nothing says which is right, so both entries become `ambiguous` and the engine
+  still starts. **Stop every process of the earlier release first,** as for 0017: one that still runs ends
+  paid jobs with no counts and no mark. A downgrade drops the columns.
 
 ## Retention
 
 | Setting | Effect | Default |
 | --- | --- | --- |
-| `LPB_RETENTION_JOBS_DAYS` | Deletes `succeeded`/`failed` jobs (attempts, payment sessions, projections, and an async job's stored result and any request left beside it) completed before the cutoff. **`uncertain` jobs are kept** until resolved, and `queued` and `running` ones are never taken | keep forever |
-| `LPB_RETENTION_USAGE_DAYS` | Deletes cached Batteries usage rows older than the cutoff | keep forever |
+| `LPB_RETENTION_JOBS_DAYS` | Deletes `succeeded`/`failed` jobs (attempts, payment sessions, projections, a session job's `lpb_sessions` row, and an async job's stored result and any request left beside it) completed before the cutoff. **`uncertain` jobs are kept** until resolved, and `queued` and `running` ones are never taken | keep forever |
+| `LPB_RETENTION_USAGE_DAYS` | Deletes cached Batteries usage rows older than the cutoff, **except the rows a kept job's cost needs or may yet** (ISS-35): a row is deleted when its job was purged, or when it matches no job. An `uncertain` job is never purged, so its rows stay too. A charge that a log entry still waits for stays until a sync matches it, and so does one on an `ambiguous` key for the day after its attempt, when the signer's refusal can still make it a match ([payments.md](payments.md#correlation)). A row is dated when it is charged, which can be a whole session before the attempt ends, so it can be past the cutoff in that day. Once the day is over it goes | keep forever |
+| `LPB_RETENTION_EVENTS_DAYS` | Deletes the oldest part of the event log: everything up to the last event older than the cutoff (ISS-46). A reader whose cursor is behind it gets a 410 and resyncs ([events.md](events.md#retention)). With job retention shorter than this, a deleted job's events stay until their own time | as long as `LPB_RETENTION_JOBS_DAYS`; with neither set, keep forever |
 | `LPB_RETENTION_RESULTS_DAYS` | Gives an async job's stored result an `expires_at` that many days after the job ended (ISS-26). The purge deletes the bytes once it has passed, and the result route answers 410 from that moment, purged or not. The job and its `ResultRef` stay until `LPB_RETENTION_JOBS_DAYS` takes the job. In code, `retention_results_days=None` keeps a result as long as its job | 7 days (D69 (6)) |
 
 Neither setting deletes from `lpb_operations` (the operation ledger) or from `lpb_usage_set_aside`,
 the record of usage rows cost sync left out (#114, C13; migration 0012;
-[payments.md](payments.md#cost-classification)): each row there is an id, a reason and two fees.
+[payments.md](payments.md#cost-classification)): each row there is an id, a reason, two fees and up to 2000 characters of the row's content.
 
 The purge runs every `LPB_RETENTION_INTERVAL_S` (default 21600 s, 6 h) in every engine that runs jobs,
 whether or not a retention setting is on, or on demand with `lpb purge` (it prints a `PurgeReport`: `jobs_deleted`, `usage_rows_deleted` and,
-since ISS-26, `results_deleted`). With job or usage retention on, the first purge runs at start.
+since ISS-26, `results_deleted`, and since ISS-46 `events_deleted`). With job, usage or event retention on, the first purge runs at start.
 Otherwise (results retention alone, the default, or no retention setting at all) it runs one interval
 after start, so an engine with the default settings writes nothing at start beside its caller's own
 first writes; an expired result is never served meanwhile. With no setting on, a purge deletes only
@@ -225,8 +287,35 @@ the results whose time has passed: a result stored while `LPB_RETENTION_RESULTS_
 its `expires_at` after the setting is turned off, and is deleted when that time comes. Every purge deletes the results whose time has passed: a result keeps the
 `expires_at` it was given when its job ended, whatever the setting is now, and `lpb purge` deletes
 them whatever the settings. It runs through the store's `maintenance`
-capability, which `SqlStore` provides; a store without one purges nothing. Batteries stays the
+capability, which `SqlStore` provides, and for events its optional `EventRepo`; a store without one purges nothing of it. `SqlStore` commits the purge a step
+at a time: the expired results, then the jobs, then the usage rows, then the events, each in chunks of 500 and each chunk
+in its own transaction, so a write waits for one chunk at most. A purge cut off part way has deleted whole jobs
+only, each with its own rows, and the next purge goes on from there. Batteries stays the
 authority for network accounting. Purging the engine cache never changes provider balances.
+
+### What a purge keeps of the books
+
+The provider goes on reporting what a purged job spent, so each chunk's transaction also writes what
+reconciliation and matching need of the rows it deletes (ISS-35, D79; `store/purged.py`):
+
+| Table | Holds | Why |
+| --- | --- | --- |
+| `lpb_purged_fees` | For each allocation, the running total of the fees of deleted usage rows | Reconciliation adds it as `purged`, and still balances |
+| `lpb_purged_usage` | The id of each deleted usage row | Cost sync reads the ledger's last page again on every pass, and all of it when the provider refuses the cursor. A deleted row that is cached again is in the total already: no cost reads it, and the purge that deletes it again does not add it again |
+| `lpb_purged_keys` | Each (allocation, `manifest_id`) that lost a usage row or a job's log entry, with the provider's session when it was matched with a purged job | Such a key is never matched again ([payments.md](payments.md#correlation)), and that session's rows are a purged job's fees while they are still cached |
+
+These three are never purged themselves. They hold ids and one total, not what was run or by whom: one
+short row for each deleted usage row and each payment session of a purged job. With both settings off,
+nothing is written to them.
+
+**A purge and cost sync take turns.** Each chunk of a purge, and each of cost sync's writes of a page and of
+its matches, takes one lock before anything else: an advisory lock on PostgreSQL, the database's one write
+lock on SQLite. So no purge commits between what a sync read of a key and the match it writes, and no sync
+matches a key a purge has just recorded. A purge chunk and a sync's page or matching wait for each other at
+most one transaction.
+
+An earlier allocation of an actor can be reconciled while a kept job has an attempt it paid. Once every such
+job is purged the engine no longer knows whose it was, and naming it is 404, as before; its total stays.
 
 ## Backup and restore
 

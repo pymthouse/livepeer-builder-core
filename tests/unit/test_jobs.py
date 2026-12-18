@@ -32,7 +32,7 @@ from livepeer_builder.errors import (
     RunnerCallError,
 )
 from livepeer_builder.store import SqlStore
-from livepeer_builder.testing import FixedClock, ScriptedTransport, runner
+from livepeer_builder.testing import FixedClock, ScriptedTransport, paid, runner
 from tests.conftest import EngineFactory
 
 APP = "example/echo"
@@ -69,6 +69,40 @@ async def test_success_records_attempt_payment_and_result_reference(
     assert transport.calls[0][1] is not None and transport.calls[0][1].startswith("lpg_")  # actor's own key
 
 
+async def test_a_final_write_that_fails_after_a_2xx_is_a_failed_final_save(
+    make_engine: EngineFactory,
+    admin: ActorContext,
+    alice: ActorContext,
+    transport: ScriptedTransport,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The runner answered and the write of the job's end failed while the process was still up (G3).
+    That is ``interrupted`` / ``final_save_failed`` and ``uncertain``, the same end a restart records,
+    and the caller is the one who sees the error."""
+    engine = await allotted(make_engine, admin, "alice")
+    transport.steps = [ScriptedTransport.ok(b'{"echo": 1}')]
+    real = engine.store.finish_job
+
+    async def fails_once(*args: object, **kwargs: object) -> bool:
+        monkeypatch.setattr(engine.store, "finish_job", real)
+        await asyncio.sleep(0)  # the store method is async; the failure is the write itself
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(engine.store, "finish_job", fails_once)
+    with pytest.raises(OSError, match="disk is full"):
+        await engine.jobs.run(alice, JobRequest(app=APP))
+
+    stored = (await engine.jobs.list_jobs(alice))[0]
+    assert stored.failure is not None
+    assert (stored.state, stored.failure.kind, stored.failure.reason) == (
+        "uncertain",
+        "interrupted",
+        "final_save_failed",
+    )
+    assert (stored.category, stored.recovery) == ("reporting", "check")
+    assert [item.outcome for item in stored.attempts] == ["succeeded"]
+
+
 async def test_fails_over_and_never_pays_the_same_orchestrator_twice(
     make_engine: EngineFactory, admin: ActorContext, alice: ActorContext, transport: ScriptedTransport
 ) -> None:
@@ -80,7 +114,7 @@ async def test_fails_over_and_never_pays_the_same_orchestrator_twice(
     assert [a.outcome for a in result.job.attempts] == ["refused", "succeeded"]
 
     transport.steps = [
-        RunnerCallError("http", "500", payment_sent=True, manifest_ids=("m-9",), status_code=500)
+        RunnerCallError("http", "500", payment_sent=True, payments=paid("m-9"), status_code=500)
     ]
     with pytest.raises(JobFailed) as failed:
         await engine.jobs.run(alice, JobRequest(app=APP))
@@ -107,7 +141,7 @@ async def test_a_paid_failure_that_did_not_run_fails_over_to_another_orchestrato
     """A paid 404 is the orchestrator, before the app ran. The other statuses are in test_attempt_verdict."""
     engine = await allotted(make_engine, admin, "alice", runners=two_orchestrators())
     transport.steps = [
-        RunnerCallError("http", "refused", payment_sent=True, manifest_ids=("m-1",), status_code=404),
+        RunnerCallError("http", "refused", payment_sent=True, payments=paid("m-1"), status_code=404),
         ScriptedTransport.ok(manifest_ids=("m-2",)),
     ]
     result = await engine.jobs.run(alice, JobRequest(app=APP, max_attempts=2))
@@ -133,7 +167,7 @@ def three_orchestrators() -> tuple[Runner, ...]:
 
 
 def paid_refusal(manifest: str) -> RunnerCallError:
-    return RunnerCallError("refused", "busy", payment_sent=True, manifest_ids=(manifest,), status_code=503)
+    return RunnerCallError("refused", "busy", payment_sent=True, payments=paid(manifest), status_code=503)
 
 
 async def test_paid_failovers_stop_at_the_operator_cap(
@@ -201,7 +235,7 @@ async def test_a_paid_request_error_does_not_fail_over(
 ) -> None:
     engine = await allotted(make_engine, admin, "alice", runners=two_orchestrators())
     transport.steps = [
-        RunnerCallError("http", "bad", payment_sent=True, manifest_ids=("m-1",), status_code=400)
+        RunnerCallError("http", "bad", payment_sent=True, payments=paid("m-1"), status_code=400)
     ]
     with pytest.raises(JobFailed) as failed:
         await engine.jobs.run(alice, JobRequest(app=APP))
@@ -216,12 +250,12 @@ async def test_paid_failures_everywhere_fail_with_the_last_runner_s_words(
 ) -> None:
     engine = await allotted(make_engine, admin, "alice", runners=two_orchestrators())
     transport.steps = [
-        RunnerCallError("refused", "busy", payment_sent=True, manifest_ids=("m-1",), status_code=503),
+        RunnerCallError("refused", "busy", payment_sent=True, payments=paid("m-1"), status_code=503),
         RunnerCallError(
             "http",
             "gone",
             payment_sent=True,
-            manifest_ids=("m-2",),
+            payments=paid("m-2"),
             status_code=404,
             body="runner session not found",
         ),
@@ -252,7 +286,7 @@ async def test_a_paid_5xx_never_runs_the_work_again(
     """A 500 is the app's own error after it ran. A 502 may come while it still runs. 504 is in the table."""
     engine = await allotted(make_engine, admin, "alice", runners=two_orchestrators())
     transport.steps = [
-        RunnerCallError("http", "5xx", payment_sent=True, manifest_ids=("m-1",), status_code=status)
+        RunnerCallError("http", "5xx", payment_sent=True, payments=paid("m-1"), status_code=status)
     ]
     with pytest.raises(JobFailed) as failed:
         await engine.jobs.run(alice, JobRequest(app=APP))
@@ -264,7 +298,7 @@ async def test_the_job_failure_says_paid_when_an_earlier_attempt_paid(
 ) -> None:
     engine = await allotted(make_engine, admin, "alice", runners=two_orchestrators())
     transport.steps = [
-        RunnerCallError("refused", "busy", payment_sent=True, manifest_ids=("m-1",), status_code=503),
+        RunnerCallError("refused", "busy", payment_sent=True, payments=paid("m-1"), status_code=503),
         RunnerCallError("http", "bad request", payment_sent=False, status_code=400),
     ]
     with pytest.raises(JobFailed) as failed:
@@ -409,7 +443,7 @@ async def test_paid_then_unreachable_is_uncertain_never_failed(
     make_engine: EngineFactory, admin: ActorContext, alice: ActorContext, transport: ScriptedTransport
 ) -> None:
     engine = await allotted(make_engine, admin, "alice")
-    transport.steps = [RunnerCallError("timeout", "timed out", payment_sent=True, manifest_ids=("m-2",))]
+    transport.steps = [RunnerCallError("timeout", "timed out", payment_sent=True, payments=paid("m-2"))]
     with pytest.raises(JobFailed) as failed:
         await engine.jobs.run(alice, JobRequest(app=APP))
     assert failed.value.job.state == "uncertain"
@@ -574,12 +608,12 @@ NEVER_REACHED_A_RUNNER = {
     "the signer refused this orchestrator": RunnerCallError("payment_refused", "481", payment_sent=False),
 }
 REACHED_A_RUNNER = {
-    "a paid refusal": RunnerCallError("refused", "busy", payment_sent=True, manifest_ids=("m",)),
+    "a paid refusal": RunnerCallError("refused", "busy", payment_sent=True, payments=paid("m")),
     "the runner's own error": RunnerCallError("http", "boom", payment_sent=True, status_code=500),
     "an unpaid runner error": RunnerCallError("http", "bad", payment_sent=False, status_code=422),
     "unreachable, unpaid (Q2)": RunnerCallError("unreachable", "reset", payment_sent=False),
     "a timeout, unpaid (Q2)": RunnerCallError("timeout", "slow", payment_sent=False),
-    "uncertain": RunnerCallError("timeout", "slow", payment_sent=True, manifest_ids=("m",)),
+    "uncertain": RunnerCallError("timeout", "slow", payment_sent=True, payments=paid("m")),
 }
 
 

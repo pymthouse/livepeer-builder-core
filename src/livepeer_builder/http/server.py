@@ -13,6 +13,9 @@ private one on ``LPB_HTTP_PRIVATE_HOST`` and that port. ``extend`` runs once for
 
 Each app has the routes of the engine's role (``LPB_ROLE``, #169). An engine in its ``clearinghouse``
 role always serves two listeners: its settings do not load without ``LPB_HTTP_PRIVATE_PORT``.
+
+With ``LPB_MCP=true`` each app that serves the work routes also serves the MCP endpoint (ISS-30,
+``http/mcp.py``), before ``extend`` runs; no app of an engine in its ``clearinghouse`` role does.
 """
 
 import asyncio
@@ -29,7 +32,7 @@ from fastapi import FastAPI
 from livepeer_builder import BuilderEngine, Decorate, EngineApi, EngineSettings, EngineSupply
 from livepeer_builder.http.app import create_app
 from livepeer_builder.http.auth import actor_dependency
-from livepeer_builder.http.listeners import ListenerName
+from livepeer_builder.http.listeners import ListenerName, serves_the_work_half
 from livepeer_builder.runtime import configure_logging
 
 if TYPE_CHECKING:
@@ -176,6 +179,11 @@ def _app(
         max_request_bytes=settings.http_max_request_bytes,
         listener=listener,
     )
+    if settings.mcp and serves_the_work_half(engine.role, listener):
+        # ISS-30: MCP beside the work routes, on each listener that serves them (http/listeners.py)
+        from livepeer_builder.http.mcp import mount_mcp
+
+        mount_mcp(app, engine, settings)
     if extend is not None:
         extend(app, engine)
     return app
@@ -340,7 +348,8 @@ async def _ended(
     Python 3.12 the listening server's ``wait_closed()``, which uvicorn awaits last, returns only once
     every connection is gone. So each open connection of a forced server is hung up, again on every
     tick until it has ended: one may still be accepted before a server closes its listening socket. A
-    request in flight sees its caller disconnect, as when a caller hangs up."""
+    request in flight sees its caller disconnect, as when a caller hangs up, or is cancelled first, when
+    its server ends before it has looked (``_ended_what_it_left``). A job ends the same way in both."""
     running = {task for task in tasks if not task.done()}
     while running and not (first_only and len(running) < len(tasks)):
         for server in servers:

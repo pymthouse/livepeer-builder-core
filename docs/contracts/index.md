@@ -5,11 +5,13 @@ the contract is fixed but the implementation is scheduled later; calling it answ
 
 | Contract | Ticket | Status |
 | --- | --- | --- |
-| [engine.md](engine.md): discovery, jobs, attempts, results, usage, failures, idempotency | ISS-02, ISS-26 | Immediate, streamed and async jobs implemented (streaming is optional: `jobs.streaming`); persistent defined (M4) |
+| [engine.md](engine.md): discovery, jobs, attempts, results, usage, failures, idempotency | ISS-02, ISS-26, ISS-27 | Immediate, streamed and async jobs implemented (streaming is optional: `jobs.streaming`); persistent sessions built, not yet served (M4) |
+| [rest.md](rest.md): every REST operation, its facade call, permission and answers; versioning | ISS-29 | Implemented; kept equal to the served routes by a structure test |
 | [access.md](access.md): actor context, authenticators, policy, credentials | ISS-03 | API key, JWT bearer (D45) and policy implemented; trusted backend defined (M4) |
 | [payments.md](payments.md): allocations, allotment, units, cost classification | ISS-04 | Implemented for self-hosted payments; the payment clearinghouse (D82) is M4 work (ISS-31) |
-| [events.md](events.md): versioned event feed | ISS-02 | Defined; held in M3 (D60) |
+| [events.md](events.md): versioned event feed | ISS-02, ISS-46 | Implemented (D75) |
 | [persistence.md](persistence.md): store, migrations, retention, backup | ISS-06 | Implemented |
+| [mcp.md](mcp.md): MCP tools over Streamable HTTP, beside the work routes, with REST's auth and problems | ISS-30 | Implemented, off by default (`LPB_MCP=true`, the `[mcp]` extra); served where the work routes are, never by an engine in its `clearinghouse` role. With `jwt` and `LPB_MCP_RESOURCE`, it serves RFC 9728 metadata and takes only tokens whose audience is the endpoint's (D73 point 2) |
 | [discovery.md](discovery.md): livepeer/node's `/discovery` contract | ISS-09, #45, D63 | `HttpDiscoverySource` reads `LPB_DISCOVERY_URL`. This repository ships no discovery process; a clearinghouse's engine serves the document it read (#166) |
 
 The REST surface is generated into [../generated/openapi.json](../generated/openapi.json): every route
@@ -17,6 +19,264 @@ of an engine in its `both` role, each tagged with its half. The routes of an eng
 `clearinghouse` role, whose allotment and rotation answer the allocation with its key, are generated
 into [../generated/openapi-clearinghouse.json](../generated/openapi-clearinghouse.json) (#169): its
 public and its private listener's routes in one document, each tagged with its listener.
+
+## Upgrading to keys only at a clearinghouse
+
+| What | Before | Now |
+| --- | --- | --- |
+| `LPB_AUTH` with `jwt` on an engine with `LPB_ROLE=clearinghouse` | Accepted | The engine does not start (D85 point 2): set `LPB_AUTH=api_keys` and give each tenant its admin key ([access.md](access.md#jwt-bearer)). The roles `both` and `work` take tokens as before |
+
+## Upgrading to costs by payment id (ISS-49)
+
+| What | Before | Now |
+| --- | --- | --- |
+| `OnSigned` (a supplied transport) | Called with a `manifest_id` | Called with a `PaymentReport`: the manifest, the provider's `payment_session_id` and the session's place in the call ([extending-the-engine.md](../design-docs/extending-the-engine.md)) |
+| The recorder's `remember` and `refused` | Took a `manifest_id` | Take a `PaymentReport`. New: `ended(payments)`, called once nothing more will be signed |
+| `RunnerReply`, `RunnerCallError`, `RunnerStream`, `Reservation` | `manifest_ids` | `payments`, one `PaymentReport` per session with its counts of signings. A count that is left out is not said, and is not 0: the session is `paid` and its counts stay unknown. A session the signer refused has both counts 0 |
+| `JobRepo.finish_job`, `finish_job_with_result` (a supplied store) | | Also take `attempts`, a keyword: store their sessions and final counts, and that the cost is open, in the same transaction |
+| `SignedSession` | | Also `answered` and `unanswered`, `null` when unknown. `payment_session_id` is there as soon as the payment is signed |
+| `EngineHealth` | | Also `payments_without_id`. Alert above zero: those jobs are paid and cannot be billed |
+| An SDK without `LivePaymentSession._state` | | An engine that pays does not start. The package takes `livepeer-gateway` below 1.2 |
+| Schema | Revision 0026 | 0027 ([persistence.md](persistence.md#migrations)). Stop every process of the earlier release first |
+
+## Upgrading to books that balance after a purge (ISS-35)
+
+Apart from the set-aside rows, only a deployment with a retention setting on sees a difference
+([persistence.md](persistence.md#what-a-purge-keeps-of-the-books)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| Schema | Revision 0024 | 0025: `lpb_purged_fees`, `lpb_purged_usage` and `lpb_purged_keys`, and the first cost sync reads the provider's whole ledger once, which brings back what an earlier release's purge left out of the books. 0026: `lpb_usage_set_aside.content` |
+| A usage row cost sync set aside | Its content was in one log line only | Also in its record, up to 2000 characters, written in the same transaction (every deployment) |
+| `Reconciliation` | A purged job's fees read `unattributed`, and were counted nowhere once its usage rows were purged | Also `purged`, part of the sum `balanced` checks. A reader that adds up the classes itself adds it too |
+| `LPB_RETENTION_USAGE_DAYS` | Deleted every usage row past the cutoff | Leaves the rows a kept job's cost needs, so more rows stay when jobs are kept longer than usage, or for ever. Their cost is never computed again from fewer rows |
+| An `ambiguous` key after a purge | Became `matched` when one session and one entry were left, whoever they were | Stays `ambiguous`. So does any key still `ambiguous` a day after its attempt |
+| `lpb costs verify` | | Rebuilds every cost in a copy and prints what differs ([payments.md](payments.md#checking-the-books)); `runtime.verify_costs(settings)` returns the same report (`CostVerification`) |
+| A sync that died after it stored a second payment session's row for a matched key | The entry stayed matched for good | The next sync finds it `ambiguous` |
+| `CostRepo.match_sessions` (a supplied store) | `(rows)` | Also `now`, a keyword the engine always passes |
+| A supplied store | | Optional `PurgedFeesSnapshot.purged_fees(allocation_id)` on its cost snapshot (`purged` is `null` without it) |
+
+## Upgrading to the events feed (ISS-46)
+
+The engine now records every change to a job, its usage and its final cost, and serves them:
+[events.md](events.md).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `GET /v1/events`, `engine.events.after` | 501, `not_implemented` | 200 `EventPage`, which has an `epoch`; takes `epoch` too; a negative `after` is 422; 410 `cursor_expired` (`CursorExpired`) with `floor`, `resume_after` and `epoch` |
+| `events` on the facade | On `WorkApi` alone | On `ActorApi`, so the `FakeEngine` has it; `FakeEngine.record_cost` writes a cost and its event |
+| A supplied `EventFeed` | `after(actor, cursor, limit)` | Is also passed `epoch` (or `None`), as a fourth argument |
+| `EventRepo` (optional for a supplied store) | | `events_after`, `purge_events` and `new_epoch`. Without it the feed answers 501, as before ([persistence.md](persistence.md)) |
+| Settings | | `LPB_RETENTION_EVENTS_DAYS`; unset keeps events as long as jobs (`LPB_RETENTION_JOBS_DAYS`), and for ever when that is unset too |
+| `lpb purge`, `BuilderEngine.purge()` | `jobs_deleted`, `usage_rows_deleted`, `results_deleted` | and `events_deleted` |
+| `lpb restore` | | Also gives the restored log a new epoch, so readers resync. After `pg_restore`, run the new `lpb events new-epoch` |
+| Schema | Revision 0023 | 0024: `lpb_events`, `lpb_event_log`, `lpb_event_floor` and `lpb_cost_projections.revision` ([persistence.md](persistence.md#migrations)) |
+| SQLite | Any version Python ships | 3.35 or newer |
+| A cost's `corrected` | Once the job's total fees differed | Once anything in it differs: its fees, or an attempt's class or fees. A fee that moves between attempts changes `billable` with the total unchanged |
+| `CostRepo.save_projection` (a supplied store) | Returned nothing, and stored the label it was given | Returns the cost now stored, and gives a final cost its label: `observed` the first time, `corrected` once its content changes |
+| Two cost syncs that computed one job from the same evidence | The later save was kept | The first is kept. They can differ only by usage stored in between, which makes the next sync compute the job again |
+
+## Upgrading to admin by a role claim (ISS-33)
+
+On 15 December 2026 an admin by token stopped coming from a scope and comes from a claim of its own (D77
+point 4). It breaks an engine that takes tokens and has an admin scope. An engine that uses keys only, or
+that set no admin scope, changes nothing.
+
+| What | Before | Now |
+| --- | --- | --- |
+| An admin of every tenant, by token | A token with the scope `LPB_JWT_ADMIN_SCOPE` names | A token whose claim `LPB_JWT_ROLE_CLAIM` says `clearinghouse_admin` |
+| A read-only admin, by token | A token with the scope `LPB_JWT_ADMIN_READ_SCOPE` names | The same claim says `auditor` |
+| An admin of one tenant, by token | Not possible | The same claim says `tenant_admin`, for the token's own tenant |
+| Any other value in that claim | | 401. A token without the claim is an ordinary actor's ([the role claim](access.md#the-role-claim)) |
+| The startup check on admin scopes | Operation names and standard OpenID scopes are refused | Gone with the settings: no scope makes an admin |
+| `JwtSettings` (embedding the JWT adapter) | `admin_scope`, `admin_read_scope` | `role_claim`. It and every field after it are given by name: an old call that gave an admin scope by position is a `TypeError` |
+
+**Before you start the new release:**
+
+- **Have the identity provider issue the claim** to each person and service account that held an admin
+  scope, as one text. A new claim does nothing on the release before this one, so add it first.
+- **Set `LPB_JWT_ROLE_CLAIM` and remove both old variables.** With `jwt` in `LPB_AUTH`, an engine still
+  set with either refuses to start and names it, whether or not the new one is set. Ignored, it would make
+  every operator an ordinary actor without a word. `EngineSettings(...)` in code refuses the old fields as
+  it refuses any it does not know. Without `jwt` the old variables meant nothing, and are ignored.
+
+## Upgrading to provider records read by one rule (A11, A12)
+
+| What | Before | Now |
+| --- | --- | --- |
+| A Batteries grant or allocation with a `currency` that is not `usd` or `eth`, missing or `""` included | Read in a currency the reader chose: a grant with `total_usd` and none was listed in ETH | A `ProviderError`, 502, from every read that reports one: the tenant list, the wallet report, a tenant's grant, the grant list and `GET /v1/allowance`. The page a resumed onboarding searches reads past it, as it reads past an odd name ([payments.md](payments.md#repeat-safe-commands)) |
+| `ActorByAllocation` (optional for a supplied store) | | `actor_by_allocation(tenant_id, allocation_id)`: an engine that uses a payment clearinghouse reads an allowance through that one actor row. Without it, the tenant's actors are listed, as before ([persistence.md](persistence.md)) |
+
+## Upgrading to the usage key index
+
+| What | Before | Now |
+| --- | --- | --- |
+| Schema | Revision 0022 | 0023: the index `lpb_usage_rows_key` on `lpb_usage_rows` (`allocation_id`, `manifest_id`), the key cost sync matches usage on. No table, column or row changes ([persistence.md](persistence.md#migrations)) |
+| The upgrade | | Builds the index over the usage rows already stored, so a database with many cached rows takes longer to migrate. On PostgreSQL, writes to `lpb_usage_rows` (cost sync) wait while it is built. On SQLite the build holds the write lock on the whole file, and any other writer, a job's save too, gives up after `busy_timeout` (5 seconds): run `lpb migrate` while no engine is writing. A downgrade to 0022 drops it |
+
+## Upgrading to audiences and the MCP resource (ISS-30)
+
+| What | Before | Now |
+| --- | --- | --- |
+| `LPB_JWT_AUDIENCE` | One value | A comma-separated list; a token for any of them is taken. One value reads as before |
+| `JwtSettings.audience` (embedding the JWT adapter) | `str` | `tuple[str, ...]` (a `str` is still taken as one); `mcp_resource` names the MCP endpoint's resource, and may not be one of `audience` |
+| `LPB_MCP_RESOURCE` | | The MCP endpoint's URL: with `jwt`, RFC 9728 metadata at `/.well-known/oauth-protected-resource{LPB_MCP_PATH}`, `resource_metadata` on MCP's 401, and a token for it is taken at MCP alone, and REST's at REST alone |
+| `AuthRequest` (a supplied authenticator) | | Also `endpoint`, `rest` or `mcp`: the endpoint the engine routed the request to. Defaults to `rest`; read it, not the path, to treat MCP apart |
+
+## Upgrading to the MCP endpoint (ISS-30)
+
+Additive, and off by default ([mcp.md](mcp.md)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `[mcp]` extra | | `mcp==2.3.0`, `mcp-types==2.3.0` (with `[server]`) |
+| Settings | | `LPB_MCP`, `LPB_MCP_PATH`, `LPB_MCP_ALLOWED_ORIGINS`, `LPB_MCP_MAX_RESULT_BYTES` |
+| `lpb serve` with `LPB_MCP=true` | | MCP at `LPB_MCP_PATH` on each listener that serves the work routes, with REST's authentication and problems; without the `[mcp]` extra, it exits 2 with what to install |
+
+## Upgrading to costs reported pending too long (ISS-28, Q4)
+
+Additive ([payments.md](payments.md#job-cost-status)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `EngineHealth` (`/readyz`) | | `costs_pending_too_long` and `oldest_pending_cost_s`: ended jobs whose cost stayed `pending` past `LPB_COST_PENDING_ALERT_S`, as of the last cost sync; `null` before it, with a store that cannot count them, or when the last sync could not (`costs.pending_count_failed` is logged) |
+| `Reconciliation` | | `pending_too_long` (`PendingTooLong`: `job_id`, `ended_at`, `reporting` / `admin`; the oldest 100) and `pending_too_long_count`: the reconciled allocation's, from its snapshot; both `null` when the store's snapshot cannot read them |
+| Settings | | `LPB_COST_PENDING_ALERT_S` (3600) |
+| A supplied store | | Optional `PendingCostReads.pending_costs_ended_before` for health (`null` without it) and `PendingCostSnapshot.pending_costs_for` on its cost snapshot for reconciliation (without it both are `null`: unknown, not none overdue) |
+
+## Upgrading to released streams (ISS-28, T17)
+
+| What | Before | Now |
+| --- | --- | --- |
+| A metered stream whose paying session the orchestrator released while it ran (a renewal 404) | `succeeded` when the runner then ended the stream cleanly | `uncertain`, `abandoned` / `released`, `execution` / `check` ([engine.md](engine.md#failures)) |
+| `FailureReason` | | Also `released`. A `match` on the reason needs a case for it, or a default |
+| `RunnerStream` (a supplied transport) | | Also `released`: `True` once the stream's payment loop ended on a release, and still `True` after `aclose`: the engine reads it after closing the stream. A stream with no renewals answers `False` |
+| A session job a restart found open | `interrupted` / `restart`, `execution` / `check` | unchanged (ISS-27, #225); this release's `test_session_recovery.py` pins the row |
+| Schema | Revision 0021 | 0022: no table and no column. A downgrade to 0021 sets the reason `released` to `null` ([persistence.md](persistence.md#migrations)) |
+
+## Upgrading to sessions only their owner uses (ISS-27)
+
+A correction: the contract already gave the session proxy to the session's own actor, and the default
+policy let admins through it.
+
+| What | Before | Now |
+| --- | --- | --- |
+| `{proxy_path}/{path}` over HTTP and WebSocket, `sessions.forward`, `sessions.connect` | A clearinghouse admin used any actor's session, and a tenant admin any in its tenant; a supplied `AccessPolicy` could let anybody | 404 `not_found` to everybody but the session's own actor, whatever the policy ([access.md](access.md)) |
+| Reading, listing and closing a session | | Unchanged: an admin still ends another actor's session |
+
+## Upgrading to the session WebSocket relay (ISS-27)
+
+| What | Before | Now |
+| --- | --- | --- |
+| `{proxy_path}/{path}` | HTTP and SSE | Also a WebSocket, framed by the engine's `start` and `end` frames ([engine.md](engine.md#persistent-sessions)) |
+| `[server]` extra | `fastapi`, `starlette`, `uvicorn` | Also `websockets`, so `lpb serve` accepts the upgrade. A deployment that installs its own server needs a WebSocket library in it |
+| `SessionManager` (a supplied one) | | Also `connect(actor, session_id, ProxiedRequest) -> SessionSocket` |
+| `Reservation` (a supplied transport) | | Also `connect(ProxiedRequest) -> AppSocket` |
+| `livepeer_builder.testing` | | `ScriptedSocket`: an app's socket that echoes, for `ScriptedReservation` and `FakeSessions` |
+
+## Upgrading to persistent sessions over REST (ISS-27)
+
+The engine now opens sessions, and proxies their traffic ([engine.md](engine.md#persistent-sessions)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `POST /v1/sessions`, `sessions.open` | 501 after the permission | 201 `Session`, or 200 with `Idempotent-Replayed` for a repeat |
+| Routes | | `GET /v1/sessions` (paged), `GET /v1/sessions/{session_id}`, `POST /v1/sessions/{session_id}/close`, and the proxy `{proxy_path}/{path}` (GET, POST, PUT, PATCH, DELETE) |
+| `ActorApi` | | `sessions`, which `WorkApi` had alone: an application typed against `ActorApi` holds sessions too. The FakeEngine has them (`testing.FakeSessions`) |
+| `SessionManager` (a supplied one) | `open`, `close` | Also `get`, `list_sessions(actor, *, limit, cursor)` and `forward(actor, session_id, ProxiedRequest) -> ProxiedReply`. A supplied manager without them fails the engine's conformance as a type, and answers 500 on those routes |
+| `SessionRepo.list_sessions` (a supplied store) | `(tenant_id, actor_id, limit)` | Also `after: UUID | None`, which pages and raises `InvalidCursor` for a session the list does not hold |
+| Problem codes | | `session_app_unavailable` (502), `SessionAppUnavailable` in Python |
+| `Reservation` (a supplied transport) | `ended`, `stop` | Also `forward(ProxiedRequest) -> ProxiedReply` |
+
+## Upgrading to redacted session manifests (ISS-27, P2)
+
+Only session jobs change. An actor reads a session job's
+`manifest_id` as `hmac-sha256:` and 32 hex digits, in every answer that carries the job, problem bodies
+included; an admin or an auditor reads it raw ([engine.md](engine.md#persistent-sessions)). A client that
+matched a session job's manifest to usage rows does so with an admin's or an auditor's credential.
+
+## Upgrading to persistent sessions, held by the engine (ISS-27)
+
+The engine now keeps sessions and their store, and ends what a restart left open, but does not open one
+yet: `sessions.open` and `POST /v1/sessions` answer 501 until the session routes land
+([engine.md](engine.md#persistent-sessions)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `ExecutionMode` (`Job.mode`) | `immediate`, `async` | Also `session`, a job that holds a session. A `match` on the mode needs a case for it, or a default. A job request with it is refused (400) |
+| `Session` | | Also `created_at`, `max_duration_s`, `idle_timeout_s` and `ending` (`SessionEnding`); `SessionRequest.app` is stored text, as a job's. Both move to `contracts/sessions.py`, and stay importable from `contracts.reserved` |
+| Settings | | `LPB_MAX_SESSIONS`, `LPB_MAX_SESSIONS_PER_ACTOR`, `LPB_SESSION_MAX_DURATION_S`, `LPB_SESSION_MAX_IDLE_S`, `LPB_SESSION_DRAIN_TIMEOUT_S` ([RELIABILITY.md](../RELIABILITY.md)) |
+| A supplied store or transport | | The engine builds its sessions only with a store that is a `SessionRepo` and a transport that is a `ReservationTransport`; otherwise sessions stay reserved |
+| Schema | Revision 0019 | 0020: the table `lpb_sessions`; 0021: its `relay` column, default `verbatim`; no row changes. A downgrade of 0020 writes each session job's mode as `immediate` and resolves a running one `uncertain` ([persistence.md](persistence.md#migrations)) |
+
+## Upgrading to cursor paging and `GET /v1/me` (ISS-29)
+
+Additive for a REST client and for an embedded application ([engine.md](engine.md#job-history)).
+
+| What | Before | Now |
+| --- | --- | --- |
+| `GET /v1/jobs`, `GET /v1/costs/projections`, an admin's actors lists | Page with `before` (jobs only); jobs created in the same instant could be skipped | A full page has a `Link: rel="next"` header with an opaque `cursor`; nothing is skipped or repeated. `before` stays a date filter |
+| Order | Newest first by `created_at` | Newest first by `created_at`, then by id (actors by tenant and actor, as before) |
+| A bad cursor | | 400 `invalid_cursor` |
+| `GET /v1/me`, `whoami` | | The caller's actor, tenant, kind of credential and permissions, on either half |
+| `jobs.list_jobs`, `costs.recent`, `payments.list_actors` | | Take `cursor=` |
+
+**A supplied store** (`JobRepo`, `CostSnapshot`): the engine passes `after` to `list_jobs` and
+`recent_with_projections` only when a caller sends a cursor. A first page never sends one, so a store
+whose methods do not take `after` still serves first pages. But a full page advertises `Link: rel="next"`
+whatever the store is, and following that link sends `cursor=`, so the engine then calls the method with
+`after`: a store that does not accept it raises `TypeError` and the client gets a 500, not a second page.
+A store that serves these lists must therefore accept `after: UUID | None`, return the items after that
+one in `(created_at, id)` order, newest first, and raise `InvalidCursor` when the list's scope holds no
+such item.
+
+## Upgrading to RFC 9457 problems (ISS-29)
+
+**A breaking change for every REST client** (D72 point 2). Every error answer is an RFC 9457 problem,
+sent as `application/problem+json`, with a stable `code` on every one
+([engine.md](engine.md#problems)). An embedded application is not affected: it catches the same
+exceptions as before.
+
+| What | Before | Now |
+| --- | --- | --- |
+| An error's words | `error` | `detail` |
+| Content type | `application/json` | `application/problem+json` |
+| Members every error answer has | `error`; `code` on a few | `type`, `title`, `status`, `detail`, `code` |
+| A failed job | `error` and `job`; branch on `job.failure.kind` | `code` `job_failed`, with `kind`, `reason`, `category`, `recovery` and `job` |
+| `Retry-After` on a failed job | By kind: `no_capacity`, `refused`, `unreachable` (5 s) and `payment` (10 s), except a signer refusal | Exactly when `recovery` is `retry`: also `no_offering` (5 s); no longer a job that may have run (`unreachable` with the request sent) or a `refused` job that paid or may have run |
+| A 422 | FastAPI's `{"detail": [...]}` | `code` `validation_failed`, the list under `errors`, `detail` a sentence |
+| A 413 | `error`, `code`, `limit_bytes` | The same members in a problem: `detail`, `code`, `limit_bytes` |
+| A passed-through payment provider 400, 404, 409 or 422 | The status, `error` | The status, `code` `provider_rejected`; any other provider error is 502 `provider_error` |
+| An engine error no handler answered | The bare text `Internal Server Error` | 500, `code` `internal`, no words of the error's own |
+| The published schema | No error responses | `ProblemBody` on every operation's 4XX and 5XX, except `GET /readyz` 503 (`EngineHealth`) and a streamed `POST /v1/jobs` that returns the runner's own body |
+
+**A payment clearinghouse and the enterprises' engines that use it:** an engine in its `work` role
+reads its clearinghouse's error answers, and two of their codes decide what it does (`cursor_mismatch`
+and `operation_in_progress`). This release reads `detail` or `error`, so **upgrade the enterprises'
+engines before their clearinghouse**: an engine of an earlier release reads no code from a
+clearinghouse of this one.
+
+A route FastAPI answers itself (an unknown path, a method a route does not take) keeps its own body,
+and so does an application's own route mounted beside the engine's.
+
+## Upgrading to failure categories and recovery (ISS-28)
+
+Every job now says what its failure is about (`category`) and what is safe next (`recovery`), read from
+its own record ([engine.md](engine.md#category-and-recovery)). The two fields are additive. Three new
+failure reasons and one changed cost class are what an application may have to look at.
+
+| What | Before | Now |
+| --- | --- | --- |
+| `Job` (in-process, REST, OpenAPI, FakeEngine) | | `category` and `recovery`, computed and never stored. A `Job` read back from its own JSON drops them and computes them again |
+| `Failure.reason` (`FailureReason`) | The four payment reasons and `cancelled` | Also `restart` and `final_save_failed` on `interrupted`, and `queue_expired` on `no_capacity`. A `match` on the reason needs a case for each, or a default |
+| A job whose runner answered and whose end the engine lost (the final write failed, or the engine stopped before it) | Resolved at the next start as `interrupted`, `uncertain` only when paid. An immediate job's paid attempt cost `delivered`, billable, although its caller got an error | `interrupted` / `final_save_failed`, always `uncertain`, `reporting` / `check`. The attempt cost `uncertain`: a succeeded attempt is `delivered` only when its job succeeded (D71 (1); [payments.md](payments.md#cost-classification)) |
+| A restart | `interrupted`, no reason | `interrupted` / `restart` |
+| A queued job that waited `LPB_ASYNC_QUEUE_TTL_S` | `no_capacity`, no reason | `no_capacity` / `queue_expired` |
+| A runner the engine could not connect to (a name that did not resolve, a refused connection, a failed TLS handshake, a stream's connect timeout) | The attempt `unreachable`, the job `unreachable`, and a repeat under the same `operation_ref` refused (409): the request might have gone out | The attempt `not_connected` (`AttemptOutcome` gains it), the job `unreachable` / `not_connected`, `retry`, and a repeat dispatches again (D71 Q2). It fails over as before. A paid one (signed, then the paid request could not connect) is `uncertain` as before. A `match` on the outcome needs a case for it, or a default |
+| Schema | Revision 0017 | 0018 and 0019: no table and no column. A downgrade to 0018 writes `not_connected` attempts as `unreachable` and sets that reason to `null`; one to 0017 also sets the three reasons of 0018 to `null` ([persistence.md](persistence.md#migrations)) |
+
+Jobs that ended before the upgrade keep the reason they had (none for these three) and read their
+`category` and `recovery` from their kind.
 
 ## Upgrading to query names that are refused (#158)
 
@@ -157,7 +417,8 @@ when it is repeated under the new names: the ledger compares the same fingerprin
 receives the same idempotency key ([repeat-safe commands](payments.md#repeat-safe-commands)).
 
 **What keeps its name.** The failure kind `not_provisioned` (ISS-28 owns the failure table), the
-permission strings `admin.*`, `LPB_JWT_ADMIN_SCOPE` and `LPB_JWT_ADMIN_READ_SCOPE`, `lpb bootstrap-admin`,
+permission strings `admin.*`, `LPB_JWT_ADMIN_SCOPE` and `LPB_JWT_ADMIN_READ_SCOPE` (removed since,
+[above](#upgrading-to-admin-by-a-role-claim-iss-33)), `lpb bootstrap-admin`,
 the `lpk_` prefix, an app ID (`app`), and the words Batteries uses on its own API (`/fund`,
 `grants.fund`).
 
@@ -522,7 +783,7 @@ all its attempts (the row on `timeout_s`).
 | `JobRepo` (a supplied store) | `finish_job` returned `None` and wrote whatever the job's state. `start_attempt(attempt)` returned `None` | `finish_job` returns whether it ended the job, and ends only a `running` one. Nine methods for the queue: `enqueue_job`, `queued_jobs`, `claim_job`, `requeue_unstarted`, `cancel_queued`, `expire_queued`, `finish_job_with_result`, `read_result`, `queued_stats`. `claim_job` answers with the claim's number as its fourth item, and four writes take it as a keyword, `claim`, `None` unless given: `start_attempt`, `finish_job`, `finish_job_with_result` and `requeue_unstarted` (which also takes `counted`). With a claim, each applies only while the job is `running` with that count of claims, and answers `False` otherwise. The count only grows, so a number is issued once: a claim given back (`counted=False`) is counted apart and leaves the count as it is; `start_attempt` now returns whether it wrote. The engine passes `claim` for async jobs only: for an immediate job and a stream it calls `start_attempt(attempt)` and `finish_job(...)` with no keyword, as before, and a `start_attempt` that returns `None` has written. `enqueue_job` takes the keyword `max_queued`, which the engine always passes: the store holds the queue's limit and raises `NoCapacity`, storing nothing, when that many jobs are `queued`, deciding it in the transaction that stores the job ([persistence.md](persistence.md#store)) |
 | `timeout_s` of an immediate job (`jobs.run`, `POST /v1/jobs`) | Each attempt was given the whole `timeout_s`: a job that failed over could take `max_attempts` times as long (15 minutes at the defaults, 3 attempts of 300 s) | One deadline from the start of the job, as the contract always said ("the whole job"): each attempt is called with the time left, and when none is left before a further attempt the job ends `failed`, `timeout` (504), with no further runner called or paid. An async job counts the same way from its claim. A supplied `RunnerTransport` sees the time left as `request.timeout_s` ([engine.md](engine.md#behavior-the-contract-fixes), 6) |
 | A queued async job nobody can run yet | | It waits: no runner listed for its app, no room on any runner it would pay, or a credential that cannot be read does not fail it. It ends `no_capacity` at `LPB_ASYNC_QUEUE_TTL_S` ([engine.md](engine.md#running)) |
-| The cost class of an async job's paid answer | | `delivered` only when the job ended `succeeded`; `failed_after_payment` when the answer was not stored, for any reason ([payments.md](payments.md#cost-classification)) |
+| The cost class of an async job's paid answer | | `delivered` only when the job ended `succeeded`; `failed_after_payment` when the answer was too large to store. A lost final write is `uncertain` (ISS-28, [above](#upgrading-to-failure-categories-and-recovery-iss-28); [payments.md](payments.md#cost-classification)) |
 | `AdmissionLimiter` | `AdmissionLimiter(max_concurrent, max_per_app, runs_jobs=...)` | and `async_workers` (4 unless said), the async worker's cap, with `async_lane`, the gate the worker takes its slots through. `BuilderEngine.stop()` closes it before anything else |
 | Contracts | | `Job.started_at`; `ResultRef.expires_at`; the failure kind `result_not_stored`; `FailureReason`, the type of `Failure.reason`, which adds `cancelled` to the four payment reasons; `EngineHealth.queued_jobs`, `oldest_queued_s`; `PurgeReport.results_deleted` |
 | Errors | | `JobNotFinished` (409), `ResultExpired` (410), `JobNotQueued` (409), exported from `livepeer_builder` |

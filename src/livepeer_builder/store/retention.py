@@ -1,11 +1,17 @@
 """Configurable retention (docs/contracts/persistence.md#retention).
 
 - Completed jobs (``succeeded``/``failed``) older than ``retention_jobs_days`` are deleted with their
-  attempts, payment sessions and cost projections. ``uncertain`` jobs are kept until an operator resolves
-  them, because they may hold charges that still need reconciling.
-- Cached usage rows older than ``retention_usage_days`` are deleted. Batteries remains the
-  authoritative ledger; the engine copy is a cache for attribution.
-Both default to keeping everything.
+  attempts, payment sessions, cost projections and, for a session job, its ``lpb_sessions`` row.
+  ``uncertain`` jobs are kept until an operator resolves them, because they may hold charges that still
+  need reconciling.
+- Cached usage rows older than ``retention_usage_days`` are deleted, except those a kept job's cost still
+  needs or may yet: a key that is ambiguous keeps its rows for the day a refusal can still make it a match
+  (ISS-35, D79). Batteries remains the authoritative ledger; the engine copy is a cache for attribution.
+Both default to keeping everything. The event log has a retention of its own (``store/event_log.py``).
+
+Each chunk's transaction also records what it removed from the books (``store/purged.py``): reconciliation
+still balances after it, and no purge turns an ambiguous key into a match. It takes the books lock first, as
+cost sync's writes do (``store/matching.py``), so no match is made between what it reads and what it writes.
 
 - The stored result of an async job (ISS-26) goes once its ``expires_at`` has passed: its bytes only, and
   the job keeps its record and its ``ResultRef``. ``LPB_RETENTION_RESULTS_DAYS`` set that time when the
@@ -15,40 +21,103 @@ Both default to keeping everything.
 """
 
 from datetime import datetime, timedelta
+from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import Column, Table, delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from livepeer_builder.contracts import PurgeReport
+from livepeer_builder.store import purged
 from livepeer_builder.store import schema as t
+from livepeer_builder.store.matching import in_use, keys_were_purged, lock_books
+from livepeer_builder.store.rows import CHUNK, chunks
+
+# A job's own rows, deleted by table before the job: on SQLite, ON DELETE CASCADE needs a pragma.
+_JOB_ROWS = (t.payment_sessions, t.attempts, t.cost_projections, t.job_results, t.job_requests, t.sessions)
+_IN_THE_BOOKS = (t.attempts, t.payment_sessions)
+_COUNTED = (
+    t.usage_rows.c.id,
+    t.usage_rows.c.status,
+    t.usage_rows.c.allocation_id,
+    t.usage_rows.c.manifest_id,
+    t.usage_rows.c.payment_session_id,
+    t.usage_rows.c.computed_fee_eth,
+    t.usage_rows.c.computed_fee_usd,
+)
 
 
 async def purge(
     engine: AsyncEngine, now: datetime, jobs_days: int | None, usage_days: int | None
 ) -> PurgeReport:
+    """Every step deletes in chunks of 500, each chunk its own transaction: on SQLite a writer waits
+    for one chunk at most, never for the whole purge. A purge cut off part way leaves every job it did not
+    reach whole, and the next purge goes on from there."""
+    past_due = t.job_results.c.expires_at.is_not(None) & (t.job_results.c.expires_at <= now)
+    results_deleted = await _delete_in_chunks(engine, t.job_results, t.job_results.c.job_id, past_due)
     jobs_deleted = usage_deleted = 0
-    async with engine.begin() as conn:
-        past_due = t.job_results.c.expires_at.is_not(None) & (t.job_results.c.expires_at <= now)
-        results_deleted = (await conn.execute(delete(t.job_results).where(past_due))).rowcount
-        if jobs_days is not None:
-            cutoff = now - timedelta(days=jobs_days)
-            expired = select(t.jobs.c.id).where(
-                t.jobs.c.state.in_(("succeeded", "failed")), t.jobs.c.completed_at < cutoff
-            )
-            ids = list((await conn.execute(expired)).scalars())
-            for start in range(0, len(ids), 500):
-                chunk = ids[start : start + 500]
-                await conn.execute(delete(t.payment_sessions).where(t.payment_sessions.c.job_id.in_(chunk)))
-                await conn.execute(delete(t.attempts).where(t.attempts.c.job_id.in_(chunk)))
-                await conn.execute(delete(t.cost_projections).where(t.cost_projections.c.job_id.in_(chunk)))
-                await conn.execute(delete(t.job_results).where(t.job_results.c.job_id.in_(chunk)))
-                await conn.execute(delete(t.job_requests).where(t.job_requests.c.job_id.in_(chunk)))
-                await conn.execute(delete(t.jobs).where(t.jobs.c.id.in_(chunk)))
-            jobs_deleted = len(ids)
-        if usage_days is not None:
-            cutoff = now - timedelta(days=usage_days)
-            result = await conn.execute(delete(t.usage_rows).where(t.usage_rows.c.created_at < cutoff))
-            usage_deleted = result.rowcount
+    if jobs_days is not None:
+        jobs_deleted = await _purge_jobs(engine, now - timedelta(days=jobs_days))
+    if usage_days is not None:
+        usage_deleted = await _purge_usage(engine, now - timedelta(days=usage_days), now)
     return PurgeReport(
         jobs_deleted=jobs_deleted, usage_rows_deleted=usage_deleted, results_deleted=results_deleted
     )
+
+
+async def _purge_jobs(engine: AsyncEngine, cutoff: datetime) -> int:
+    expired = select(t.jobs.c.id).where(
+        t.jobs.c.state.in_(("succeeded", "failed")), t.jobs.c.completed_at < cutoff
+    )
+    async with engine.connect() as conn:  # read apart: each chunk's transaction starts with a write
+        ids = list((await conn.execute(expired)).scalars())
+    deleted = 0
+    for chunk in chunks(ids):
+        async with engine.begin() as conn:  # a job goes with its rows, or stays with them
+            await lock_books(conn)
+            # its attempts before their log entries, as every evidence writer locks them (D54)
+            mine = select(t.attempts.c.number).where(t.attempts.c.job_id.in_(chunk))
+            await conn.execute(mine.order_by(t.attempts.c.job_id, t.attempts.c.number).with_for_update())
+            gone: dict[str, Any] = {}
+            for table in _JOB_ROWS:
+                rows = delete(table).where(table.c.job_id.in_(chunk))
+                if table in _IN_THE_BOOKS:  # what each delete took is what the books are told of
+                    gone[table.name] = (await conn.execute(rows.returning(table))).mappings().all()
+                else:
+                    await conn.execute(rows)
+            deleted += (await conn.execute(delete(t.jobs).where(t.jobs.c.id.in_(chunk)))).rowcount
+            keys = await purged.jobs_deleted(conn, *(gone[table.name] for table in _IN_THE_BOOKS))
+            await keys_were_purged(conn, keys)
+    return deleted
+
+
+async def _delete_in_chunks(engine: AsyncEngine, table: Table, key: Column[Any], where: Any) -> int:
+    """Delete the rows of ``table`` that match ``where``, 500 to a transaction. The database picks each
+    chunk (``key IN (SELECT key ... LIMIT 500)``), so the process never holds the whole set of keys: the
+    usage cache can be millions of rows."""
+    batch = select(key).where(where).limit(CHUNK)
+    deleted = 0
+    while True:
+        async with engine.begin() as conn:
+            count = (await conn.execute(delete(table).where(key.in_(batch)))).rowcount
+        deleted += count
+        if count < CHUNK:
+            return deleted
+
+
+async def _purge_usage(engine: AsyncEngine, cutoff: datetime, now: datetime) -> int:
+    """Deletes a row once no kept job's cost needs it or may yet (``in_use``). In the order of their ids, each
+    chunk after the last, so the rows that stay are passed over once and not once a chunk."""
+    usage = t.usage_rows.c
+    deleted, after = 0, ""
+    while True:
+        batch = select(usage.id).where(usage.created_at < cutoff, usage.id > after, ~in_use(now))
+        batch = batch.order_by(usage.id).limit(CHUNK)
+        async with engine.begin() as conn:
+            await lock_books(conn)  # what is in use is read under it: no match is made meanwhile
+            taken = delete(t.usage_rows).where(usage.id.in_(batch)).returning(*_COUNTED)
+            rows = (await conn.execute(taken)).mappings().all()
+            await keys_were_purged(conn, await purged.usage_deleted(conn, rows))
+        deleted += len(rows)
+        if len(rows) < CHUNK:
+            return deleted
+        after = max(row["id"] for row in rows)  # in PostgreSQL's order too, no later than the chunk's last

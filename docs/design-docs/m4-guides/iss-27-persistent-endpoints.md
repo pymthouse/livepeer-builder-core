@@ -7,9 +7,13 @@
 >
 > **Amended on 18 November 2026** by the payment clearinghouse (D82 to D86). See [Amended on 18
 > November 2026](#amended-on-18-november-2026).
+>
+> **Built and merged** into `releases/m4` (#216, #224 to #227, #229, 2 to 8 December 2026), and run live on
+> 9 December 2026 ([the evidence](../../references/evidence/2026-12-09-iss-27-live-sessions.md)). The work
+> is recorded in [the exec plan](../../exec-plans/completed/iss-27-persistent-endpoints.md).
 
-**Status:** proposal for discussion, 29 October 2026. Nothing here is decided until it is locked; locked
-rules become decisions, numbered when they are locked.\
+**Status:** locked (D70), built, merged and run live. The proposal below, from "Decision proposed" on, is
+kept as it was locked: where a locked answer, the amendment or a later decision differs, that one wins.\
 **Tracker:** ISS-27 ([Network-Engineering-SPE#41](https://github.com/Cloud-SPE/Network-Engineering-SPE/issues/41)).
 Design input: John's [builder-core#73](https://github.com/NE-Build-Track/livepeer-builder-core/issues/73)
 (media outputs and realtime sessions), and the media work plan
@@ -181,37 +185,37 @@ runner request (P1; red on `releases/m3`).
 ```text
 Defects (red first)
 [x] P1 jobs.run on a persistent-only app: no_offering, no request sent, no signing
-[ ] P2 a non-admin job read of a session attempt shows no raw manifest_id
+[x] P2 a non-admin job read of a session attempt shows no raw manifest_id
 Open
-[ ] open on a free persistent runner: Session open, job running, proxy_path set, no app_url anywhere
+[x] open on a free persistent runner: Session open, job running, proxy_path set, no app_url anywhere
 [ ] open stores the manifest as unknown before signing; a failed intent write signs nothing (D54)
 [ ] reserve refused after signing (503 capacity) fails over to another orchestrator; failed_after_payment
 [ ] paid failover stops at LPB_MAX_PAID_ATTEMPTS (D55)
 [ ] signer refusal: job failed, unpaid, no failover
 [ ] reply missing session_id/app_url/control_url after payment: stop sent, failed_after_payment
 [ ] session admission full: NoCapacity before any request; job slots unaffected
-[ ] repeated operation_ref returns the existing Session (200, Idempotent-Replayed); a different body is 409
+[x] repeated operation_ref returns the existing Session (200, Idempotent-Replayed); a different body is 409
 Traffic
-[ ] HTTP call through proxy_path reaches app_url+path; body and allowed headers pass, Livepeer-* do not
-[ ] SSE through proxy_path arrives chunk by chunk
-[ ] WebSocket relay: binary and text frames both ways, unchanged; runner close code reaches the client
-[ ] WebSocket relay: the first frame is the engine's start frame and the last is its end frame (Q2)
-[ ] another actor's proxy_path is 404; a revoked key mid-session is refused on the next request
+[x] HTTP call through proxy_path reaches app_url+path; body and allowed headers pass, Livepeer-* do not
+[x] SSE through proxy_path arrives chunk by chunk
+[x] WebSocket relay: binary and text frames both ways, unchanged; runner close code reaches the client
+[x] WebSocket relay: the first frame is the engine's start frame and the last is its end frame (Q2)
+[x] another actor's proxy_path is 404; a revoked key mid-session is refused on the next request
 Funding and endings
 [ ] renewals continue while open; no evidence write per renewal
 [ ] renewal 404: ending released, job succeeded, client socket closed with the ending
-[ ] renewal 403/409: ending funding_stopped; stop sent
+[x] renewal 403/409: ending funding_stopped; stop sent
 [ ] renewal 5xx: retried each cycle; the session ends only on release
-[ ] close: funding stopped, POST control_url/stop once, ending closed
-[ ] idle_timeout and max_duration fire on the virtual clock
-[ ] engine.stop closes open sessions after the drain window
-[ ] restart with an open session: job uncertain, best-effort stop from the SecretStore ref
+[x] close: funding stopped, POST control_url/stop once, ending closed
+[x] idle_timeout and max_duration fire on the virtual clock
+[x] engine.stop closes open sessions after the drain window
+[x] restart with an open session: job uncertain, best-effort stop from the SecretStore ref
 [ ] no log line or record contains app_url or control_url (structural scan)
 Cost
 [ ] JobCost pending while open; projected after close
 [ ] several Batteries payment sessions for one manifest still match (built only if a live run shows the split, Q7)
 Parity
-[ ] FakeEngine sessions match every row above that the facade exposes
+[x] FakeEngine sessions match every row above that the facade exposes
 ```
 
 **Gears.** Obvious Implementation for routes and limits; Triangulate the ending classification.
@@ -258,7 +262,9 @@ Locked by Mike on 12 and 13 November 2026.
   arranges the GPU runner, which is needed only for slice 5. Agreed fallback: if no GPU runner is
   available then, the live evidence uses a small CPU-only WebSocket runner, and the
   `realtime-transcription` run follows when a runner exists. Either run confirms the cost matching (Q7)
-  and the node's release behaviour.
+  and the node's release behaviour. Amended on 9 December 2026 (D70 point 4): `live/voice-agent`,
+  ComfyStream's GPU voice agent, is accepted as the representative endpoint in place of
+  `realtime-transcription`.
 - **Q5, the job mode and a repeated open:** the job has mode `session`. A second `POST /v1/sessions` with
   the same `operation_ref` returns the existing `Session` in any state, with 200 and `Idempotent-Replayed:
   true`, and never opens a second reservation. A different body is 409 `OperationConflict`. **This

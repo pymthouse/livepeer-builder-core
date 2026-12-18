@@ -37,11 +37,12 @@ uv sync --all-extras                     # install (Python 3.12, uv)
 uv run pytest                            # unit, store (SQLite) and structural tests
 uv run pytest --cov --cov-report=json && uv run python scripts/check_coverage.py   # coverage gates
 uv run diff-cover coverage.xml --compare-branch=origin/main --fail-under=90  # needs --cov-report=xml
-LPB_TEST_POSTGRES_URL=postgresql+asyncpg://... uv run pytest tests/store   # also on Postgres
+LPB_TEST_POSTGRES_URL=postgresql+asyncpg://... uv run pytest tests/store -n auto   # also on Postgres; each xdist worker gets its own database
 uv run ruff check . && uv run ruff format --check .
 uv run mypy                              # strict
 uv run python scripts/check_docs.py      # links, anchors, indexes, exec-plan shape
 uv run lpb gen-docs                      # regenerate docs/generated after schema/API changes
+uv run python scripts/check_api_compat.py  # REST breaks since the newest v* tag by PEP 440 (rest.md lists allowed ones under its heading)
 uv run lpb smoke                         # import, migrate, start, health, stop (a throwaway database)
 ```
 
@@ -74,7 +75,10 @@ deploy/clearinghouse/, deploy/enterprise/   a payment clearinghouse and an enter
 - **Enforce invariants, not style.** If a rule matters, encode it in `tests/structure/` with a
   failure message that says how to fix it. Do not add prose-only rules.
 - **Parse at the boundary.** Contracts are frozen pydantic models; adapters convert wire formats.
-- **Money is `Decimal`.** Never float, never "missing = 0" (missing cost is `pending`).
+- **Money is `Decimal`.** Never float, never "missing = 0" (missing cost is `pending`). One
+  exception: an applied usage row with no ETH fee counts as 0 ETH, and the job's cost can still be
+  `observed` (#256; a USD-only billing source has no ETH amount to report). A missing USD price is
+  never 0: `fee_usd` is `null`.
 - **Secrets never ride on records.** Payment keys live in a `SecretStore`; records hold a `SecretRef`.
 - **Reserved features fail loudly** with `NotImplementedInMilestone` (HTTP 501), never silently.
 - **Schema change ⇒ migration + `lpb gen-docs`.** `tests/store/test_durability.py` catches drift.

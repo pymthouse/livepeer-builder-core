@@ -4,7 +4,7 @@
 engine: the public listener on ``LPB_HTTP_HOST`` and ``LPB_HTTP_PORT``, the private one on
 ``LPB_HTTP_PRIVATE_HOST`` (loopback unless set) and that port. The engine starts once and stops once, an
 address that cannot be bound stops both and the engine, and one listener never serves without the other.
-Without the setting nothing changes: one listener, as tests/unit/test_service_mode_example.py and
+Without the setting nothing changes: one listener, as examples/service and
 tests/unit/test_cli.py pin.
 
 The tests that serve bind loopback on a port the system picked, and leave nothing listening.
@@ -13,6 +13,7 @@ The tests that serve bind loopback on a port the system picked, and leave nothin
 import asyncio
 import contextlib
 import logging
+import os
 import signal
 import socket
 from collections.abc import Awaitable, Callable, Iterator
@@ -34,16 +35,47 @@ from livepeer_builder.http.server import (
     serve,
 )
 from livepeer_builder.store import SqlStore
-from tests.unit.test_service_mode_example import settings
+from tests.conftest import settings
 
 TENANTS = "/v1/clearinghouse/tenants"
 
 
+# One band per worker, under Linux's ephemeral range (32768), so a bind of port 0 cannot be handed
+# the port another worker's free_port() just closed. A test needs only a couple of ports at once.
+_PORT_BAND_START = 20000
+_PORT_BAND_WIDTH = 100
+_issued_for: str | None = None
+_issued: set[int] = set()
+
+
 def free_port() -> int:
-    """A loopback port nothing listens on: the system picks it, and it is closed again at once."""
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
+    """A loopback port nothing listens on, closed again at once so the test can bind it.
+
+    Each worker draws from its own band. A port given out during a test is not given out again until
+    the next test, so two calls in one test cannot collide, and neither can two workers.
+    """
+    global _issued_for, _issued
+    # ``PYTEST_CURRENT_TEST`` is ``<nodeid> (setup|call|teardown)``. The phase is not part of the key:
+    # a port taken while a fixture is setting up stays taken through the test body.
+    current = os.environ.get("PYTEST_CURRENT_TEST", "")
+    node = current.split(" ", 1)[0]
+    if node != _issued_for:
+        _issued_for = node
+        _issued = set()
+    worker = os.environ.get("PYTEST_XDIST_WORKER", "gw0")
+    index = int(worker[2:]) if worker.startswith("gw") and worker[2:].isdigit() else 0
+    start = _PORT_BAND_START + index * _PORT_BAND_WIDTH
+    for port in range(start, start + _PORT_BAND_WIDTH):
+        if port in _issued:
+            continue
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        _issued.add(port)
+        return port
+    raise RuntimeError(f"no free loopback port between {start} and {start + _PORT_BAND_WIDTH - 1}")
 
 
 def listening(port: int) -> bool:
@@ -401,9 +433,12 @@ async def test_one_listener_that_ends_takes_the_other_with_it(signals: dict[int,
 class Held:
     """An ASGI app that takes a request and answers nothing until its caller hangs up, as a stream or a
     slow job holds a connection open. ``arrived`` is set once a request is in the app, and
-    ``disconnected`` once the app is told its caller is gone."""
+    ``disconnected`` once the app has let it go: it was told its caller is gone, or it was cancelled. A
+    forced exit does both, in either order: it hangs up, and cancels a request that has not noticed yet
+    when its server has ended (``_ended_what_it_left``)."""
 
-    def __init__(self) -> None:
+    def __init__(self, listens: bool = True) -> None:
+        self.listens = listens  # False: it never asks whether its caller is gone, so only a cancel ends it
         self.arrived = asyncio.Event()
         self.disconnected = asyncio.Event()
 
@@ -411,9 +446,13 @@ class Held:
         if scope["type"] == "lifespan":
             raise RuntimeError("no lifespan")
         self.arrived.set()
-        while (await receive())["type"] != "http.disconnect":
-            pass
-        self.disconnected.set()
+        try:
+            if not self.listens:
+                await asyncio.Event().wait()
+            while (await receive())["type"] != "http.disconnect":
+                pass
+        finally:
+            self.disconnected.set()
 
 
 async def held_open(port: int, app: Held) -> asyncio.StreamWriter:
@@ -525,15 +564,16 @@ async def test_a_second_interrupt_does_not_wait_for_open_connections(signals: di
         await asyncio.wait_for(serving, timeout=10)
 
 
+@pytest.mark.parametrize("listens", [True, False], ids=["hears the hang-up", "is cancelled"])
 @pytest.mark.parametrize("held_on", ["one listener", "both listeners"])
 async def test_a_second_interrupt_ends_serving_while_a_request_is_held_open(
-    signals: dict[int, object], held_on: str
+    signals: dict[int, object], held_on: str, listens: bool
 ) -> None:
     """The forced exit must hang up on open connections itself (John, #181 review): from Python 3.12 the
     listening server's ``wait_closed()`` returns only once every connection is gone, so ``force_exit``
     alone left ``serve`` waiting for a request that never ends. With a request held on both listeners,
     neither server ends after the first Ctrl-C, and the second must still end them."""
-    apps = [Held(), Held()] if held_on == "both listeners" else [Held()]
+    apps = [Held(listens) for _ in range(2 if held_on == "both listeners" else 1)]
     servers, ports = two_servers(*apps)
     with _bound(servers) as sockets:
         serving = asyncio.create_task(_serve_together(servers, sockets))
@@ -551,7 +591,7 @@ async def test_a_second_interrupt_ends_serving_while_a_request_is_held_open(
                 await hung_up(writer)
             await asyncio.wait_for(serving, timeout=10)
     assert ended, "serve() still waited for a held request 10 s after the second interrupt"
-    assert all(told)  # each request in flight was told its caller is gone
+    assert all(told)  # no request in flight outlived serve()
     assert [server.force_exit for server in servers] == [True, True]
     assert {sig: signal.getsignal(sig) for sig in signals} == signals
 

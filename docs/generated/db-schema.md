@@ -69,6 +69,28 @@ erDiagram
         datetime first_observed_at
         datetime updated_at
         integer evidence_version
+        integer revision
+    }
+    lpb_event_floor {
+        integer id PK
+        biginteger floor
+    }
+    lpb_event_log {
+        integer id PK
+        biginteger next_sequence
+        string epoch
+    }
+    lpb_events {
+        biginteger sequence PK
+        string id
+        string type
+        integer schema_version
+        datetime occurred_at
+        string tenant_id
+        string actor_id
+        string job_id
+        string operation_ref
+        json payload
     }
     lpb_job_requests {
         string job_id PK
@@ -106,6 +128,7 @@ erDiagram
         datetime started_at
         integer claims
         integer claims_given_back
+        boolean cost_open
     }
     lpb_operations {
         string tenant_id PK
@@ -128,11 +151,44 @@ erDiagram
         string payment_session_id
         string match_status
         string payment_state
+        integer answered
+        integer unanswered
+    }
+    lpb_purged_fees {
+        string allocation_id PK
+        string fee_eth
+        string fee_usd
+        biginteger row_count
+    }
+    lpb_purged_keys {
+        string allocation_id PK
+        string manifest_id PK
+        string payment_session_id
+    }
+    lpb_purged_usage {
+        string id PK
     }
     lpb_secrets {
         string ref PK
         text ciphertext
         datetime created_at
+    }
+    lpb_sessions {
+        string id PK
+        string job_id FK
+        string tenant_id
+        string actor_id
+        string app
+        string state
+        string ending
+        integer max_duration_s
+        integer idle_timeout_s
+        text keepalive_path
+        string relay
+        text control_secret_ref
+        datetime created_at
+        datetime opened_at
+        datetime closed_at
     }
     lpb_usage_rows {
         string id PK
@@ -155,9 +211,11 @@ erDiagram
         string computed_fee_eth
         string computed_fee_usd
         datetime set_aside_at
+        string content
     }
     lpb_attempts ||--o{ lpb_payment_sessions : "attempt_number, job_id"
     lpb_jobs ||--o{ lpb_attempts : "job_id"
+    lpb_jobs ||--o{ lpb_sessions : "job_id"
     lpb_jobs ||--o| lpb_cost_projections : "job_id"
     lpb_jobs ||--o| lpb_job_requests : "job_id"
     lpb_jobs ||--o| lpb_job_results : "job_id"
@@ -250,6 +308,42 @@ the cost service (a matched `payment_session_id` joins a session-log entry to us
 | `first_observed_at` | DATETIME | yes |  |
 | `updated_at` | DATETIME | no |  |
 | `evidence_version` | INTEGER | no |  |
+| `revision` | INTEGER | no |  |
+
+## `lpb_event_floor`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `id` | INTEGER | no | PK |
+| `floor` | BIGINT | no |  |
+
+## `lpb_event_log`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `id` | INTEGER | no | PK |
+| `next_sequence` | BIGINT | no |  |
+| `epoch` | VARCHAR(36) | no |  |
+
+## `lpb_events`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `sequence` | BIGINT | no | PK |
+| `id` | VARCHAR(200) | no | unique |
+| `type` | VARCHAR(32) | no |  |
+| `schema_version` | INTEGER | no |  |
+| `occurred_at` | DATETIME | no |  |
+| `tenant_id` | VARCHAR(200) | no |  |
+| `actor_id` | VARCHAR(200) | no |  |
+| `job_id` | VARCHAR(36) | no |  |
+| `operation_ref` | VARCHAR(200) | yes |  |
+| `payload` | JSON | no |  |
+
+Indexes:
+
+- `lpb_events_actor` (tenant_id, actor_id, sequence)
+- `lpb_events_tenant` (tenant_id, sequence)
 
 ## `lpb_job_requests`
 
@@ -300,9 +394,11 @@ Indexes:
 | `started_at` | DATETIME | yes |  |
 | `claims` | INTEGER | no |  |
 | `claims_given_back` | INTEGER | no |  |
+| `cost_open` | BOOLEAN | no |  |
 
 Indexes:
 
+- `lpb_jobs_cost_open` (completed_at)
 - `lpb_jobs_operation_ref` (tenant_id, actor_id, operation_ref) unique
 - `lpb_jobs_owner_created` (tenant_id, actor_id, created_at)
 - `lpb_jobs_state` (state)
@@ -334,11 +430,40 @@ Indexes:
 | `payment_session_id` | VARCHAR(200) | yes |  |
 | `match_status` | VARCHAR(16) | no |  |
 | `payment_state` | VARCHAR(16) | no |  |
+| `answered` | INTEGER | yes |  |
+| `unanswered` | INTEGER | yes |  |
 
 Indexes:
 
 - `lpb_payment_sessions_manifest` (manifest_id)
-- `lpb_payment_sessions_session` (payment_session_id)
+- `lpb_payment_sessions_session` (payment_session_id) unique
+
+## `lpb_purged_fees`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `allocation_id` | VARCHAR(200) | no | PK |
+| `fee_eth` | VARCHAR(64) | no |  |
+| `fee_usd` | VARCHAR(64) | yes |  |
+| `row_count` | BIGINT | no |  |
+
+## `lpb_purged_keys`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `allocation_id` | VARCHAR(200) | no | PK |
+| `manifest_id` | VARCHAR(200) | no | PK |
+| `payment_session_id` | VARCHAR(200) | yes |  |
+
+Indexes:
+
+- `lpb_purged_keys_session` (payment_session_id)
+
+## `lpb_purged_usage`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(200) | no | PK |
 
 ## `lpb_secrets`
 
@@ -347,6 +472,31 @@ Indexes:
 | `ref` | VARCHAR(64) | no | PK |
 | `ciphertext` | TEXT | no |  |
 | `created_at` | DATETIME | no |  |
+
+## `lpb_sessions`
+
+| Column | Type | Null | Key |
+| --- | --- | --- | --- |
+| `id` | VARCHAR(36) | no | PK |
+| `job_id` | VARCHAR(36) | no | FK |
+| `tenant_id` | VARCHAR(200) | no |  |
+| `actor_id` | VARCHAR(200) | no |  |
+| `app` | VARCHAR(200) | no |  |
+| `state` | VARCHAR(16) | no |  |
+| `ending` | VARCHAR(16) | yes |  |
+| `max_duration_s` | INTEGER | no |  |
+| `idle_timeout_s` | INTEGER | no |  |
+| `keepalive_path` | TEXT | yes |  |
+| `relay` | VARCHAR(16) | no |  |
+| `control_secret_ref` | TEXT | yes |  |
+| `created_at` | DATETIME | no |  |
+| `opened_at` | DATETIME | yes |  |
+| `closed_at` | DATETIME | yes |  |
+
+Indexes:
+
+- `lpb_sessions_owner` (tenant_id, actor_id, created_at)
+- `lpb_sessions_state` (state)
 
 ## `lpb_usage_rows`
 
@@ -369,6 +519,7 @@ Indexes:
 Indexes:
 
 - `lpb_usage_rows_allocation` (allocation_id)
+- `lpb_usage_rows_key` (allocation_id, manifest_id)
 - `lpb_usage_rows_session` (payment_session_id)
 
 ## `lpb_usage_set_aside`
@@ -380,3 +531,4 @@ Indexes:
 | `computed_fee_eth` | VARCHAR(64) | yes |  |
 | `computed_fee_usd` | VARCHAR(64) | yes |  |
 | `set_aside_at` | DATETIME | no |  |
+| `content` | VARCHAR(2000) | yes |  |

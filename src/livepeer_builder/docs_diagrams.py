@@ -21,6 +21,7 @@ from livepeer_builder.adapters.clearinghouse import (
 )
 from livepeer_builder.adapters.clock import SystemClock
 from livepeer_builder.adapters.jwt import JwtBearerAuthenticator
+from livepeer_builder.adapters.reservation import SdkAppSocket, SdkProxiedReply, SdkReservation
 from livepeer_builder.adapters.runner_call import SdkRunnerStream
 from livepeer_builder.adapters.sdk import HttpDiscoverySource, SdkRunnerTransport
 from livepeer_builder.adapters.secrets import EncryptedDbSecretStore, RoutingSecretStore
@@ -50,10 +51,13 @@ from livepeer_builder.contracts import (
     RunnerGPU,
     SecretRef,
 )
+from livepeer_builder.runtime.session_parts import StoredSessionAddresses
 from livepeer_builder.services.discovery import MostCapacityFirst
+from livepeer_builder.services.events import StoreEventFeed
 from livepeer_builder.services.payments import PaymentsService
 from livepeer_builder.services.policy import DefaultPolicy
 from livepeer_builder.services.reserved import ReservedEventFeed, ReservedSessions
+from livepeer_builder.services.session_live import RelayedSocket
 from livepeer_builder.store import SqlStore
 from livepeer_builder.store.cost_reads import SqlCostSnapshot
 from livepeer_builder.store.maintenance import SqlMaintenance
@@ -86,10 +90,22 @@ DEFAULTS: dict[str, tuple[type, ...]] = {
     "ActorCommandRepo": (SqlStore,),
     "UsageOnceRepo": (SqlStore,),
     "UsageSetAsideRepo": (SqlStore,),
+    "PendingCostReads": (SqlStore,),
+    "ActorByAllocation": (SqlStore,),
+    "SessionRepo": (SqlStore,),
+    "EventRepo": (SqlStore,),
+    "SessionAddresses": (StoredSessionAddresses,),
+    "ReservationTransport": (SdkRunnerTransport,),
+    "Reservation": (SdkReservation,),
+    "ProxiedReply": (SdkProxiedReply,),
+    "AppSocket": (SdkAppSocket,),
+    "SessionSocket": (RelayedSocket,),
     "CostSnapshot": (SqlCostSnapshot,),
     "AllocationCostSnapshot": (SqlCostSnapshot,),
+    "PendingCostSnapshot": (SqlCostSnapshot,),
+    "PurgedFeesSnapshot": (SqlCostSnapshot,),
     "Clock": (SystemClock,),
-    "EventFeed": (ReservedEventFeed,),
+    "EventFeed": (StoreEventFeed, ReservedEventFeed),
     "SessionManager": (ReservedSessions,),
 }
 # Persistence sub-interfaces: implemented through EngineStore, listed in a table instead of the diagram.

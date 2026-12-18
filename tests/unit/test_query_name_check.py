@@ -76,7 +76,7 @@ async def test_a_query_is_read_once_however_many_names_it_holds(
             names = [f"n{index}" for index in range(count)]
             refused = await client.get(f"{path}?{'&'.join(names)}", headers=admin)
             assert refused.status_code == 422, refused.text
-            assert [entry["loc"] for entry in refused.json()["detail"]] == [["query", name] for name in names]
+            assert [entry["loc"] for entry in refused.json()["errors"]] == [["query", name] for name in names]
             assert scans == [], f"{len(scans)} walks of a query of {count} names"
 
 
@@ -101,8 +101,10 @@ async def test_the_entries_are_fastapis_own_for_the_same_query(make_engine: Engi
     async with client_of(plain) as client:
         fastapi_answer = await client.get(f"/livez?{query}")
     assert engine_answer.status_code == fastapi_answer.status_code == 422
-    assert engine_answer.json() == fastapi_answer.json()
-    named = [entry["loc"][1] for entry in engine_answer.json()["detail"]]
+    assert (
+        engine_answer.json()["errors"] == fastapi_answer.json()["detail"]
+    )  # the problem lists FastAPI's own entries
+    named = [entry["loc"][1] for entry in engine_answer.json()["errors"]]
     assert named == ["zeta", "alpha", "beta", "gamma", "é"]  # each once, in the order first sent
 
 
@@ -174,7 +176,7 @@ async def test_the_check_is_no_parameter_of_any_published_operation(make_engine:
     checked = 0
     for app in await engine_apps(make_engine):
         for route in app.routes:
-            if isinstance(route, EngineRoute):
+            if isinstance(route, EngineRoute) and not route.passes_query:  # the session proxy has no check
                 checked += 1
                 [own] = check_of(route).query_params
                 assert own.field_info.include_in_schema is False, f"{sorted(route.methods)} {route.path}"
@@ -196,7 +198,7 @@ async def test_the_check_never_waits_for_a_worker_thread(make_engine: EngineFact
     checked = 0
     for app in await engine_apps(make_engine):
         for route in app.routes:
-            if isinstance(route, EngineRoute):
+            if isinstance(route, EngineRoute) and not route.passes_query:  # the session proxy has no check
                 checked += 1
                 assert inspect.iscoroutinefunction(check_of(route).call), (
                     f"{sorted(route.methods)} {route.path}"

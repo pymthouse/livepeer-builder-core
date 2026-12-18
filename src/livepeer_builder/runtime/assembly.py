@@ -52,6 +52,7 @@ from livepeer_builder.protocols import (
     UsageSource,
 )
 from livepeer_builder.runtime.payment_defaults import payment_defaults
+from livepeer_builder.runtime.session_parts import built_events, built_sessions, checked
 from livepeer_builder.services.admission import AdmissionLimiter
 from livepeer_builder.services.async_jobs import AsyncJobWorker, AsyncLimits
 from livepeer_builder.services.costs import CostService, CostSyncWorker
@@ -62,6 +63,7 @@ from livepeer_builder.services.keys import KeyService
 from livepeer_builder.services.ledger import OperationLedger
 from livepeer_builder.services.payments import PaymentsService
 from livepeer_builder.services.policy import DefaultPolicy
+from livepeer_builder.services.redaction import ManifestRedaction
 from livepeer_builder.services.reserved import ReservedEventFeed, ReservedSessions
 from livepeer_builder.services.runner_list import RunnerList
 from livepeer_builder.services.sightings import SightingRecorder
@@ -370,16 +372,21 @@ def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
             drain_timeout_s=settings.async_drain_timeout_s,
         ),
     )
+    secret_key = settings.secret_key.get_secret_value() if settings.secret_key else None
+    redaction = ManifestRedaction.keyed_by(secret_key)  # what a reader sees of a session job (P2)
     jobs = JobService(
-        parts.store, dispatcher, parts.transport, parts.policy, admission, parts.clock, stream_limits, worker
-    )
+        parts.store, dispatcher, parts.transport, parts.policy, admission, parts.clock, stream_limits, worker,
+        redaction,
+    )  # fmt: skip
+    session_service = built_sessions(settings, parts, dispatcher, runs_jobs, redaction)
     # Cost sync attributes the provider's usage to this engine's jobs: an engine that runs none has no
     # worker. A tenant's usage route reads the provider itself (TenantUsage, above).
     source = parts.usage_source if runs_jobs else None
     cost_sync = CostSyncWorker(source, parts.store) if source is not None else None
     costs = CostService(
-        parts.store, parts.policy, parts.clock, cost_sync, payments, settings.cost_sync_interval_s
-    )
+        parts.store, parts.policy, parts.clock, cost_sync, payments, settings.cost_sync_interval_s,
+        settings.cost_pending_alert_s,
+    )  # fmt: skip
     return EngineServices(
         store=parts.store,
         clock=parts.clock,
@@ -392,8 +399,8 @@ def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
         keys=keys,
         runner_list=runner_list,
         admission=admission,
-        events=parts.events,
-        sessions=parts.sessions,
+        events=built_events(parts, runs_jobs, redaction) or checked(parts.events, parts.policy),
+        sessions=session_service or checked(parts.sessions, parts.policy),
         own_authenticators=len(parts.authenticators),
     )
 

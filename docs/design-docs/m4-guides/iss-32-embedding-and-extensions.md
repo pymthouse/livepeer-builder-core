@@ -131,8 +131,9 @@ through the facade or REST:
   `GET /v1/jobs` and each job's `GET /v1/jobs/{id}/cost`, then continue from the 410's `resume_after`
   ([iss-46-events-feed.md](iss-46-events-feed.md#reading)). It accepts `job.finished` or
   `cost.corrected` for a job it never saw created. Until ISS-46 lands, the same consumer polls
-  `GET /v1/jobs?before=` (ISS-29) behind one `EngineChanges` port of the fixture's own, so the switch
-  is one adapter (Q4).
+  every page of `GET /v1/jobs` (ISS-29) behind one `EngineChanges` port of the fixture's own, so the
+  switch is one adapter (Q4). It pages with the engine cursor, not `before=`: `before=` is strict on
+  `created_at`, so jobs sharing a timestamp across a page edge would be skipped.
 - **Additional endpoint.** `GET /v1/corp/invoice/{order}` added with `extend` on the engine's service,
   authenticated by `actor_dependency`; the MCP tool equivalent arrives with ISS-30.
 - **Never writes engine tables:** the fixture opens no engine database URL and imports nothing from
@@ -142,6 +143,8 @@ through the facade or REST:
 
 Tag `v0.3.0rc1` when ISS-29 and ISS-30 land; the `examples` job runs against it; ChatLPT and
 inference-gateway pin the tag; the console builds its engine image from it. A table in `docs/references/` (consumer, pin, mode, last verified) is the evidence.
+The candidate became `v0.3.0rc3` (`c180610`, 14 December 2026), and the table is
+[consumer-pins.md](../../references/consumer-pins.md).
 
 ### 5. Remaining refactors (from #25 and the DI review)
 
@@ -176,29 +179,34 @@ naming `livepeer_builder.services.policy` and `livepeer_builder.adapters.static`
 
 ```text
 Public surface
-[ ] the examples import only the public API (red today, E2)
-[ ] the wheel contains no examples/ and lpb smoke passes without them
-[ ] each example's tests pass in a clean venv with only the wheel installed
+[x] the examples import only the public API (red today, E2)
+[x] the wheel contains no examples/ and lpb smoke passes without them
+[x] each example's tests pass in a clean venv with only the wheel installed
 Enterprise authentication
-[ ] keys off + SSO authenticator: no /v1/admin/keys route, no lpk_ accepted
+[x] keys off + SSO authenticator: no /v1/keys route, no lpk_ accepted
 [-] not built (Q2): Livepeer-Actor on a service key acts as that actor in the key's application
 [-] not built (Q2): Livepeer-Actor on an actor, admin or JWT credential is ignored
 [-] not built (Q2): a service key cannot assert into another application, nor become admin
-[ ] the ISS-29 access sweep passes under SSO and JWT
+[x] the ISS-29 access sweep passes under SSO and JWT
 Commerce fixture
-[ ] an order runs one job whose operation_ref names the order
-[ ] the same order retried reads the existing job; the transport is called once
-[ ] an invoice line shows retail price and observed network cost side by side
-[ ] a pending cost stays pending on the invoice, never 0
-[ ] events applied twice change nothing (dedupe by id); the cursor survives a restart
-[ ] events from /v1/events, with no polling adapter            (Q4, after ISS-46 slice 3)
-[ ] the fixture opens no engine database and imports nothing from livepeer_builder.store
-[ ] the extra endpoint answers 401 without a credential and 200 with one
-[?] the extra MCP tool goes through the same authenticator     (ISS-30)
+[x] an order runs one job whose operation_ref names the order
+[x] the same order retried reads the existing job; the transport is called once
+[x] an invoice line shows retail price and observed network cost side by side
+[x] a pending cost stays pending on the invoice, never 0
+[x] changes applied twice change nothing (a settled invoice is not read again); that survives a restart
+[-] events from /v1/events, with no polling adapter. The fixture polls jobs.list_jobs (D76's fallback); the feed is ISS-46 and has no code
+[x] the fixture opens no engine database and imports nothing from livepeer_builder.store
+[x] the extra endpoint answers 401 without a credential and 200 with one
+[-] the extra MCP tool goes through the same authenticator. The extension is the REST endpoint; the tool hook is built (#269, T55 closed) and tests/unit/test_mcp.py runs a host tool behind the same gate
 Refactors (#25)
-[ ] a bare FastAPI with only the discovery and jobs routers plus install_error_handlers runs a job
-[ ] a failure through that host app is 503 with Retry-After and Livepeer-Job-Id
-[ ] openapi.json regenerates with no diff after the router split
+[-] a bare FastAPI with only the discovery and jobs routers plus install_error_handlers runs a job. Not built: not needed by ISS-32's acceptance, and closes #25 on its own (D76 point 5)
+[-] a failure through that host app is 503 with Retry-After and Livepeer-Job-Id. Not built, as above
+[-] openapi.json regenerates with no diff after the router split. Not built, as above
+Candidate (slices 5 and 6)
+[x] the examples job is green at the candidate's commit (v0.3.0rc3, c180610: ci run 49385842980; the tag's release run built 0.3.0rc3)
+[ ] ChatLPT and inference-gateway pin the candidate. ChatLPT's main pins c180610; inference-gateway#24 (open) pins livepeer-builder==0.3.0rc3; both pass their checks on that release (docs/references/consumer-pins.md)
+[-] the console builds its engine from the candidate. Out of scope for now (exec plan decision log, 14 December 2026); it stays on 719378f
+[x] an engine server in its work role, on the candidate, pays one job through a clearinghouse (docs/references/evidence/2026-12-15-iss-32-clearinghouse-proof.md)
 ```
 
 **Definition of done.** Every item `[x]`, `[=]` or `[-]` with a reason; the `AGENTS.md` checks green

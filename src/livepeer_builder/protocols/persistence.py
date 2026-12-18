@@ -1,9 +1,9 @@
 """The store's protocols: every engine-owned record, behind one interface (docs/contracts/persistence.md).
 
 ``EngineStore`` is what the engine is given; a service asks for the narrow repo it needs. The optional
-store protocols, which the engine asks for with ``isinstance``, are in ``conditional_writes`` and
-``clearinghouse``. All of them are re-exported from ``livepeer_builder.protocols``: they live here
-because that module is at its size limit.
+store protocols, which the engine asks for with ``isinstance``, are in ``conditional_writes``,
+``event_log`` and ``clearinghouse``. All of them are re-exported from ``livepeer_builder.protocols``: they
+live here because that module is at its size limit.
 """
 
 from collections.abc import Collection, Sequence
@@ -18,6 +18,7 @@ from livepeer_builder.contracts import (
     ActorContext,
     Attempt,
     Failure,
+    Fees,
     Job,
     JobCost,
     JobRequest,
@@ -26,7 +27,9 @@ from livepeer_builder.contracts import (
     OperationRecord,
     PurgeReport,
     ResultRef,
+    SecretRef,
     SeenActor,
+    Session,
     SetAsideUsage,
     SyncCheckpoint,
     UsageRow,
@@ -45,6 +48,16 @@ class ActorRepo(Protocol):
     async def get_sighting(self, tenant_id: str, actor_id: str) -> SeenActor | None: ...
 
     async def list_sightings(self, tenant_id: str | None = None) -> list[SeenActor]: ...
+
+
+@runtime_checkable
+class ActorByAllocation(Protocol):
+    """Optional for a store: the actor of a tenant that holds one allocation (A12). The packaged SQL store
+    has it, from the allocation id's unique index. An engine that uses a payment clearinghouse reads an
+    allowance through the actor that holds it; with a supplied store without it, the engine finds that
+    actor among every actor of the tenant (``ActorRepo.list_actors``), as before."""
+
+    async def actor_by_allocation(self, tenant_id: str, allocation_id: str) -> ActorAllocation | None: ...
 
 
 class KeyRepo(Protocol):
@@ -101,8 +114,18 @@ class JobRepo(Protocol):
     async def get_job(self, job_id: UUID) -> Job | None: ...
 
     async def list_jobs(
-        self, tenant_id: str, actor_id: str | None, limit: int = 50, before: datetime | None = None
-    ) -> list[Job]: ...
+        self,
+        tenant_id: str,
+        actor_id: str | None,
+        limit: int = 50,
+        before: datetime | None = None,
+        after: UUID | None = None,
+    ) -> list[Job]:
+        """Newest first by ``(created_at, id)``. ``after`` (ISS-29) is the job a page continues after:
+        the jobs that follow it, in the same scope, and ``InvalidCursor`` when the scope holds no such
+        job. The engine passes ``after`` only for a next page, so a supplied store without it lists the
+        first page as before."""
+        ...
 
     async def start_attempt(self, attempt: Attempt, *, claim: int | None = None) -> bool:
         """Insert the attempt, before its call. ``claim`` is the number of the claim an async job runs
@@ -136,11 +159,16 @@ class JobRepo(Protocol):
         completed_at: datetime,
         *,
         claim: int | None = None,
+        attempts: Sequence[Attempt] = (),
     ) -> bool:
         """End a ``running`` job, and only a running one (ISS-26): ``False``, and nothing written, for a
         job that already ended or is still queued, so a late writer never reopens a job. With ``claim``,
         an async job's, also only while that claim holds the job. The same transaction deletes the
-        request stored for an async job."""
+        request stored for an async job.
+
+        It also stores the sessions of ``attempts`` with their final counts, as ``record_payment_evidence``
+        stores them, and marks the job's cost as open when the job paid or may have (ISS-49). If those
+        cannot be written, the job has not ended: no delivered job is left with unknown counts."""
         ...
 
     async def set_usage(self, job_id: UUID, usage: MeasuredUsage) -> None: ...
@@ -224,6 +252,7 @@ class JobRepo(Protocol):
         completed_at: datetime,
         *,
         claim: int | None = None,
+        attempts: Sequence[Attempt] = (),
     ) -> bool:
         """End a ``running`` job ``succeeded`` and keep its result, in one transaction: the state and the
         ``ResultRef``, the bytes (until ``result.expires_at``), and the deletion of the stored request.
@@ -269,6 +298,56 @@ class OperationRepo(Protocol):
 
 
 @runtime_checkable
+class SessionRepo(Protocol):
+    """Optional for a store: persistent sessions (ISS-27). The packaged SQL store has it; with a supplied
+    store without it, the engine opens no session. A session's stop address is kept in the SecretStore,
+    and the record names it (``control_secret_ref``), never the address itself (P2)."""
+
+    async def create_session(self, session: Session) -> None: ...
+
+    async def get_session(self, session_id: UUID) -> Session | None: ...
+
+    async def list_sessions(
+        self, tenant_id: str, actor_id: str | None, limit: int = 50, after: UUID | None = None
+    ) -> list[Session]:
+        """Newest first by ``(created_at, id)``: a tenant's, or one actor's. ``after`` continues after that
+        session; one the list does not hold is ``InvalidCursor``."""
+        ...
+
+    async def save_session(self, session: Session, control_secret_ref: SecretRef | None) -> None:
+        """Write the session's state, ending and times, and the reference its stop address is kept under
+        (``None`` once it ended)."""
+        ...
+
+    async def live_sessions(self) -> list[tuple[Session, SecretRef | None]]:
+        """Every session still ``opening`` or ``open``, with its stop address's reference: what a restart
+        found and has to end."""
+        ...
+
+
+@runtime_checkable
+class PendingCostReads(Protocol):
+    """Optional for a store: the ended jobs whose cost is still ``pending`` (ISS-28, D71 Q4), for health's
+    count. The packaged SQL store has it; with a supplied store without it, ``/readyz`` publishes the count
+    as ``null``. Reconciliation does not read it: its list is ``PendingCostSnapshot.pending_costs_for``."""
+
+    async def pending_costs_ended_before(
+        self,
+        ended_before: datetime,
+        tenant_id: str | None = None,
+        actor_id: str | None = None,
+        limit: int = 100,
+    ) -> tuple[int, list[tuple[UUID, datetime]]]:
+        """How many jobs ended before ``ended_before`` with a cost still pending, and the oldest ``limit`` of
+        them with when each ended. Pending is what cost classification says: a manifest that is not
+        ``unpaid`` and is ``unmatched``, or ``matched`` with no applied usage row yet, unless a projection
+        stored after the job ended, from its current evidence, says otherwise (usage retention deletes rows
+        and leaves projections). Every tenant's when ``tenant_id`` is ``None``; one actor's when
+        ``actor_id`` is given."""
+        ...
+
+
+@runtime_checkable
 class UsageSetAsideRepo(Protocol):
     """Optional for a store: where cost sync records the usage rows it left out (#114, C13). The packaged
     SQL store has it. A supplied store without it still syncs: such a row is left out and logged once per
@@ -286,7 +365,12 @@ class CostRepo(Protocol):
 
     async def apply_usage(self, rows: Sequence[UsageRow], checkpoint: SyncCheckpoint) -> list[UsageRow]: ...
 
-    async def match_sessions(self, rows: Sequence[UsageRow]) -> set[UUID]: ...
+    async def match_sessions(self, rows: Sequence[UsageRow], *, now: datetime | None = None) -> set[UUID]:
+        """Resolve session-log entries against the cached usage. Returns the jobs whose match changed, and
+        those ``rows`` added a charge to. One entry and one provider session for a key match; a key that is
+        ambiguous becomes a match only within a day of its attempt, as of ``now``, and never once a purge
+        deleted a row or an entry of it (ISS-35, D79): what a purge leaves over proves nothing."""
+        ...
 
     async def jobs_for_projection(self, job_ids: Sequence[UUID]) -> list[Job]: ...
 
@@ -305,9 +389,16 @@ class CostRepo(Protocol):
         queries can never make it count a row twice or nowhere."""
         ...
 
-    async def save_projection(self, cost: JobCost, *, evidence_version: int) -> None:
+    async def save_projection(self, cost: JobCost, *, evidence_version: int) -> JobCost:
         """Store a cost computed from the job at ``evidence_version``; never over one from newer evidence.
-        Two syncs may save a job's first projection at once: neither save fails, and one is kept."""
+        Two syncs may save a job's first projection at once: neither save fails, and one is kept.
+
+        Returns the cost now stored. The store gives a final cost its label (ISS-46, D75 point 8):
+        ``observed`` the first time, ``corrected`` once its content (the job's fees, each attempt's class and
+        fees) differs from what it was last said to be, and the label it had when nothing changed.
+
+        When the job was purged meanwhile nothing is stored, and the cost given is returned as it was.
+        """
         ...
 
 
@@ -324,12 +415,30 @@ class CostSnapshot(Protocol):
         ...
 
     async def recent_with_projections(
-        self, tenant_id: str, actor_id: str | None, limit: int
-    ) -> list[tuple[Job, JobCost | None]]: ...
+        self, tenant_id: str, actor_id: str | None, limit: int, after: UUID | None = None
+    ) -> list[tuple[Job, JobCost | None]]:
+        """``after`` as ``JobRepo.list_jobs`` reads it (ISS-29)."""
+        ...
 
     async def usage_for_payment_sessions(self, payment_session_ids: Sequence[str]) -> list[UsageRow]: ...
 
     async def unattributed_usage(self, allocation_id: str) -> list[UsageRow]: ...
+
+
+@runtime_checkable
+class PendingCostSnapshot(CostSnapshot, Protocol):
+    """A cost snapshot that also reads the overdue pending costs one allocation paid for (ISS-28, D71 Q4),
+    so a reconciliation lists them from the same snapshot as its classes. Optional, as the others: without
+    it, the reconciliation's ``pending_too_long`` and ``pending_too_long_count`` are ``null``."""
+
+    async def pending_costs_for(
+        self,
+        allocation_id: str,
+        ended_before: datetime,
+        tenant_id: str,
+        actor_id: str | None,
+        limit: int = 100,
+    ) -> tuple[int, list[tuple[UUID, datetime]]]: ...
 
 
 @runtime_checkable
@@ -341,6 +450,18 @@ class AllocationCostSnapshot(CostSnapshot, Protocol):
     async def attempt_allocations(self, tenant_id: str, actor_id: str | None) -> dict[tuple[UUID, int], str]:
         """(job id, attempt number) -> allocation, for each attempt of the actor's jobs (or, with no actor,
         the tenant's) that records one."""
+        ...
+
+
+@runtime_checkable
+class PurgedFeesSnapshot(CostSnapshot, Protocol):
+    """Optional for a cost snapshot: the fees retention removed from the books (ISS-35, D79). The packaged
+    SQL store has it. Without it a reconciliation's ``purged`` is ``null``, and an allocation whose jobs
+    and rows the store purged no longer balances."""
+
+    async def purged_fees(self, allocation_id: str) -> Fees:
+        """The allocation's fees of jobs a purge deleted and of usage rows a purge deleted, each row
+        counted once, and none of them in ``unattributed_usage``."""
         ...
 
 

@@ -54,17 +54,25 @@ def _timings(attempt: dict[str, Any]) -> CallTimings | None:
     return CallTimings(**fields) if any(value is not None for value in fields.values()) else None
 
 
-def chunks(values: list[str], size: int = 500) -> Iterable[list[str]]:
+CHUNK = 500  # rows to a transaction where a purge or a scan goes in chunks
+
+
+def chunks[T](values: Sequence[T], size: int = CHUNK) -> Iterable[list[T]]:
     for start in range(0, len(values), size):
-        yield values[start : start + size]
+        yield list(values[start : start + size])
+
+
+def dialect_insert(conn: AsyncConnection, table: Table) -> Any:
+    """An insert in the connection's dialect, which both give ``ON CONFLICT``."""
+    return postgresql.insert(table) if conn.dialect.name == "postgresql" else sqlite.insert(table)
 
 
 def insert_once(conn: AsyncConnection, table: Table) -> Any:
     """An insert that leaves a row with the same primary key as it is (``ON CONFLICT DO NOTHING``), in
     the connection's dialect. Its ``rowcount`` is 0 for a row another transaction stored first, where a
     plain insert fails on the key: two writers that both looked and saw no row."""
-    build = postgresql.insert if conn.dialect.name == "postgresql" else sqlite.insert
-    return build(table).on_conflict_do_nothing(index_elements=list(table.primary_key.columns))
+    write = dialect_insert(conn, table)
+    return write.on_conflict_do_nothing(index_elements=list(table.primary_key.columns))
 
 
 async def load_jobs(conn: AsyncConnection, rows: Sequence[Any]) -> list[Job]:
@@ -101,6 +109,8 @@ async def load_jobs(conn: AsyncConnection, rows: Sequence[Any]) -> list[Job]:
                         payment_session_id=session["payment_session_id"],
                         match=session["match_status"],
                         payment_state=session["payment_state"],
+                        answered=session["answered"],
+                        unanswered=session["unanswered"],
                     )
                     for session in sessions_by_attempt.get((a["job_id"], a["number"]), ())
                 ),

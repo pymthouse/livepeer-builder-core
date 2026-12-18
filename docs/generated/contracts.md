@@ -11,6 +11,7 @@ classDiagram
         +str path
         +map headers
         +str? client_address
+        +enum endpoint
     }
     class ActorContext {
         +str actor_id
@@ -124,6 +125,7 @@ classDiagram
         +str? version
         +str? metadata
         +RunnerGPU? gpu
+        +str? openapi_url
     }
     class RunnerGPU {
         +str? id

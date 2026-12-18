@@ -1,7 +1,7 @@
 """Providers layer: the extension protocols. Integrators swap an implementation here, never core source.
 
 Imports only ``contracts`` and ``errors``. See ARCHITECTURE.md#providers. The store's protocols are in
-``persistence`` and ``conditional_writes``, and what only the clearinghouse half needs in
+``persistence``, ``conditional_writes`` and ``event_log``, and what only the clearinghouse half needs in
 ``clearinghouse``; every one is re-exported here, and this is where they are
 imported from.
 """
@@ -23,6 +23,8 @@ from livepeer_builder.contracts import (
     NewAllocationKey,
     Operation,
     PaymentKey,
+    PaymentReport,
+    ProxiedRequest,
     ResourceRef,
     Runner,
     RunnerReply,
@@ -38,6 +40,9 @@ from livepeer_builder.protocols.clearinghouse import SignerProbe as SignerProbe
 from livepeer_builder.protocols.clearinghouse import TenantUsageSource as TenantUsageSource
 from livepeer_builder.protocols.conditional_writes import ActorCommandRepo as ActorCommandRepo
 from livepeer_builder.protocols.conditional_writes import UsageOnceRepo as UsageOnceRepo
+from livepeer_builder.protocols.event_log import EventRepo as EventRepo
+from livepeer_builder.protocols.event_log import LoggedEvents as LoggedEvents
+from livepeer_builder.protocols.persistence import ActorByAllocation as ActorByAllocation
 from livepeer_builder.protocols.persistence import ActorRepo as ActorRepo
 from livepeer_builder.protocols.persistence import AllocationCostSnapshot as AllocationCostSnapshot
 from livepeer_builder.protocols.persistence import CostRepo as CostRepo
@@ -46,9 +51,20 @@ from livepeer_builder.protocols.persistence import EngineStore as EngineStore
 from livepeer_builder.protocols.persistence import JobRepo as JobRepo
 from livepeer_builder.protocols.persistence import KeyRepo as KeyRepo
 from livepeer_builder.protocols.persistence import OperationRepo as OperationRepo
+from livepeer_builder.protocols.persistence import PendingCostReads as PendingCostReads
+from livepeer_builder.protocols.persistence import PendingCostSnapshot as PendingCostSnapshot
+from livepeer_builder.protocols.persistence import PurgedFeesSnapshot as PurgedFeesSnapshot
 from livepeer_builder.protocols.persistence import SecretRepo as SecretRepo
+from livepeer_builder.protocols.persistence import SessionRepo as SessionRepo
 from livepeer_builder.protocols.persistence import StoreMaintenance as StoreMaintenance
 from livepeer_builder.protocols.persistence import UsageSetAsideRepo as UsageSetAsideRepo
+from livepeer_builder.protocols.sessions import AppSocket as AppSocket
+from livepeer_builder.protocols.sessions import FundingEnd as FundingEnd
+from livepeer_builder.protocols.sessions import ProxiedReply as ProxiedReply
+from livepeer_builder.protocols.sessions import Reservation as Reservation
+from livepeer_builder.protocols.sessions import ReservationTransport as ReservationTransport
+from livepeer_builder.protocols.sessions import SessionAddresses as SessionAddresses
+from livepeer_builder.protocols.sessions import SessionSocket as SessionSocket
 
 # -- time -------------------------------------------------------------------------------------------
 
@@ -126,18 +142,24 @@ class SelectionPolicy(Protocol):
     def order(self, candidates: Sequence[Runner], request: JobRequest) -> Sequence[Runner]: ...
 
 
-OnSigned = Callable[[str], Awaitable[None]]
-"""Called with each signed session's ``manifest_id`` (``""`` when the challenge has none)."""
+OnSigned = Callable[[PaymentReport], Awaitable[None]]
+"""Called with each payment session the signer signed, once its first payment is signed."""
 
 
 class RunnerTransport(Protocol):
-    """One runner call. Raises RunnerCallError, carrying ``payment_sent`` and ``manifest_ids``.
+    """One runner call. Raises RunnerCallError, carrying ``payment_sent`` and ``payments``.
 
-    A paying transport awaits ``on_signed(manifest_id)`` for each session the signer signs, before the
+    A paying transport awaits ``on_signed(payment)`` for each session the signer signs, before the
     paid request goes out (D42): the engine stores that evidence there, so a cancel or a crash during
     the paid request keeps the charge attributed to its job. The engine's recorder also has
-    ``remember(manifest_id)``, which a transport awaits before asking the signer and signs nothing if it
-    raises, and ``refused(manifest_id)`` for a refusal (D54; ``adapters/runner_call.py``).
+    ``remember(payment)``, which a transport awaits before asking the signer and signs nothing if it
+    raises, ``refused(payment)`` for a refusal (D54; ``adapters/runner_call.py``), and ``ended(payments)``,
+    not a coroutine, which it calls once nothing more will be signed, however the call ended.
+
+    Each ``PaymentReport`` names the session by the payment provider's own id, which is how its charges are
+    found, and its place in the call. ``payments``, on the reply or the error, has the final count of every
+    session's signings (ISS-49). A transport that leaves the id out is paid and its jobs' cost is
+    ``uncertain``: the engine cannot tell which charges are theirs.
 
     A transport may also have ``pays: bool``, false when a credential never pays a runner (no signer). The
     engine then keeps the selection policy's order on every job; a transport without it is taken to pay.
@@ -151,9 +173,10 @@ class RunnerTransport(Protocol):
 class RunnerStream(Protocol):
     """A runner's response as it arrives (docs/contracts/engine.md#streaming).
 
-    ``payment_sent`` and ``manifest_ids`` are known once ``open`` returned, because the signer pays the
-    402 challenge before any byte flows. Iteration raises RunnerCallError when the runner fails
-    mid-stream. ``aclose`` releases the connection and stops any ongoing funding.
+    ``payment_sent`` is known once ``open`` returned, because the signer pays the 402 challenge before any
+    byte flows. ``payments`` goes on counting renewals, and is final once ``aclose`` returned. Iteration
+    raises RunnerCallError when the runner fails mid-stream. ``aclose`` releases the connection and stops
+    any ongoing funding.
     """
 
     @property
@@ -166,10 +189,19 @@ class RunnerStream(Protocol):
     def content_type(self) -> str: ...
 
     @property
-    def manifest_ids(self) -> tuple[str, ...]: ...
+    def payments(self) -> tuple[PaymentReport, ...]: ...
 
     @property
     def payment_sent(self) -> bool: ...
+
+    @property
+    def released(self) -> bool:
+        """The orchestrator released the session that paid for the stream while it ran: a metered
+        stream's renewal answered 404 (T17). The work may not have run to its end, whatever the runner
+        then sent. It stays ``True`` after ``aclose`` once the payment loop returned ``True``, and the
+        engine reads it then, after closing the stream, so a release that lands as the runner ends the
+        body is kept; a loop still waiting for its next renewal at the close leaves it ``False``."""
+        ...
 
     def __aiter__(self) -> AsyncIterator[bytes]: ...
 
@@ -182,9 +214,10 @@ class StreamingRunnerTransport(RunnerTransport, Protocol):
 
     ``open`` returns once the runner answered with its status and headers. It must give up after
     ``request.first_byte_timeout_s``. A deadline during signer identity, before the runner is asked, is
-    ``payment`` / ``signer_unavailable`` (nothing was signed, D58 (4)); any later one is
-    ``RunnerCallError("timeout", ...)`` with the payment evidence so far. The engine stops an ``open``
-    that runs well past that and treats it as paid (D35).
+    ``payment`` / ``signer_unavailable`` (nothing was signed, D58 (4)). One that fires before any
+    connection exists is ``RunnerCallError("not_connected", ...)`` (D71 Q2). One after a connection
+    exists is ``RunnerCallError("timeout", ...)`` with the payment evidence so far. The engine stops an
+    ``open`` that runs well past that and treats it as paid (D35).
     """
 
     async def open(
@@ -352,14 +385,39 @@ class AllowanceReader(Protocol):
 
 
 class EventFeed(Protocol):
-    """Versioned events after a cursor (M3). An expired cursor raises an error mapped to 410."""
+    """Versioned events after a cursor (ISS-46, docs/contracts/events.md). ``epoch`` is the last page's. A
+    cursor the feed cannot continue from raises ``CursorExpired`` (410)."""
 
-    async def after(self, actor: ActorContext, cursor: int, limit: int = 500) -> EventPage: ...
+    async def after(
+        self, actor: ActorContext, cursor: int, limit: int = 500, epoch: str | None = None
+    ) -> EventPage: ...
 
 
 class SessionManager(Protocol):
-    """Persistent runner sessions, proxied by the engine (M4, ISS-27)."""
+    """Persistent runner sessions, proxied by the engine (M4, ISS-27). ``jobs.run`` opens, closes and uses
+    a session, and ``jobs.read`` reads one (D70 point 3); another actor's is ``NotFound``."""
 
     async def open(self, actor: ActorContext, request: SessionRequest) -> Session: ...
 
     async def close(self, actor: ActorContext, session_id: UUID) -> Session: ...
+
+    async def get(self, actor: ActorContext, session_id: UUID) -> Session: ...
+
+    async def list_sessions(
+        self, actor: ActorContext, *, limit: int = 50, cursor: str | None = None
+    ) -> Sequence[Session]:
+        """Newest first; ``cursor`` continues after a page's last session (ISS-29)."""
+        ...
+
+    async def forward(self, actor: ActorContext, session_id: UUID, request: ProxiedRequest) -> "ProxiedReply":
+        """One request to an open session's app, its answer streamed back. The traffic restarts the idle
+        timer, and a session that is not open is ``NotFound``, as it is to anybody but its own actor."""
+        ...
+
+    async def connect(
+        self, actor: ActorContext, session_id: UUID, request: ProxiedRequest
+    ) -> "SessionSocket":
+        """A WebSocket to an open session's app, at ``request``'s path and query with its headers (its
+        method and body are not used). No idle ending while it is open; it closes when the session ends.
+        For the session's own actor only, as ``forward`` is."""
+        ...
