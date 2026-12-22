@@ -151,8 +151,8 @@ class AllowanceApi(Protocol):
 
 
 class ActorApi(Protocol):
-    """What an end-user application needs: run jobs, read their results and costs, see the catalog, and
-    hold persistent sessions (ISS-27)."""
+    """What an end-user application needs: run jobs, read their results and costs, follow what changes
+    (ISS-46), see the catalog, and hold persistent sessions (ISS-27)."""
 
     @property
     def jobs(self) -> JobsApi: ...
@@ -160,6 +160,8 @@ class ActorApi(Protocol):
     def sessions(self) -> SessionManager: ...
     @property
     def costs(self) -> CostsApi: ...
+    @property
+    def events(self) -> EventFeed: ...
     @property
     def discovery(self) -> DiscoveryApi: ...
     @property
@@ -238,7 +240,7 @@ class OwnAllocationsApi(Protocol):
 
 
 class ServedTenantsApi(Protocol):
-    """The tenants an engine in its ``work`` role serves at its clearinghouse beside its own (D89,
+    """The tenants an engine in its ``work`` role serves at its clearinghouse beside its own (D92,
     proposed): present only in that role. ``register`` keeps a tenant's admin key once the clearinghouse
     has confirmed it, ``forget`` deletes it, and ``allocations`` is the T41 allotment with that tenant
     fixed, so the methods it offers take no tenant. A clearinghouse admin of this engine only."""

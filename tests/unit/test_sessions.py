@@ -21,7 +21,9 @@ from livepeer_builder.contracts import (
     OPERATION_REPLAYED,
     ActorContext,
     JobRequest,
+    Operation,
     ProxiedRequest,
+    ResourceRef,
     Runner,
     SecretRef,
     Session,
@@ -39,7 +41,8 @@ from livepeer_builder.errors import (
 )
 from livepeer_builder.runtime import BuilderEngine
 from livepeer_builder.runtime.session_parts import StoredSessionAddresses
-from livepeer_builder.services.sessions import SessionService
+from livepeer_builder.services.request_identity import request_fingerprint
+from livepeer_builder.services.sessions import SessionService, session_job_request
 from livepeer_builder.store import SqlStore
 from livepeer_builder.testing import (
     MemorySecretStore,
@@ -47,6 +50,7 @@ from livepeer_builder.testing import (
     ScriptedReservation,
     ScriptedReservations,
     ScriptedTransport,
+    paid,
     runner,
 )
 from tests.conftest import EngineFactory, allot
@@ -126,6 +130,27 @@ async def test_an_app_no_persistent_runner_serves_fails_before_payment(make_engi
     assert (listed.state, listed.ending) == ("failed", "open_failed")
 
 
+async def test_an_immediate_job_never_supersedes_a_session_s_job_under_its_reference(
+    make_engine: EngineFactory,
+) -> None:
+    """A session's job and an immediate job can have one fingerprint (only async adds its mode). An open
+    that failed before any runner is still a session's: an immediate job under its reference is a
+    conflict, as an async one is, and runs nothing."""
+    engine, transport = await session_engine(make_engine, [], runner(app=APP))
+    with pytest.raises(JobFailed) as failed:
+        await engine.sessions.open(ALICE, SessionRequest(app=APP, operation_ref="live-1"))
+    immediate = JobRequest(
+        app=APP, operation_ref="live-1", payload={"max_duration_s": 3600, "idle_timeout_s": 30}
+    )
+    assert request_fingerprint(immediate) == request_fingerprint(
+        session_job_request(SessionRequest(app=APP, operation_ref="live-1"))
+    )
+    with pytest.raises(OperationConflict) as conflict:
+        await engine.jobs.run(ALICE, immediate)
+    assert conflict.value.job is not None and conflict.value.job.id == failed.value.job.id
+    assert transport.calls == []
+
+
 class Returns:
     """A SelectionPolicy that returns the runners it holds, whatever it was given (the contract allows a
     runner discovery did not list)."""
@@ -172,7 +197,7 @@ async def test_a_reserve_refused_after_signing_fails_over_to_another_orchestrato
     make_engine: EngineFactory,
 ) -> None:
     refused = RunnerCallError(
-        "refused", "HTTP 503", payment_sent=True, manifest_ids=("m-refused",), status_code=503
+        "refused", "HTTP 503", payment_sent=True, payments=paid("m-refused"), status_code=503
     )
     engine, transport = await session_engine(
         make_engine, [refused, ScriptedReservation()], persistent("live-1"), persistent("live-2")
@@ -653,6 +678,52 @@ async def test_another_actors_session_is_not_found_and_an_admin_lists_every_acto
     assert await engine.sessions.list_sessions(BOB) == []
 
 
+class LetsAnybody:
+    """A supplied AccessPolicy that refuses nothing."""
+
+    def check(self, actor: ActorContext, operation: Operation, resource: ResourceRef | None = None) -> None:
+        return
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [ADMIN, ActorContext(actor_id="tenant-operator", credential_kind="tenant_admin")],
+    ids=["clearinghouse admin", "tenant admin"],
+)
+async def test_an_admin_reads_and_closes_another_actors_session_and_never_uses_it(
+    make_engine: EngineFactory, caller: ActorContext
+) -> None:
+    """What passes through a session is its owner's alone, as a job's result is. Ending one stays an
+    admin's too, so a session nobody should pay for can be stopped."""
+    held = ScriptedReservation()
+    engine, _ = await session_engine(make_engine, [held])
+    session = await engine.sessions.open(ALICE, SessionRequest(app=APP))
+    for use in (engine.sessions.forward, engine.sessions.connect):
+        with pytest.raises(NotFound, match=f"session {session.id} not found"):
+            await use(caller, session.id, ProxiedRequest(method="GET"))
+    assert (held.forwarded, held.connected) == ([], [])  # nothing reached the app
+    assert await engine.sessions.get(caller, session.id) == session
+    assert (await engine.sessions.close(caller, session.id)).ending == "closed"
+
+
+async def test_no_supplied_policy_lets_another_actor_use_a_session(make_engine: EngineFactory) -> None:
+    held = ScriptedReservation()
+    supply = EngineSupply(
+        transport=ScriptedReservations(reservations=[held]),
+        secret_store=MemorySecretStore(),
+        policy=LetsAnybody(),
+    )
+    engine = await make_engine((persistent(),), supply=supply)
+    await allot(engine, ALICE)
+    session = await engine.sessions.open(ALICE, SessionRequest(app=APP))
+    same_name = ALICE.model_copy(update={"tenant_id": "another"})  # an actor id is unique in its tenant only
+    for caller in (BOB, same_name):
+        for use in (engine.sessions.forward, engine.sessions.connect):
+            with pytest.raises(NotFound):
+                await use(caller, session.id, ProxiedRequest(method="GET"))
+    assert (held.forwarded, held.connected) == ([], [])
+
+
 class NoKeyStore(MemorySecretStore):
     """The built-in store without LPB_SECRET_KEY: it stores nothing."""
 
@@ -684,8 +755,15 @@ async def test_an_engine_whose_transport_cannot_reserve_keeps_sessions_reserved(
 ) -> None:
     engine = await make_engine((persistent(),), supply=EngineSupply(transport=ScriptedTransport()))
     assert not isinstance(engine.sessions, SessionService)  # the placeholder: 501 after the permission
-    with pytest.raises(NotImplementedInMilestone):
+    with pytest.raises(
+        NotImplementedInMilestone, match="this engine does not offer persistent sessions: it "
+    ) as refused:
         await engine.sessions.open(ALICE, SessionRequest(app=APP))
+    assert (refused.value.milestone, refused.value.ticket) == (
+        "M4",
+        "ISS-27",
+    )  # the milestone that built them
+    assert "not implemented until" not in str(refused.value)  # built in M4: not a feature still to come
 
 
 async def test_no_idle_ending_while_an_answer_streams(

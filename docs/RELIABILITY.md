@@ -2,17 +2,16 @@
 
 ## Configuration
 
-Settings come from `LPB_<FIELD>` environment variables (`EngineSettings.from_env`). Defaults favor
-safety: a durable SQLite file and admission limits on. Payments are always `per_actor`: no setting
-chooses an allocation mode or holds a payment key (D82). Three variables were renamed on 18 November
-2026 (#163), and an old one is ignored, not read as the new one: rename them before starting the new
-release ([what changes](contracts/index.md#upgrading-to-the-domain-language-names)).
+Settings come from `LPB_<FIELD>` environment variables (`EngineSettings.from_env`). An empty
+variable is unset, and one the engine does not know is ignored. Defaults favor safety: a durable SQLite
+file and admission limits on. Payments are always `per_actor`: no setting chooses an allocation mode or
+holds a payment key (D82).
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `LPB_ROLE` | `both` | Which half of the engine this deployment runs (D84, #169): `both`, `work` or `clearinghouse`. It chooses the routes that are mounted, what the payment ports reach and what the engine starts ([Roles](#roles)). Any other value is refused at startup, and so is a setting that contradicts the role: the refusal names settings and echoes no value |
-| `LPB_DATABASE_URL` | `sqlite+aiosqlite:///./livepeer-builder.db` | Or `postgresql+asyncpg://…` (with the `[postgres]` extra) |
-| `LPB_AUTO_MIGRATE` | `true` | Migrate on start. Production may set `false` and run `lpb migrate`. With `false`, `start()` compares the database's revision with the package's and refuses to start on any mismatch, behind or ahead. The message names both revisions and the database that was checked, says to run `lpb migrate` against that database when it is behind, and says to start the release that migrated it when its revision is one this package does not know. It checks at start only, so replicas already running through a rolling deploy keep running. Revision 0017 is the exception to deploying that way: every process of the earlier release is stopped before it is applied, because that release's cost sync stores again the usage rows the revision deletes, and the revision runs once ([upgrade notes](contracts/index.md#upgrading-to-usage-fees-measured-by-their-digits-158)). With `true`, an engine whose package does not know the database's revision fails to migrate and does not start |
+| `LPB_DATABASE_URL` | `sqlite+aiosqlite:///./livepeer-builder.db` | Or `postgresql+asyncpg://…` (with the `[postgres]` extra). [deploy/postgres/](../deploy/postgres/README.md) is a Compose override that adds one |
+| `LPB_AUTO_MIGRATE` | `true` | Migrate on start. Production may set `false` and run `lpb migrate`. With `false`, `start()` compares the database's revision with the package's and refuses to start on any mismatch, behind or ahead. The message names both revisions and the database that was checked, says to run `lpb migrate` against that database when it is behind, and says that another release made it when its revision is one this package does not know. It checks at start only, so replicas already running through a rolling deploy keep running. With `true`, an engine whose package does not know the database's revision does not start either, and the database is left as it was ([persistence.md](contracts/persistence.md#migrations)) |
 | `LPB_SIGNER_URL` | unset | The remote signer, for payments only. Refused at startup with userinfo, a query or a fragment: the engine logs this URL (D58) |
 | `LPB_DISCOVERY_URL` | unset; required to start | `GET` this URL for livepeer/node's `/discovery` contract ([contract](contracts/discovery.md)). The engine does not start without it: settings without it are read, and `start()` refuses, naming the variable, before it polls or writes anything (#154). `BuilderEngine.create` has by then opened the database, and migrated it when `LPB_AUTO_MIGRATE` is `true`. So `lpb serve` and `build_app` refuse before they open it, and an application that starts its own engine calls `settings.require_discovery_url()` before `create` ([embedded mode](guides/embedded-mode.md#1-construct-and-start-the-engine-once)). An empty value is unset. No credential is sent. Must be an `http://` or `https://` URL with a host (a bare `host:port` is refused), with no userinfo, query or fragment; one that is not is refused when settings are read. Redirects are not followed: a 3xx is a failed refresh. Each poll has 5 s in all. A failed poll keeps the last good snapshot. A record the reader cannot use is skipped (`discovery.inventory_skipped`); an answer with records and no readable runner is a failed poll (#114, C28) |
 | `LPB_BATTERIES_URL`, `LPB_BATTERIES_TOKEN` | unset | Management API and the least-privilege credential (`grants.fund`, not `grants.*`) |
@@ -31,8 +30,9 @@ release ([what changes](contracts/index.md#upgrading-to-the-domain-language-name
 | `LPB_ASYNC_RESULT_MAX_BYTES` | `16777216` (16 MiB) | The largest answer the engine stores for an async job. A larger answer is not stored: the job ends `failed`, `result_not_stored`, and its payment is `failed_after_payment`. It also bounds the memory one answer takes in a worker: the answer is read in pieces, and one that grows past the limit is measured to its end and not kept ([engine.md](contracts/engine.md#results-of-an-async-job)). The answers the workers hold are then bounded by `LPB_ASYNC_WORKERS` times this, and twice that while kept answers are being stored |
 | `LPB_ASYNC_POLL_S` | `1` | How often the async worker looks at the queue while jobs wait. A submit wakes it at once, and an engine with nothing queued does not look. It is also how long the worker backs off after a step that failed, how long a job that was given back or whose claim failed is left alone (doubling each time, up to 32 intervals), and how often an end the store refused is written again |
 | `LPB_ASYNC_DRAIN_TIMEOUT_S` | `30` | On stop, how long running async jobs may take to end before they are cancelled: one stopped before its first attempt goes back to the queue (on the third claim that counts it ends `failed`, `interrupted`; a claim given back by a job that only had to wait does not count), and any other ends `uncertain` when it may have paid |
-| `LPB_DISCOVERY_INTERVAL_S`, `LPB_COST_SYNC_INTERVAL_S` | `15`, `30` | Background loops |
-| `LPB_MCP_RESOURCE` | unset | The MCP endpoint's URL (its path is `LPB_MCP_PATH`): with `jwt`, the engine serves RFC 9728 metadata for it, and the endpoint takes only tokens for it, REST only the others ([mcp.md](contracts/mcp.md#authentication)) |
+| `LPB_DISCOVERY_INTERVAL_S` | `15` | How often the runner list is read |
+| `LPB_COST_SYNC_INTERVAL_S` | `3600` | The longest the engine goes without reading usage. A job's own cost is read seconds after it ended, whatever this says ([contract](contracts/payments.md#when-usage-is-read)). |
+| `LPB_MCP_RESOURCE` | unset | The MCP endpoint's URL (its path is `LPB_MCP_PATH`): with `jwt`, the engine serves RFC 9728 metadata for it, and the endpoint takes only tokens for it, REST only the others ([mcp.md](contracts/mcp.md#authentication)). With `jwt` and supplied authenticators the engine does not start: they replace its own check of the issuer's tokens, and the metadata would name an issuer nothing verifies. Wrap the engine's check through `decorate`, or leave this unset |
 | `LPB_MCP`, `LPB_MCP_PATH`, `LPB_MCP_ALLOWED_ORIGINS`, `LPB_MCP_MAX_RESULT_BYTES` | `false`, `/mcp`, none, `1048576` | The MCP endpoint (ISS-30, the `[mcp]` extra): on, where it is served beside the work routes, the `Origin`s it takes (any other is 403), and the largest result returned inline ([mcp.md](contracts/mcp.md)) |
 | `LPB_COST_PENDING_ALERT_S` | `3600` | How long after its job ended a cost may stay `pending` before health counts it and reconciliation lists it (ISS-28, Q4). Its usage has not arrived or not matched: look at the usage feed. The job and its cost class do not change |
 | `LPB_RATE_MAX_AGE_S` | `600` | An orchestrator-stamped rate older than this makes its offering `stale` ([engine.md](contracts/engine.md#rates-iss-10)). Catalog policy (D62 (3)). The default is two of livepeer/node `livepeer-discovery`'s default 5-minute refreshes |
@@ -43,10 +43,10 @@ release ([what changes](contracts/index.md#upgrading-to-the-domain-language-name
 | `LPB_SESSION_DRAIN_TIMEOUT_S` | `10` | On stop, how long open sessions may take to close (`engine_stopped`); the next start ends any left `interrupted` |
 | `LPB_STREAM_SETTLE_S` | `1` | After a disconnect or cancel, how long the runner may take to end the stream and count as succeeded; `0` turns it off (D38) |
 | `LPB_STREAM_OPEN_GRACE_S` | `5` | How far past its first-byte deadline a transport's open may run before the engine stops it |
-| `LPB_RETENTION_JOBS_DAYS`, `LPB_RETENTION_USAGE_DAYS` | unset | See [contracts/persistence.md](contracts/persistence.md#retention) |
+| `LPB_RETENTION_JOBS_DAYS`, `LPB_RETENTION_USAGE_DAYS`, `LPB_RETENTION_EVENTS_DAYS` | unset | See [contracts/persistence.md](contracts/persistence.md#retention) |
 | `LPB_RETENTION_RESULTS_DAYS` | `7` | How long an async job's stored result is kept after the job ended (at least 1). In code, `EngineSettings(retention_results_days=None)` keeps it as long as its job. The job keeps its record ([persistence.md](contracts/persistence.md#retention)) |
-| `LPB_RETENTION_INTERVAL_S` | `21600` (6 h) | How often the retention purge runs, in every engine that runs jobs. With job or usage retention on, the first purge runs at start; otherwise one interval after it, so the default settings add no write at start. With every retention setting off it still runs: a result stored while results had a time keeps its `expires_at` and is deleted when that time comes |
-| `LPB_AUTH` | `api_keys` | `api_keys`, `jwt`, or `jwt,api_keys`: which credentials the REST service accepts ([access.md](contracts/access.md#jwt-bearer)). `jwt` alone turns engine API keys off |
+| `LPB_RETENTION_INTERVAL_S` | `21600` (6 h) | How often the retention purge runs, in every engine that runs jobs. With job, usage or event retention on, the first purge runs at start; otherwise one interval after it, so the default settings add no write at start. With every retention setting off it still runs: a result stored while results had a time keeps its `expires_at` and is deleted when that time comes |
+| `LPB_AUTH` | `api_keys` | `api_keys`, `jwt`, or `jwt,api_keys`: which credentials the REST service accepts ([access.md](contracts/access.md#jwt-bearer)). `jwt` alone turns engine API keys off. An engine with `LPB_ROLE=clearinghouse` takes `api_keys` only |
 | `LPB_JWT_ISSUER`, `LPB_JWT_AUDIENCE` | unset | Required with `jwt`: the exact `iss` (`https`), and the values (comma-separated) one of which `aud` must contain (D73 point 2) |
 | `LPB_JWT_JWKS_URL` | unset | The issuer's keys (`https`); unset, found through the issuer's OpenID or RFC 8414 metadata |
 | `LPB_JWT_ALLOW_HTTP` | `false` | Development only: allows an `http` issuer and key URL, such as a local Keycloak |
@@ -54,9 +54,9 @@ release ([what changes](contracts/index.md#upgrading-to-the-domain-language-name
 | `LPB_JWT_MAX_LIFETIME_S` | `3600` | A token whose `exp - iat` is longer is refused |
 | `LPB_JWT_ALGORITHMS` | `RS256,ES256` | Allowed signature algorithms, asymmetric only |
 | `LPB_JWT_ACTOR_CLAIM`, `LPB_JWT_TENANT_CLAIM`, `LPB_JWT_TENANT_ID` | `sub`, unset, unset | Which claims become `actor_id` and `tenant_id`. With `jwt` in `LPB_AUTH`, set exactly one of `LPB_JWT_TENANT_CLAIM` (the claim that names each token's tenant) and `LPB_JWT_TENANT_ID` (the one tenant every token is in): neither has a default, and with neither or both the engine refuses to start (#163 review) |
-| `LPB_JWT_SCOPE_CLAIM`, `LPB_JWT_SCOPE_PREFIX`, `LPB_JWT_ADMIN_SCOPE` | `scope`, empty, unset | Scopes named after operations become permissions; the admin scope makes an engine-wide admin credential, so it may not be an operation or a standard OpenID scope |
+| `LPB_JWT_SCOPE_CLAIM`, `LPB_JWT_SCOPE_PREFIX` | `scope`, empty | Scopes named after operations become permissions. No scope makes an admin |
+| `LPB_JWT_ROLE_CLAIM` | unset | The claim that names an admin by token: `clearinghouse_admin`, `tenant_admin` or `auditor` (D77). A token without the claim is an ordinary actor's, and one with any other value in it is refused (401). It must be a claim of its own: the engine does not start when it is one the scopes, the actor, the tenant or the name is read from. Unset, no token is an admin's ([the role claim](contracts/access.md#the-role-claim)). It replaced `LPB_JWT_ADMIN_SCOPE` and `LPB_JWT_ADMIN_READ_SCOPE`: with `jwt` in `LPB_AUTH`, an engine still set with either refuses to start |
 | `LPB_JWT_NAME_CLAIM` | `preferred_username` | The person's display name, recorded on first sign-in for the operator's actor list (D48); empty turns it off |
-| `LPB_JWT_ADMIN_READ_SCOPE` | unset | Makes an auditor, a read-only admin, for example a dashboard's service account; the admin scope wins when both are present. Like the admin scope, it may not be an operation, a standard OpenID scope, or the admin scope itself |
 | `LPB_JWT_LEEWAY_S` | `30` | Clock skew allowed on `exp` and `nbf` |
 | `LPB_JWT_ATTRIBUTE_CLAIMS` | unset | The claims a job keeps of its caller's token, as `name=claim` pairs separated by commas, such as `client_id=azp,external_user_id=sub` ([access.md](contracts/access.md#jwt-bearer)). Each name starts with a letter or `_` and has at most 64 letters, digits, `_`, `.` or `-`, once each |
 | `LPB_USAGE_EVENTS_URL`, `LPB_USAGE_EVENTS_TOKEN` | unset | Where an engine that runs jobs POSTs its [job events](contracts/engine.md#job-events), as batches of CloudEvents, and the bearer it sends (a secret; refused without the URL). The URL is `http://` or `https://` with a host and no userinfo, query or fragment, such as OpenMeter's `https://openmeter.cloud/api/v1/events`. Unset, no event is sent, and each is still recorded in the database: a sink set later receives the ones the engine kept |
@@ -67,7 +67,7 @@ release ([what changes](contracts/index.md#upgrading-to-the-domain-language-name
 | `LPB_HTTP_HOST`, `LPB_HTTP_PORT`, `LPB_LOG_JSON` | `127.0.0.1`, `8080`, `true` | Service and logging. With a private listener, this address is the public listener |
 | `LPB_CLEARINGHOUSE_URL`, `LPB_CLEARINGHOUSE_TOKEN`, `LPB_CLEARINGHOUSE_TENANT_ID` | unset | The payment clearinghouse of an engine in its `work` role (D84, #168, #169): the address of its public listener (a scheme, a host and an optional port, and nothing after them), the tenant admin key (a secret) and the tenant's id. Required with `LPB_ROLE=work`, set together, and refused at startup with any other role or beside a Batteries setting. Allotment, the allowance and usage then reach the clearinghouse, and `LPB_DISCOVERY_URL` defaults to its runner list ([payments.md](contracts/payments.md#the-remote-adapters)). `LPB_SIGNER_URL` names the clearinghouse's published signer, where the engine signs itself; unset, the engine does not pay. `LPB_SECRET_KEY` is still required: the engine keeps the key each allotment and rotation hands over |
 | `LPB_CLEARINGHOUSE_TIMEOUT_S` | `20` | Each request to the clearinghouse. `LPB_OPERATION_STALE_S` must be at least six times it: a command is cancelled at half the stale window, and the longest one makes three calls to the clearinghouse ([payments.md](contracts/payments.md#the-remote-adapters)) |
-| `LPB_HTTP_PRIVATE_PORT` | unset | Turns the private listener on (D84, #167). Unset, the engine serves one listener with every route, as before. Set (1 to 65535), `lpb serve` serves two: the public one without the routes only a clearinghouse admin calls, where a clearinghouse admin credential is 403, and the private one with every route but a tenant's own routes, which name no tenant, for a clearinghouse admin only ([access.md](contracts/access.md#listeners)). Required with `LPB_ROLE=clearinghouse` (#169). Refused at startup when it is the public listener's port on the same host |
+| `LPB_HTTP_PRIVATE_PORT` | unset | Turns the private listener on (D84, #167). Unset, the engine serves one listener with every route. Set (1 to 65535), `lpb serve` serves two: the public one without the routes only a clearinghouse admin calls, where a clearinghouse admin credential is 403, and the private one with every route but a tenant's own routes, which name no tenant, for a clearinghouse admin only ([access.md](contracts/access.md#listeners)). Required with `LPB_ROLE=clearinghouse` (#169). Refused at startup when it is the public listener's port on the same host |
 | `LPB_HTTP_PRIVATE_HOST` | `127.0.0.1` | Where the private listener binds. Read only with `LPB_HTTP_PRIVATE_PORT`. Loopback unless set: publish the public listener, never this one |
 | `LPB_HTTP_MAX_REQUEST_BYTES` | `16777216` (16 MiB) | A `/v1/` request body over it is refused with 413 `request_too_large` before it is read (D59); at least 1024. It fits an 8 MiB `raw_body` as base64 |
 
@@ -85,7 +85,7 @@ One program covers three deployments (D84, #169). `LPB_ROLE` says which one this
 | Listeners | One, or two with `LPB_HTTP_PRIVATE_PORT` | One, or two with `LPB_HTTP_PRIVATE_PORT` | Two, always |
 | Needs, or it does not start | With Batteries, `LPB_SECRET_KEY` | `LPB_CLEARINGHOUSE_URL`, `LPB_CLEARINGHOUSE_TOKEN`, `LPB_CLEARINGHOUSE_TENANT_ID` and `LPB_SECRET_KEY` | `LPB_HTTP_PRIVATE_PORT`, `LPB_BATTERIES_URL`, `LPB_BATTERIES_TOKEN` and `LPB_BATTERIES_GRANTS_TOKEN`. No `LPB_SECRET_KEY`: it stores no allocation's key |
 | `LPB_SIGNER_URL` unset | It starts, and runs its jobs unpaid | It starts, and runs its jobs unpaid | It starts, and its wallet report says the signer is `not_configured` |
-| Refuses | The `LPB_CLEARINGHOUSE_*` settings | Any Batteries setting | The `LPB_CLEARINGHOUSE_*` settings: a clearinghouse is no tenant of another |
+| Refuses | The `LPB_CLEARINGHOUSE_*` settings | Any Batteries setting | The `LPB_CLEARINGHOUSE_*` settings: a clearinghouse is no tenant of another. `jwt` in `LPB_AUTH`: it takes engine keys only (D85) |
 | Starts | Resolving interrupted jobs, discovery, cost sync, retention, the async worker | The same | Discovery alone, for the runner list it publishes. It holds no job: nothing is resolved, synced, purged or queued, and `LPB_COST_SYNC_INTERVAL_S`, the retention settings and the `LPB_ASYNC_*` settings do nothing |
 | Runs jobs | Yes | Yes | No. `jobs.run` refuses an embedding caller too: `InvalidRequest`, from admission, before the job's reference is claimed or anything is recorded. `jobs.streaming` is `None`: the role's default transport opens no stream. With a transport a caller supplies that does, `jobs.streaming.stream` is refused the same way. So are `jobs.submit`, which queues nothing, and a step of the async worker, whose loop never starts (ISS-26) |
 | Serves the wallet report and the runner list | Yes, with Batteries | No: it is nobody's clearinghouse | Yes |
@@ -124,26 +124,29 @@ One program covers three deployments (D84, #169). `LPB_ROLE` says which one this
 
 ## Operations
 
-`lpb migrate`, `revision`, `backup` and `restore` read only `LPB_DATABASE_URL`, so another setting
-that would not load does not stop them. `lpb purge`, `bootstrap-admin` and `smoke` load every setting but
-do not need `LPB_DISCOVERY_URL`. `purge` and `bootstrap-admin` build an engine and never start it, and
-only an engine that starts needs the address (#154). `smoke` starts one: without the variable it uses an
-address nothing listens on, so its one poll is refused. `lpb serve`, and any engine an application
-starts, still require it (#112, C23): `serve` exits with code 1 before it opens the database, and the
-error names the variable. With a payment provider, `purge` and
-`bootstrap-admin` also do not need `LPB_SECRET_KEY`, since they allot nothing. `smoke` and `serve` need it
-in the roles that store allocation keys, `both` and `work`, and not in the `clearinghouse` role, which
-stores none and needs it for no command ([Roles](#roles)). `gen-secret-key`, `verify` and `gen-docs` read
-no setting.
+`lpb migrate`, `revision`, `backup`, `restore` and `events new-epoch` read only `LPB_DATABASE_URL`, so
+another setting that would not load does not stop them. `lpb purge`, `bootstrap-admin` and `smoke` load
+every setting but do not need `LPB_DISCOVERY_URL`. `purge` and `bootstrap-admin` build an engine and never
+start it, and only an engine that starts needs the address (#154). `smoke` starts one: without the variable
+it uses an address nothing listens on, so its one poll is refused. `lpb serve`, and any engine an
+application starts, still require it (#112, C23): `serve` exits with code 1 before it opens the database,
+and the error names the variable. With a payment provider, `purge` and `bootstrap-admin` also do not need
+`LPB_SECRET_KEY`, since they allot nothing. `smoke` and `serve` need it in the roles that store allocation
+keys, `both` and `work`, and not in the `clearinghouse` role, which stores none and needs it for no command
+([Roles](#roles)). `gen-secret-key`, `verify` and `gen-docs` read no setting.
 
 | Command | When |
 | --- | --- |
-| `lpb migrate` / `lpb revision` | Before starting a new version; `revision` exits 2 when behind. To revision 0017, only once every process of the earlier version is stopped |
+| `lpb migrate` / `lpb revision` | Before starting a new version; `revision` exits 2 when the database is not at the package's revision, behind or ahead. A deployment starts on an empty database: one that a release before v0.4.3 made is refused and not changed. There is no downgrade: go back by restoring the backup taken before ([persistence.md](contracts/persistence.md#migrations), D89) |
 | `lpb bootstrap-admin` | Once per deployment; prints the first admin key once |
 | `lpb gen-secret-key` | Once; store the key in your secret manager, never in the database |
 | `lpb serve` | Run the REST service (`[server]` extra) |
 | `lpb payments check` | Read-only: every request is a GET, no engine is built and no database is opened (D87, #168). It prints the role and probes what that role needs (#169): every role probes the signer at `LPB_SIGNER_URL`; an engine in its `both` or its `clearinghouse` role also probes Batteries, and its grants credential: when one is set, and always in the `clearinghouse` role, where the check fails without it; one in its `work` role probes its grant and its usage at the clearinghouse, and the runner list when that is its discovery address. Exit 0 when every probe passed, 1 when one was refused or failed, 2 when the settings are refused. It prints setting names, never a credential or an address ([payments.md](contracts/payments.md#lpb-payments-check)) |
+| `lpb costs verify` | When reconciliation does not balance, after a restore, or on a schedule. It rebuilds every cost in a copy from the engine's records and the provider's usage, and prints what differs and each usage row that was set aside ([payments.md](contracts/payments.md#checking-the-books)). Safe beside a running engine: the database is only read (on SQLite, run it as the engine's user: it needs the right to write the file so that it leaves no `-wal` or `-shm` behind, and refuses otherwise), and the provider is only asked to list its usage: all of it, then again from the engine's own cursor, as its next sync would. The copies go in the system's temporary directory (`TMPDIR`) and need about twice the space of the job and usage tables. Exit 0 equal, 1 something differs, 2 the check could not be made. It loads every setting but needs no `LPB_DISCOVERY_URL` or `LPB_SECRET_KEY`. SQLite and PostgreSQL |
+| `lpb costs open` | When `/readyz` reports `costs_pending_too_long`. It lists every payment whose cost is not final and who closes it ([payments.md](contracts/payments.md#settling-what-stays-open)). It only reads `LPB_DATABASE_URL` |
+| `lpb costs settle` | For a payment whose charge will not come, which it writes off: one payment, or every open one of an allocation in a time range. Or for a payment the signer never named, to which it gives the payment session you found in the provider's usage. `--by` and `--reason` are kept. It reads usage first and writes to the database, beside a running engine if there is one. Exit 0 written, 2 refused |
 | `lpb smoke` | Import, migrate, start, health, stop; used by CI and after an install. It ignores `LPB_DATABASE_URL` and runs on a throwaway SQLite file, so it never touches a live database: starting an engine there resolves its running jobs as interrupted. To check the configured database, run `lpb revision`, which only reads. The engine is built in the role `LPB_ROLE` names, from the deployment's settings, and the output names the role (#169): settings that contradict the role, or a `clearinghouse` engine without Batteries, fail here |
+| `lpb events new-epoch` | After `pg_restore`: every reader of the events feed resyncs (below) |
 | `lpb backup FILE` / `lpb verify FILE` / `lpb restore FILE --yes` | SQLite backup and restore (below) |
 | `lpb purge` | Apply retention now |
 
@@ -159,33 +162,44 @@ own ends the other. That other one does not wait: it hangs up on its open connec
 second Ctrl-C. A request still running then is cancelled, and `serve()` waits for it before it stops
 the engine, so a paid job in flight ends as a cancelled job does (`uncertain`, its paid attempt kept)
 and is not left `running` under an engine that has stopped. The app's shutdown handlers run after
-that, once, as they do when the listener ends in order; the engine still stops in order. The process then ends, where it used to stay up for as long as one
-connection was held open, with a listener gone and nothing to restart it. `lpb serve` then
-exits 0. An application that runs `serve()` in a task of its own stops it by cancelling that task, and
-off the main thread, where no signal arrives, that is the only way. A cancel does not wait for requests
-in flight, with one listener or two: each listener is closed and hangs up on its open connections, the
-requests still running are cancelled and waited for, the app's shutdown handlers run, the engine stops
-in order, and the task ends with its cancellation, within a moment and not when the last request would
-have ended. Nothing of the server outlives `serve()`. A handler that does not end when it is cancelled,
-or a shutdown handler that never returns, holds `serve()`. A cancel that arrives after a first signal, or a
-second cancel, does the same. Whichever way `serve()` ends, every listener has ended, its port is free
-again, and the process has the signal handlers it had before. Both listeners answer `/livez` and `/readyz`, from the one
-engine, so a health check may use either. The log line `http.listeners_bound` names both addresses.
+that, once, as they do when the listener ends in order; the engine still stops in order. The process then
+ends, also while a connection is held open. `lpb serve` then exits 0. An application that runs `serve()` in a task of its own stops it by
+cancelling that task, and off the main thread, where no signal arrives, that is the only way. A cancel does
+not wait for requests in flight, with one listener or two: each listener is closed and hangs up on its open
+connections, the requests still running are cancelled and waited for, the app's shutdown handlers run, the
+engine stops in order, and the task ends with its cancellation, within a moment and not when the last
+request would have ended. Nothing of the server outlives `serve()`. A handler that does not end when it is
+cancelled, or a shutdown handler that never returns, holds `serve()`. A cancel that arrives after a first
+signal, or a second cancel, does the same. Whichever way `serve()` ends, every listener has ended, its port
+is free again, and the process has the signal handlers it had before. Both listeners answer `/livez` and
+`/readyz`, from the one engine, so a health check may use either. The log line `http.listeners_bound` names
+both addresses.
 
 Health is reported by `GET /readyz` (and `engine.health()`): the engine's role (#169), discovery
 freshness and errors, the last cost sync, its error and the count of usage rows it has set aside
 (`cost_sync_set_aside`), the ended jobs whose cost has stayed `pending` longer than
 `LPB_COST_PENDING_ALERT_S` and how long ago the oldest ended (`costs_pending_too_long`,
-`oldest_pending_cost_s`, as of the last cost sync, `null` when that sync could not count them and logged
-`costs.pending_count_failed`; ISS-28, D71 Q4), running jobs, the async jobs waiting (`queued_jobs`) and how long the oldest
-has waited in seconds (`oldest_queued_s`, `null` when none waits; ISS-26), and the version. Alert on
-`oldest_queued_s`, not on the depth of the queue: a deep queue that drains is healthy, and one old
-job means nothing is being claimed. Both numbers are the worker's last count, read without a database
-call: a count under way when a job is queued is not kept, so for a moment they may say more than the
-queue holds, and never less. An engine in its `clearinghouse` role syncs no
-cost, so its `cost_sync_at` stays `null`. It no longer reports an `allocation_mode`: `per_actor` is the only one
-(D82). Logs are JSON lines; every line has an `event` field (for example `jobs.recovered` or
-`costs.sync_failed`).
+`oldest_pending_cost_s`, counted about once a minute while a cost is open (a read of usage that is under way
+is finished first), `null` when they could not be counted, which logs `costs.pending_count_failed`; ISS-28,
+D71 Q4), the payments signed since the process started that did not name their payment session
+(`payments_without_id`; D88: alert above zero, because those jobs' charges cannot be told from others and
+are not billed; each is logged as `jobs.payment_without_id`), running jobs, the async jobs waiting
+(`queued_jobs`) and how long the oldest has waited in seconds (`oldest_queued_s`, `null` when none waits;
+ISS-26), and the version. Alert on `oldest_queued_s`, not on the depth of the queue: a deep queue that
+drains is healthy, and one old job means nothing is being claimed. Both numbers are the worker's last count,
+read without a database call: a count under way when a job is queued is not kept, so for a moment they may
+say more than the queue holds, and never less. An engine in its `clearinghouse` role syncs no cost, so its
+`cost_sync_at` stays `null`.
+Logs are JSON lines; every line has an `event` field (for example `jobs.recovered` or `costs.sync_failed`).
+
+| `event` | Level | Meaning |
+| --- | --- | --- |
+| `engine.started` | info | With `role`, `version`, `api_keys`, `own_authenticators` and `tenant_desk` (`on` or `off`): what this engine runs |
+| `jobs.async_requeued` | info | A claimed job went back in the queue, with its `reason`: nothing was sent for it |
+| `jobs.async_drained` | info | The engine is stopping and its async jobs are done; `cancelled` counts those it did not wait for |
+| `jobs.queue_expired` | warning | `count` queued jobs waited longer than `LPB_ASYNC_QUEUE_TTL_S` and failed |
+| `jobs.async_failed` | error | An async job raised an error the engine did not expect. The job ends, with the error's kind on it |
+| `jobs.finish_missed` | warning | A job had already ended when its run came to write the end. Its record is unchanged |
 
 `/readyz` needs no credential, so `discovery_error` and `cost_sync_error` are short fixed codes, never
 an exception's text (#113, C7). The text, which can quote a URL, a provider's words or a store error's
@@ -195,7 +209,7 @@ SQL and parameters, goes to the log with the code, in `discovery.failed` and `co
 | --- | --- |
 | `unavailable` | The discovery source or the usage source gave no answer (a timeout, a refused connection), answered with a status that is not 2xx (an error, or a redirect), or raised anything not listed below |
 | `invalid_answer` | It answered 2xx with something the engine could not read: a content encoding that does not decode, not JSON, not the expected shape, a value it cannot convert, or a discovery document with records and no readable runner |
-| `store_error` | Cost sync failed after the usage source answered: writing or matching the usage in the engine's store |
+| `store_error` | Cost sync failed after the usage source answered: writing the usage or a cost to the engine's store |
 
 The codes are a closed set in the contract (`SourceFailureCode` for `discovery_error`, `FailureCode` for
 `cost_sync_error`), so the OpenAPI schema lists them and nothing else can be written there. The shipped
@@ -205,25 +219,34 @@ What a supplied discovery source returns that is no collection of `Runner` objec
 too, and so is an answer of its that held runners of which the engine kept none: the refresh fails as
 if the source had raised ([contract](contracts/discovery.md#the-rules-hold-for-any-source)).
 
-`cost_sync_error` is the outcome of the last cost sync, whoever started it: the background loop, or an
+`cost_sync_error` is the outcome of the last cost sync, whoever started it: the schedule, or an
 admin with `POST /v1/costs/sync`. A sync that fails sets the code and writes `costs.sync_failed`, and
-the next one that works clears it. Before #158 a failed `POST /v1/costs/sync` answered its error (502
-or 503) and left the code as it was, so `/readyz` showed no error until the loop's next pass failed too.
-A request refused before any sync (403, or 503 from an engine with no usage source) sets nothing.
+the next one that works clears it.
+**Do not alert on the age of `cost_sync_at` alone:** a healthy idle engine reads once an hour. A request
+refused before any sync (403, or 503 from an engine with no usage source) sets nothing.
 
 `scripts/live_probe.py` checks a running stack over REST: access, revocation and one repeated top-up
-(D61). Name the stack with `LPB_PROBE_URL` and `LPB_PROBE_ADMIN_KEY`; it spends only with `--yes` and
-`LPB_PROBE_FUND_ACTOR`, at most a few cents. See [m3-traceability](product-specs/m3-traceability.md#live-probe).
+(D61). Name the stack with `LPB_PROBE_URL` and `LPB_PROBE_ADMIN_KEY`, and its tenant with `LPB_PROBE_TENANT`
+when that is not `default` (a dev stack's tenant is its grant's id); it spends only with `--yes` and
+`LPB_PROBE_FUND_ACTOR`, at most a few cents. See
+[m3-traceability](product-specs/m3-traceability.md#live-probe).
 
 ## Backup and restore
 
 - **SQLite:** `lpb backup FILE` uses SQLite's online backup API, so the copy is consistent while the
   engine runs, and is integrity-checked. `lpb verify FILE` prints the schema revision.
   `lpb restore FILE --yes` verifies the backup, then writes it over the live database. **Stop the
-  engine first.** The tested drill is `tests/store/test_durability.py::test_sqlite_backup_and_restore`.
-- **PostgreSQL:** use `pg_dump` and `pg_restore`. The `lpb` commands refuse non-SQLite URLs.
+  engine first.** Run `lpb costs verify` after it: the sync that follows a restore reads the newer rows again.
+  The tested drill, with every kind of record and a backup taken in the middle of a sync, is
+  `tests/store/test_integrated_database.py`.
+- **PostgreSQL:** use `pg_dump` and `pg_restore`. The `lpb` commands refuse non-SQLite URLs. **After
+  `pg_restore`, run `lpb events new-epoch` before starting the engine.**
+- **The events feed after a restore.** The restored log is behind its readers and uses their numbers again.
+  A new epoch makes each of them resync once ([contracts/events.md](contracts/events.md#resync)).
+  `lpb restore` does it by itself.
 - **Keys:** back up `LPB_SECRET_KEY` separately. Without it, stored payment keys can't be decrypted,
-  so they would have to be rotated.
+  so they would have to be rotated. The engine starts with another one, and the first paid job of an actor
+  fails before any call, with nothing signed. The log names the setting.
 
 ## Failure behavior
 
@@ -246,9 +269,10 @@ A request refused before any sync (403, or 503 from an engine with no usage sour
 | Batteries answers a 2xx the engine cannot read | A content encoding that does not decode, not a JSON object, a JSON object that names one of its own keys twice, a list page whose `items` is not a list of objects or whose `next_cursor` is not a string, a list page whose `next_cursor` is the cursor it was asked with or one the list was at earlier (A, B, A), a grant, a key or an allocation with no `id` or with a field that is not text, an id, a key's secret, a grant's name or status, a grant's or an allocation's currency, an allocation's status or an escrow account's `chain_id`, `contract_address` or `sender` with a lone surrogate (#158; all but those of a grant on a page that a resumed onboarding searches for its tag, whose id is checked on the grant the search takes, next row; one such grant fails the whole tenant list and wallet report, and is not left out of them), or an amount of an allocation or a grant stated as `NaN` or `Infinity` or with more than 64 digits written out (`9E+999999`): a provider error. An admin command answers 502 and its `operation_ref` stays held (an unknown outcome, resumed after `LPB_OPERATION_STALE_S`); cost sync fails that pass with `cost_sync_error` `invalid_answer` and asks for the page again. Never read as an empty answer (#114, C21). A redirect (3xx) is the same provider error whatever its body, and never the call's answer; as `cost_sync_error` it is `unavailable` |
 | The payment provider answers a new key or a new grant with an id the engine cannot keep | An `allocation_id`, a key `id` or a grant `id` of more than 200 characters, or with a NUL or a lone surrogate, from Batteries, a payment clearinghouse or a supplied allocation manager: a provider error, on SQLite and on PostgreSQL. So is a grant `id` that is not one path segment (a `/`, `..`, white space around it): it would be a tenant whose grant no route can name. The allotment, the rotation or the onboarding answers 502 and stores nothing (no secret, no actor, no tenant admin key, nothing noted in its record), and its `operation_ref` stays held (an unknown outcome, resumed after `LPB_OPERATION_STALE_S` and refused again while the provider answers the same id). The provider applied the command: the allocation, the key or the grant exists there and nothing in the engine names it. No error, log line or record repeats such an id, and Batteries is not asked to read a new grant back by one: its error for that read could repeat it. A payment clearinghouse hands a key over once, so no repeat of that reference can finish there: the tenant's admin revokes the allocation at the clearinghouse and the engine allots again under a new reference, or, for a rotation, rotates again under a new one ([the key an enterprise's engine is handed](contracts/payments.md#the-key-an-enterprises-engine-is-handed), #158) |
 | A supplied secret store returns a reference with a NUL or a lone surrogate for a new payment key | No database keeps such text in every column the reference goes to. The engine deletes the copy from the store again and the allotment or the rotation fails with `SecretReferenceNotKept`: HTTP 500 with a problem (`code: secret_reference_not_kept`) whose `detail` says what to do next, and an ERROR `payments.secret_reference_not_kept` in the service's log. Nothing is noted, no actor is written or changed, and the `operation_ref` stays held, since the provider minted the key. What follows depends on the provider, and the error says which. With Batteries, the repeat (after `LPB_OPERATION_STALE_S`) finishes once the store returns text: Batteries replays the key. A payment clearinghouse handed the key over once, so it is lost and no repeat finishes: once the store returns text, the tenant's admin revokes the allocation at the clearinghouse and the engine allots again under a new reference, or, for a rotation, rotates again under a new one, and until then that actor cannot pay ([the key an enterprise's engine is handed](contracts/payments.md#the-key-an-enterprises-engine-is-handed)). A reference of any length is kept (#115, #158) |
-| Batteries delivers a usage row the engine cannot read or store | The row is set aside and the sync goes on: an unknown status, no id (or a blank one) or timestamp, a fee that is not a plain decimal string as Batteries writes one (an exponent, a JSON number, `NaN`), a text the store's column cannot keep (too long, a NUL, a lone surrogate), a fee whose digits written out are longer than its column (`9E+999999` from a usage source other than Batteries; #158; migration 0017 sets aside the rows an earlier release stored with one, deletes the projections that hold such a fee, and logs each record as it deletes it), or a row the JSON decoder's limits refuse (an integer of more than 4300 digits, nesting past its depth; #158). Its id, the reason and its fees are one row of `lpb_usage_set_aside`; a WARNING `costs.usage_set_aside` carries its content, once. `cost_sync_set_aside` in `/readyz` counts the rows left out in all, and `rows_set_aside` in the sync report the new ones. No job's cost includes the row, so reconciliation may not balance until it is accounted for (#114, C13; [payments.md](contracts/payments.md#cost-classification)) |
-| Two cost syncs run at once (the background loop and `POST /v1/costs/sync`) | Both end. Each usage row is stored once and each set-aside row recorded once, by whichever sync writes it first; the row is not new to the other, which counts and logs nothing for it. A job both of them project has one projection, from the newer evidence of the two (#158). Before, the slower sync failed on the row's primary key and its pass ended before its cursor moved (review of #144) |
-| A runner answers an error, or a 402 payment challenge, with a very long body | The engine reads 16 KiB of an error and keeps its first 4096 characters, as before. It reads a challenge up to 64 KiB; a longer one is refused unsigned (`http`, 402), as a malformed one is. The rest of the body is not read and the connection is closed ([failures](contracts/engine.md#failures)) |
+| Batteries delivers a usage row the engine cannot read or store | The row is set aside and the sync goes on: an unknown status, no id (or a blank one) or timestamp, a fee that is not a plain decimal string as Batteries writes one (an exponent, a JSON number, `NaN`), a text the store's column cannot keep (too long, a NUL, a lone surrogate), a fee whose digits written out are longer than its column (`9E+999999` from a usage source other than Batteries; #158), or a row the JSON decoder's limits refuse (an integer of more than 4300 digits, nesting past its depth; #158). Its id, the reason, its fees and its content are one row of `lpb_usage_set_aside`; a WARNING `costs.usage_set_aside` says the same, once. `cost_sync_set_aside` in `/readyz` counts the rows left out in all, and `rows_set_aside` in the sync report the new ones. No job's cost includes the row, so reconciliation may not balance until it is accounted for (#114, C13; [payments.md](contracts/payments.md#cost-classification)) |
+| Two cost syncs are asked for at once (the schedule and `POST /v1/costs/sync`) | The second waits for the first, then reads again. Two processes on one database (`lpb costs` beside an engine) can overlap: each usage row is stored once and each set-aside row recorded once, by whichever writes it first, and a job both of them project has one projection, from the newer evidence of the two (#158) |
+| Batteries is away when a job ends | Its cost is read again 5 and 30 minutes after it ended, and then every hour. An outage that is over before the second retry raises no alert |
+| A runner answers an error, or a 402 payment challenge, with a very long body | The engine reads 16 KiB of an error and keeps its first 4096 characters. It reads a challenge up to 64 KiB; a longer one is refused unsigned (`http`, 402), as a malformed one is. The rest of the body is not read and the connection is closed ([failures](contracts/engine.md#failures)) |
 | An orchestrator's payment challenge has a manifest id the store cannot keep | Refused before signing (`payment_refused`): nothing stored or paid, and the job fails over (#114, C13) |
 | Batteries delivers a known usage row id again with another fee | The stored copy is kept: it is not a correction, and only a new row id changes a job's cost. A WARNING `costs.usage_redelivered` carries the row id and both fees (D61) |
 | Discovery fails | The last good snapshot is kept; `discovery_error` is set to a code; it goes stale after three intervals |

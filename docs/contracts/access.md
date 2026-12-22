@@ -25,17 +25,21 @@ in adapters.
 admin read of one tenant: the key list and key inspection, the actor list and one actor's allocation,
 the tenant's grant, and reconciliation. The other `admin.*` operations are the writes.
 `admin.tenants` (#165) is what only a clearinghouse admin does to a tenant: onboard it, list every
-tenant, top up its grant, pause or resume it. The tenant list is every tenant's grant, so no tenant
-admin and no auditor reads it.
+tenant, top up its grant, pause or resume it, and read the wallet report. The tenant list is every tenant's
+grant, so no tenant admin and no auditor reads it.
 
 **Where the admin routes are.** The routes are two sets (D84, #164). The clearinghouse set, under
-`/v1/clearinghouse/tenants`, has tenants and their grants, a tenant's actors and their allocations, and a
-tenant's access keys ([payments.md](payments.md#tenants)). The work set has
+`/v1/clearinghouse`, has tenants and their grants, a tenant's actors and their allocations, a tenant's access
+keys and usage, the runner list and the wallet report ([payments.md](payments.md#tenants)). A tenant's own
+routes name no tenant (`/v1/clearinghouse/grant`, `/actors`, `/keys`, `/usage`) and take a tenant admin or
+auditor credential; the same routes under `/v1/clearinghouse/tenants/{tenant_id}` take a clearinghouse admin
+only ([rest.md](rest.md#clearinghouse-routes)). The work set has
 three groups of admin routes beside the routes every actor calls: an engine's own access keys
 (`/v1/keys`), reconciliation (`GET /v1/costs/reconciliation`) and cost sync (`POST /v1/costs/sync`). An
 engine in its `work` role has a fourth: the allotment and allocation read of its own tenant's actors
 (`/v1/actors/{actor_id}/allocation`, T41; [payments.md](payments.md#allotting-at-the-enterprises-engine)).
-The set a route is in decides nothing about access: each route needs the operation it needed before.
+The set a route is in decides nothing about access: each route needs the operation it needed before. The form
+of a tenant's route, and the [listener](#listeners), decide which credential kinds reach it.
 
 ## Protocols
 
@@ -43,6 +47,11 @@ The set a route is in decides nothing about access: each route needs the operati
 class Authenticator(Protocol):
     async def authenticate(self, request: AuthRequest) -> ActorContext | None: ...
     def challenge(self) -> str | None: ...
+
+
+class HeaderCredentialAuthenticator(Authenticator, Protocol):  # optional
+    @property
+    def credential_headers(self) -> frozenset[str]: ...
 
 
 class AccessPolicy(Protocol):
@@ -64,6 +73,14 @@ class AccessPolicy(Protocol):
 - `AuthenticatorChain` runs the deployment's own authenticators (`EngineSupply.authenticators`) in
   order, then `ApiKeyAuthenticator` when engine API keys are on, and combines their challenges into one
   `WWW-Authenticate` header.
+- **An authenticator that reads a header of its own names it** (`HeaderCredentialAuthenticator`,
+  optional; review of #106). `credential_headers` holds the names, in any case, and the chain gathers
+  every authenticator's. The session proxy sends none of them to a session's app, which runs on a runner
+  the engine does not control ([engine.md](engine.md#persistent-sessions), P2). `Authorization`, `Cookie`
+  and the API-key headers are never sent, so an authenticator that reads only those names none. One that
+  leaves the names out has its credential sent to the app, and a wrapper around one passes its inner
+  one's names on. A session proxy you write yourself keeps the same rule with
+  `to_app(headers, credential_headers(engine.authenticator))` from `livepeer_builder.contracts.sessions`.
 - **A bearer longer than 16 KiB is refused first (#113, C22).** The chain answers `NotAuthenticated`
   (401) before any authenticator sees an `Authorization: Bearer` credential longer than 16,384
   characters, so it also protects the API-key path and a deployment's own authenticators. It is counted
@@ -76,7 +93,7 @@ class AccessPolicy(Protocol):
 ## DefaultPolicy
 
 - **Admin operations** (`admin.*`) need an **admin credential**: one of kind `clearinghouse_admin` or
-  `tenant_admin`. A permission string on an actor key is not enough.
+  `tenant_admin`, or, for `admin.read` alone, `auditor`. A permission string on an actor key is not enough.
 - **A clearinghouse admin credential** may act on any tenant's records.
 - **A tenant admin credential** (D83, #165) is an admin of its own tenant and of no other. It divides
   its tenant's grant and cannot enlarge it:
@@ -97,13 +114,15 @@ class AccessPolicy(Protocol):
     policy as the resource (`ResourceRef.tenant_id`), and a key command passes the key's kind
     (`ResourceRef.credential_kind`). A write that names no tenant is refused to a tenant admin, so a
     command that forgot to name one fails closed.
-  - In this release a tenant admin credential is an engine key of kind `tenant_admin`. Mapping an
-    identity provider's role to it is ISS-33.
+  - A tenant admin credential is an engine key of kind `tenant_admin`, or an identity provider's token
+    whose role claim says `tenant_admin` ([the role claim](#the-role-claim)), for the tenant the token is
+    in. The policy asks the kind, so both are confined the same way
+    (`tests/unit/test_jwt_role_sweep.py`).
 - **An auditor credential** (D46) only reads: `admin.read`, `discover`, `jobs.read`, `costs.read` and
   `events.read`, across every actor of its own tenant. Its tenant's usage and the clearinghouse's runner
   list are `admin.read` (#166). Every write is `AccessDenied`, and so is any
   record of another tenant. It is for a dashboard or an audit reader that must not move money. An
-  engine key can be issued as `auditor`, and a JWT is one with `LPB_JWT_ADMIN_READ_SCOPE`.
+  engine key can be issued as `auditor`, and a JWT is one when its role claim says so.
 - **Everyone else** needs the operation's permission, and may touch only resources owned by their own
   `(tenant_id, actor_id)`.
 - **Another actor's record** reads as missing (404), never 403, so its existence isn't revealed. A
@@ -129,21 +148,19 @@ Every route on a job or its cost answers the same way (D44, `services/ownership.
 (a tenant, actor or key id, `app`, a filter such as `actor_id`) is stored text: at most 200
 characters and no NUL, as every record keeps it. A longer one, or one holding a NUL, is a 422 when the
 request is parsed, after authentication (401) and before the permission check and any query, as a job id
-that is not a UUID already was. Such a lookup used to answer 404 (an empty 200 for a list filter or the
-catalog, 400 for a key's rotate or revoke), and a NUL was a 500 on PostgreSQL. `tests/structure/test_route_params.py` fails when a
+that is not a UUID is. `tests/structure/test_route_params.py` fails when a
 route declares a plain string path or query parameter. A JSON body that cannot be decoded is a 422 of
 its own, before authentication (see "The order" below).
 
 A time in a query string (`before` on `GET /v1/jobs`, `start` and `end` on `GET /v1/costs/summary`) is
 converted to UTC when the request is parsed. One that UTC cannot hold, because its offset puts it before
-year 1 or after year 9999 (`0001-01-01T00:00:00+14:00`), is a 422 at the same point; it was a 500. The
+year 1 or after year 9999 (`0001-01-01T00:00:00+14:00`), is a 422 at the same point. The
 same test fails when a route declares a plain `datetime` query parameter.
 
 **A query name a route does not declare is a 422 (#158).** Every route the engine registers refuses it,
 `/livez` and `/readyz` included, as every request body refuses a field it does not know (#163 review).
-Such a name used to be ignored: a key list that named its tenant under the name it had before #163
-answered a clearinghouse admin every tenant's keys, and an actor list with `?provisioned=false` the
-allotted actors too ([upgrade note](index.md#upgrading-to-query-names-that-are-refused-158)). The
+Ignored, a misspelled filter would answer more than was asked for: a clearinghouse admin's key list with
+its tenant's name mistyped would hold every tenant's keys. The
 names a route declares are read from the route itself, its handler's parameters and its dependencies',
 under the name each has in a query string (`app` on the catalog and the runner list); they are the query
 parameters of its operation in the [published schema](../generated/openapi.json).
@@ -167,12 +184,13 @@ parameters of its operation in the [published schema](../generated/openapi.json)
 - **A JSON body that cannot be decoded is outside that order.** FastAPI decodes a body sent as JSON
   before it asks for a credential or reads the query. So a request whose JSON is malformed is answered
   422 with one entry, `json_invalid` at `["body", <offset>]`, with any credential or with none: before
-  the 401, and without the unknown query names or anything else the request got wrong. This was so
-  before #158. A client that gets `json_invalid` mends its body and is then answered in the order
-  above. A body sent under another content type, such as `text/plain`, is not decoded at that point,
-  and the credential is asked for first.
+  the 401, and without the unknown query names or anything else the request got wrong. A client that gets `json_invalid` mends its body and is then answered in the order
+  above. A body sent as JSON that is not UTF-8 is answered the same way, before the credential, as a
+  400 problem, `invalid_request`. A body sent
+  under another content type, such as `text/plain`, is not decoded at that point, and the credential is
+  asked for first; its 422 repeats the body as text, each byte that is not UTF-8 as its escape (`\x80`).
 - **Not the engine's routes.** FastAPI's own schema and docs pages (`/openapi.json`, `/docs`, `/redoc`
-  and the docs' sign-in redirect page, which reads a query of its own) answer as before. So does a route
+  and the docs' sign-in redirect page, which reads a query of its own) are not held to it. Nor is a route
   an application adds to the app, with `extend` or on what `create_app` answers: one that reads its
   query freely still does ([extending-the-engine.md](../design-docs/extending-the-engine.md#service-mode)).
 - **On an app of an application's own.** A mount function (`mount_work_routes`, the clearinghouse's)
@@ -192,27 +210,26 @@ engine API keys on and off, with a name it does not declare.
 
 A summary with no `start` starts 30 days before its `end`. An `end` before `0001-01-31T00:00:00Z` has no
 such start, so with no `start` it is a 400 that names `end` (`InvalidRequest` in process), after the
-permission check; it was a 500 (#158). The same `end` with its own `start` is read as before.
+permission check (#158). The same `end` with its own `start` is accepted.
 
 **A 422 repeats the input it refused, as JSON every client reads.** Its body is FastAPI's: `detail` lists
 each refused field with its `loc`, `msg`, `type` and `input`. Two inputs cannot be repeated as they came.
 A lone surrogate is written as the escape it came in as (`"\ud800"`; #113, C26). A `NaN` or an infinity,
 which the engine's JSON reader takes as a number and JSON has no number for, is written as a string of its
 token: `"NaN"`, `"Infinity"` or `"-Infinity"` (#158). `POST /v1/jobs` with
-`{"app":"example/echo","timeout_s":NaN}` answers 422 with `"input":"NaN"`; it was a 500, because the 422
-could not be written. Every other 422 is byte for byte what FastAPI sends.
+`{"app":"example/echo","timeout_s":NaN}` answers 422 with `"input":"NaN"`. Every other 422 is byte for byte what FastAPI sends.
 
 | Route | Permission |
 | --- | --- |
 | `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/result` | `jobs.read`. The result is an async job's stored answer, and goes to the job's own actor only: an admin or an auditor reads another actor's job and gets 404 for its result ([engine.md](engine.md#results-of-an-async-job)) |
-| `GET /v1/jobs` | `jobs.read`. An actor lists its own jobs; an admin or an auditor lists every actor's jobs in its tenant. Newest first, paged with `before` ([job history](engine.md#job-history)) |
+| `GET /v1/jobs` | `jobs.read`. An actor lists its own jobs; an admin or an auditor lists every actor's jobs in its tenant. Newest first, paged by a cursor in the `Link` header; `before` narrows it by time ([job history](engine.md#job-history)) |
 | `POST /v1/jobs/{id}/usage` | `jobs.run` (not `jobs.read`) |
 | `POST /v1/jobs/{id}/cancel` | `jobs.run` (not `jobs.read`): cancels a queued async job. With the default policy the job's owner, a tenant admin of its tenant and a clearinghouse admin may; an auditor may not ([engine.md](engine.md#cancel), ISS-26) |
 | `POST /v1/jobs` (including `mode=async`, which queues the job: [async jobs](engine.md#async-jobs)) | `jobs.run` |
 | `GET /v1/jobs/{id}/cost` | `costs.read` |
 | `GET /v1/costs/projections`, `GET /v1/costs/summary`, `GET /v1/allowance` | `costs.read`. An admin's or an auditor's projections and summary cover every actor in its tenant; summary and allowance take `?actor_id=` to name one |
-| `GET /v1/clearinghouse/tenants/{tenant}/actors`, `GET /v1/clearinghouse/tenants/{tenant}/actors/{actor}/allocation` | `admin.read`. Every known actor of the tenant (`KnownActor`): the allotted ones and the people an identity provider signed in (D48), each with `allotted`, its `allocation` when there is one, `label`, the provider's `name` and when it was first and last seen. Filter by `status` (allocations only), `allotted` and `limit`. A tenant admin or an auditor lists its own tenant; a clearinghouse admin lists any. The single read returns the allocation with its amounts (`AllocationRead`: the record, and `allowance` as the provider reports it, #168). In embedded mode `payments.list_actors` still takes `tenant_id=None`, which is every tenant for a clearinghouse admin and its own for anyone else |
-| `GET /v1/clearinghouse/tenants/{tenant}/grant` | `admin.read` ([payments.md](payments.md#tenants)) |
+| `GET /v1/clearinghouse/actors`, `GET /v1/clearinghouse/actors/{actor}/allocation`, and the same under `/v1/clearinghouse/tenants/{tenant}` for a clearinghouse admin | `admin.read`. Every known actor of the tenant (`KnownActor`): the allotted ones and the people an identity provider signed in (D48), each with `allotted`, its `allocation` when there is one, `label`, the provider's `name` and when it was first and last seen. Filter by `status` (allocations only), `allotted` and `limit`, and page with `cursor`. A tenant admin or an auditor lists its own tenant, at the paths that name none; a clearinghouse admin lists any, at the paths that name it. The single read returns the allocation with its amounts (`AllocationRead`: the record, and `allowance` as the provider reports it, #168). In embedded mode `payments.list_actors` still takes `tenant_id=None`, which is every tenant for a clearinghouse admin and its own for anyone else |
+| `GET /v1/clearinghouse/grant`, and `GET /v1/clearinghouse/tenants/{tenant}/grant` for a clearinghouse admin | `admin.read` ([payments.md](payments.md#tenants)) |
 | `POST /v1/clearinghouse/tenants`, `GET /v1/clearinghouse/tenants`, `POST .../tenants/{tenant}/grant/top-up`, `POST .../tenants/{tenant}/status`, `GET /v1/clearinghouse/wallet` | `admin.tenants`: a clearinghouse admin. With two [listeners](#listeners), on the private one only |
 
 **Every route of a tenant answers the same way (#165):**
@@ -221,14 +238,12 @@ could not be written. Every other 422 is byte for byte what FastAPI sends.
 | --- | --- |
 | No credential, or a bad one | 401 |
 | A kind that may not call the route (an actor on an admin route, an auditor on a write, a tenant admin on `admin.tenants`) | 403 |
-| A tenant credential at a path that names a tenant, another tenant's or its own (since 19 November 2026); a clearinghouse admin at a tenant's own routes, which name none | 403, before any store lookup or provider call |
-| A record that does not exist (no such actor, key or grant), or another tenant's named by its id at a tenant's own routes | 404 (400 for a key's rotate or revoke, as before) |
+| A tenant credential at a path that names a tenant, another tenant's or its own; a clearinghouse admin at a tenant's own routes, which name none | 403, before any store lookup or provider call |
+| A record that does not exist (no such actor, key or grant), or another tenant's named by its id at a tenant's own routes | 404 (400 for a key's rotate or revoke) |
 | No allocation, or an empty one, when a job needs it | 402 |
 
 `tests/unit/test_admin_route_sweep.py` and `tests/unit/test_tenant_from_credential.py` read the routes
-from the app, so a route added later that names a tenant is held to the third row. Until 19 November
-2026 the third row was "another tenant's id in the path", the policy's refusal; a tenant credential
-can no longer name a tenant in a path at all.
+from the app, so a route added later that names a tenant is held to the third row.
 
 `GET /v1/jobs/{id}/result` and `POST /v1/jobs/{id}/cancel` say what they say of a job (409 while it
 has not ended, 410 for a result the engine does not hold) only to a caller the two checks let
@@ -241,6 +256,14 @@ the job's record and not its result. This one rule is the engine's and not the p
 you supply cannot hand a result's bytes to anybody but the owner
 ([engine.md](engine.md#results-of-an-async-job)). The cancel has no such rule: it answers whoever the
 policy lets run the job.
+
+**Using a session is its owner's alone**, by the same kind of rule. A request or a WebSocket through a
+session's proxy (`sessions.forward`, `sessions.connect`) reaches the app only for the actor the session
+belongs to, in its tenant. Everybody else gets the 404 of the second check: an admin would read and write
+another person's live traffic, on that person's allowance. A tenant admin, in its own tenant, and a
+clearinghouse admin still read the session and close it; an auditor reads it. Until 15 December 2026 the
+default policy let both admins through the proxy
+([engine.md](engine.md#persistent-sessions)).
 
 Enterprises replace the policy for teams, organization admins or RBAC by implementing `AccessPolicy`.
 
@@ -275,7 +298,7 @@ The tenant is resolved where the route authenticates (`http/clearinghouse.py`), 
 asked, and both forms call the same service with it.
 
 **One listener is the default.** Without `LPB_HTTP_PRIVATE_PORT` the engine serves one listener, on
-`LPB_HTTP_HOST` and `LPB_HTTP_PORT`, with every route, as before #167, and both forms of a tenant's routes,
+`LPB_HTTP_HOST` and `LPB_HTTP_PORT`, with every route, and both forms of a tenant's routes,
 each to its own kinds. Self-hosted payments runs this way, and its clearinghouse admin key does
 everything it did, at the paths that name a tenant.
 
@@ -313,8 +336,8 @@ in one process:
 - **The credential rule is a property of the listener, not of each route.** It is applied where every
   route authenticates (`http/auth.py`), by kind, after the credential is verified. A route added later
   is covered with no check of its own, and so is a route an extension adds with `actor_dependency`
-  ([extending the engine](../design-docs/extending-the-engine.md#service-mode)). A JWT with the admin
-  scope is a clearinghouse admin credential and is treated as one.
+  ([extending the engine](../design-docs/extending-the-engine.md#service-mode)). A JWT whose role
+  claim says `clearinghouse_admin` is a clearinghouse admin credential and is treated as one.
 - **Which group is served by which role and on which listener is one table,** `ROUTE_GROUPS` in
   `http/listeners.py`: each group of routes with its half and which of two listeners serves it
   (`served_on`: `every`, `public` or `private`). A group of routes that is not in it fails a test
@@ -358,7 +381,7 @@ in one process:
 
 An engine in its `clearinghouse` role requires the private listener (#169); in its other two roles it
 is a deployment's choice. In embedded mode there is no listener: the enterprise app builds the
-`ActorContext` and the policy applies as before.
+`ActorContext` and the policy applies in the same way.
 
 ## Modes
 
@@ -367,10 +390,10 @@ enterprise identity provider's concern.
 
 | Mode | Where it lives | Status |
 | --- | --- | --- |
-| Engine API key (`lpk_…`, hashed at rest, scoped, revocable) | `ApiKeyAuthenticator` | **Implemented**, on by default. `EngineSupply(api_keys=None)` turns keys off: `engine.keys` is `None`, the `/v1/keys` routes are absent and OpenAPI declares no bearer scheme |
+| Engine API key (`lpk_…`, hashed at rest, scoped, revocable) | `ApiKeyAuthenticator` | **Implemented**, on by default. `EngineSupply(api_keys=None)` turns keys off: `engine.keys` is `None`, and the `/keys` routes of both sets (`/v1/keys`, `/v1/clearinghouse/keys`, `/v1/clearinghouse/tenants/{tenant_id}/keys`) are absent. OpenAPI then declares no bearer scheme unless JWT is on |
 | JWT bearer: `iss`, `aud`, `exp`, resource (RFC 8707) via JWKS; claim mapping in config | `JwtBearerAuthenticator` | **Implemented** (D45): `LPB_AUTH=jwt` or `jwt,api_keys`. See [JWT bearer](#jwt-bearer) |
 | MCP OAuth (PKCE public clients) | Enterprise authorization server issues; engine verifies with JWT bearer and publishes RFC 9728 protected-resource metadata | Implemented with MCP (ISS-30): with `LPB_MCP_RESOURCE`, the metadata at `/.well-known/oauth-protected-resource{LPB_MCP_PATH}`, `resource_metadata` on MCP's 401, and the MCP endpoint takes only tokens for that resource ([mcp.md](mcp.md#authentication)) |
-| Trusted backend (see [service mode](#service-mode)) | `ServiceCredentialAuthenticator` | Defined, M4 |
+| Trusted backend (see [service mode](#service-mode)) | `ServiceCredentialAuthenticator` | Defined, not built: moved to M5 (D76, T7). A `service` key with `actors.assert` can be issued, and nothing reads `Livepeer-Actor` yet |
 | CIMD and client catalog, device flow, token exchange | Enterprise authorization server or client (appendix) | Not engine work |
 | HTTP Basic for end users | An enterprise-supplied `Authenticator` | Example only |
 | Local gateway (payment key leaves the server) | Per-device allocations | Out of scope |
@@ -398,19 +421,12 @@ mode, with no code:
 
 **Startup refuses risky settings (D47):**
 - an `http` issuer or key URL without the development override;
-- an `LPB_JWT_ADMIN_SCOPE` that ordinary tokens carry: an operation name (`jobs.run`, ...) or a standard
-  OpenID scope (`openid`, `profile`, `email`, `address`, `phone`, `offline_access`), whether written bare or
-  with `LPB_JWT_SCOPE_PREFIX` (`api:jobs.run` with the prefix `api:`, D49). The admin scope makes an
-  engine-wide admin that skips permission and ownership checks in every tenant, so it must be a scope
-  the provider issues to operators alone;
-  - **This check is a denylist.** It catches the scopes every provider puts on ordinary tokens, not ones
-    a provider invents. Choosing a scope that only operators are ever issued stays the operator's
-    responsibility. A dedicated namespace or a separate admin claim would remove that reliance (a
-    follow-up, not built: [#58](https://github.com/NE-Build-Track/livepeer-builder-core/issues/58), T19);
-- an `LPB_JWT_ADMIN_READ_SCOPE` that ordinary tokens carry (bare or prefixed, D49), or that equals the admin scope (D46): the read
-  scope marks a read-only admin across the tenant, so it too must be issued to operators and dashboards
-  alone;
-- an empty `LPB_JWT_TOKEN_TYPES`.
+- `LPB_JWT_ADMIN_SCOPE` or `LPB_JWT_ADMIN_READ_SCOPE`, when `jwt` is in `LPB_AUTH`: no scope makes a token
+  an admin's, only [the role claim](#the-role-claim) does;
+- an empty `LPB_JWT_TOKEN_TYPES`;
+- `jwt` in `LPB_AUTH` with `LPB_ROLE=clearinghouse` (D85 point 2). Whoever runs the identity provider could
+  otherwise make themselves an admin of every tenant and its funding. People sign in at their enterprise's
+  own engine. An authenticator supplied in code is the deployment's own choice, and is not judged here.
 
 **Verification** (`JwtBearerAuthenticator`, `adapters/jwt.py`):
 - **Algorithms:** only `LPB_JWT_ALGORITHMS`, which takes asymmetric algorithms only (`RS256,ES256` by
@@ -472,20 +488,50 @@ mode, with no code:
 | The credential | Answer |
 | --- | --- |
 | Not a JWT (an `lpk_` key, Basic, garbage), or a JWT from another issuer | `None`: the next authenticator gets a turn. A payload that cannot be read, a deeply nested one that makes JSON parsing raise `RecursionError` included, names no issuer (#113, C22) |
-| From this issuer, failing a check | `NotAuthenticated` (401), with the reason: expired, not yet valid, audience, signature, algorithm, token type, lifetime, unknown key, a key the algorithm cannot use or one that is too short, missing claim, or a header PyJWT refuses (an unknown `crit`, a `kid` that is not text) or that cannot be read, a deeply nested one included (`RecursionError`, #113, C22). The issuer is read from the payload before the header, so a bad header cannot make this issuer's token look like another's |
+| From this issuer, failing a check | `NotAuthenticated` (401), with the reason: expired, not yet valid, audience, signature, algorithm, token type, lifetime, a role the engine does not know, unknown key, a key the algorithm cannot use or one that is too short, missing claim, or a header PyJWT refuses (an unknown `crit`, a `kid` that is not text) or that cannot be read, a deeply nested one included (`RecursionError`, #113, C22). The issuer is read from the payload before the header, so a bad header cannot make this issuer's token look like another's |
 | The provider's keys cannot be read, or its discovery document names another issuer | `IdentityUnavailable` (a `ProviderUnavailable`, 503, code `identity_unavailable`) with a fixed message, because no token can be checked. `category` is `access` and `recovery` is `retry`. The details are logged |
 
 **Claims become an `ActorContext`:**
 
 | Field | From |
 | --- | --- |
-| `actor_id` | `LPB_JWT_ACTOR_CLAIM` (`sub`). Keep the default: `sub` is the provider's immutable subject, while a username can be renamed or reused, and the engine keys money and history on `actor_id`. A readable name is the actor's `label`, given at allotment (D46). At most 200 characters, as every record stores it: a longer claim is a 401, never cut |
-| `tenant_id` | `LPB_JWT_TENANT_CLAIM`, the claim that names it, or `LPB_JWT_TENANT_ID`, the one tenant every token is in (at most 200 characters: a longer one fails at startup). Exactly one is set: neither has a default, and with neither or both the engine refuses to start (#163 review). A claim over 200 characters is a 401 |
+| `actor_id` | `LPB_JWT_ACTOR_CLAIM` (`sub`). Keep the default: `sub` is the provider's immutable subject, while a username can be renamed or reused, and the engine keys money and history on `actor_id`. A readable name is the actor's `label`, given at allotment (D46). At most 200 characters and no NUL, as every record stores it: a longer claim, or one holding a NUL, is a 401, never cut, before anything is written |
+| `tenant_id` | `LPB_JWT_TENANT_CLAIM`, the claim that names it, or `LPB_JWT_TENANT_ID`, the one tenant every token is in (at most 200 characters: a longer one fails at startup). Exactly one is set: neither has a default, and with neither or both the engine refuses to start (#163 review). A claim over 200 characters, or holding a NUL, is a 401 |
 | `permissions` | The scopes in `LPB_JWT_SCOPE_CLAIM` (`scope`, a space-separated string, or a list such as `scp`) that name an operation after `LPB_JWT_SCOPE_PREFIX` is removed: `discover`, `jobs.run`, `jobs.read`, `costs.read`, `events.read`. Never `actors.assert` (the trusted backend's) and never `admin.*` |
-| `credential_kind` | `clearinghouse_admin` when the token carries `LPB_JWT_ADMIN_SCOPE`; otherwise `auditor` when it carries `LPB_JWT_ADMIN_READ_SCOPE` (a dashboard's service account); otherwise `actor` |
+| `credential_kind` | `LPB_JWT_ROLE_CLAIM`, the claim that names the role: `clearinghouse_admin`, `tenant_admin` or `auditor`. With no such claim in the token, or no such setting, `actor` ([the role claim](#the-role-claim)) |
 | `auth` | `AuthProvenance(method="jwt", issuer, credential_id=jti)`. The token itself is never kept or logged |
 | `display_name` | `LPB_JWT_NAME_CLAIM` (`preferred_username`), when it is text. Only for the operator's actor list (D48): never an identity, never copied onto records |
 | `attributes` | `LPB_JWT_ATTRIBUTE_CLAIMS`, `name=claim` pairs such as `client_id=azp,external_user_id=sub,billing_subject=billing_subject_key`: each claim the token carries as text of at most 200 characters, under its name. Any other is left out, never cut. Copied onto each job the actor creates (`Job.attributes`) and onto its [job events](engine.md#job-events). Labels for billing, never an identity and never a permission: put no secret in a claim named here |
+
+### The role claim
+
+Admin by token comes from one claim and never from a scope (D77 point 4, ISS-33). `LPB_JWT_ROLE_CLAIM`
+names it. It is a claim at the top level of the token, read by its exact name.
+
+It must be a claim of its own. The engine does not start when it is `scope` or `scp`, or the claim that
+`LPB_JWT_SCOPE_CLAIM`, `LPB_JWT_ACTOR_CLAIM`, `LPB_JWT_TENANT_CLAIM` or `LPB_JWT_NAME_CLAIM` names, and
+`JwtSettings` refuses the same, and takes `role_claim` and the fields after it by keyword only. Otherwise a token whose one scope is `clearinghouse_admin` would be an admin's.
+
+| The token | The credential |
+| --- | --- |
+| The claim says `clearinghouse_admin` | An admin of every tenant of this engine |
+| The claim says `tenant_admin` | An admin of the token's own tenant |
+| The claim says `auditor` | A reader of the token's own tenant, for example a dashboard's service account |
+| No such claim | An ordinary actor, with the permissions its scopes name |
+| The claim says anything else | **Refused, 401.** An unknown word, `actor`, another case, an empty text, `null`, and a list, even of one role. The answer names the claim and the three roles, and does not repeat the value |
+
+- **With the setting unset no token is an admin's,** whatever claims it carries. An engine that takes only
+  tokens (`LPB_AUTH=jwt`) then has no admin at all.
+- **A role the engine does not know is never read as "no role".** The provider said something about this
+  person that the engine cannot read. Taking the token as an ordinary actor's would hide the mistake, and
+  would register an operator as an actor (D48).
+- **A credential carries one kind.** The provider decides which role wins for a person who holds two.
+- **The scopes still give `permissions`,** which the built-in policy does not ask of the three admin kinds.
+- **Only the provider's administrators may set the claim.** The engine trusts what the token says. Do not
+  map it from a profile field a user can edit, or from a scope a client can ask for.
+- **A provider that sends its roles as a list** (a Keycloak realm role mapper, Entra's `roles`) needs a
+  claim of its own for this one. In Keycloak, that is a hardcoded claim mapper in a client scope that only
+  the operator's realm role may hold.
 
 **Registration on first sign-in (D48).** An actor is the provider's `sub`, which an operator cannot
 guess. So the first time a builder's token reaches the engine, the engine records that actor in
@@ -524,6 +570,42 @@ An enterprise backend calls the deployed engine on behalf of many users in one o
   unchecked request field. Service credentials are never issued to browsers.
 
 Both are generic: no enterprise logic lives in the engine.
+
+### The two clients of mode A
+
+A client gets its token from the enterprise's authorization server in one of two shapes (#51). Both end
+with the same kind of access token, and the engine cannot tell which grant produced it.
+
+| | Public client | Confidential client |
+| --- | --- | --- |
+| Examples | A single-page app, a native app, a CLI, an MCP host | An enterprise backend, a backend-for-frontend included |
+| Client authentication at the token endpoint | None: it cannot keep a secret | `client_secret_basic` or `private_key_jwt` |
+| Grant for a person | Authorization code with PKCE `S256` | The same, PKCE included |
+| Grant without a person | Not available | `client_credentials` |
+| `resource` it asks for (RFC 8707) | A value of `LPB_JWT_AUDIENCE`; for an MCP host, `LPB_MCP_RESOURCE` | A value of `LPB_JWT_AUDIENCE` |
+| Who holds the access token | The client, in memory | The backend. The browser never has it |
+| The role claim | Do not issue it | Only to an operator's backend, and to an auditor's |
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Client as Client (public or confidential)
+    participant AS as Authorization server
+    participant Engine as builder-core
+    User->>Client: Open the app
+    Client-->>AS: GET /authorize (PKCE S256, scope, resource), through the browser
+    User-->>AS: Sign in
+    AS-->>Client: Redirect with a code
+    Client->>AS: POST /token (code, verifier, and the client's secret if it has one)
+    AS->>Client: Access token
+    Client->>Engine: The request, with the token as its bearer
+    Engine->>AS: Metadata and signing keys, cached
+    Engine->>Client: The answer, or 401, 403, 503
+```
+
+A client without a person skips to `POST /token` with `grant_type=client_credentials`. Sign-in, consent,
+PKCE and client authentication are the authorization server's: the engine has no authorize or token
+endpoint. What it checks on every token is in [JWT bearer](#jwt-bearer).
 
 ## Boundaries
 
@@ -598,7 +680,8 @@ the tenant taken from the credential or the path:
   400 for a rotate or revoke, as for a key that never existed.
 
 Under `/v1/keys`, where no path names a tenant, a tenant admin is confined the same way: it lists its
-own tenant's keys, a body that names another tenant (or leaves the default, `default`) is 403, another
+own tenant's keys, a body that names another tenant is 403 (over REST `tenant_id` is required; in process
+`keys.issue` defaults it to `default`, which is 403 too unless that is its tenant), another
 tenant's key is missing, and an admin key is 403. A tenant admin key is bound to its tenant when it is
 issued, and rotation carries the tenant over: nothing moves a key to another tenant.
 

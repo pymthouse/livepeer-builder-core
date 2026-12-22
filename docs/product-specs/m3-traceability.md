@@ -20,7 +20,8 @@ fails when a cited test does not exist, so a rename fails CI until this file fol
 
 **Evidence** is `fixture` for every level but L, and `live` for L. **Ticket** is ISS-23 for its own
 checks, or the guide that owns the row: ISS-11/14 (repeat-safe commands, D57), ISS-12 (payment
-failures, D58). Funded paid-job proof is ISS-25; broader recovery is ISS-35.
+failures, D58). Funded paid-job proof is ISS-25; broader recovery is ISS-35
+([m4-traceability.md](m4-traceability.md)).
 
 ## Cross-actor access
 
@@ -105,7 +106,7 @@ failures, D58). Funded paid-job proof is ISS-25; broader recovery is ISS-35.
 | A missing permission is 403 before any lookup, on every job and cost route | `tests/unit/test_ownership.py::test_a_missing_permission_is_403_before_any_lookup`, `tests/unit/test_ownership.py::test_a_missing_permission_is_403_on_the_list_routes` | U | fixture | ISS-23 |
 | A usage report needs `jobs.run`, not `jobs.read` | `tests/unit/test_ownership.py::test_a_usage_report_needs_jobs_run_and_not_jobs_read` | U | fixture | ISS-23 |
 | Unknown credentials fall through; invalid ones stop; request fields never establish identity | `tests/unit/test_access.py::test_unrecognized_credentials_fall_through_but_invalid_ones_stop`, `tests/unit/test_access.py::test_request_fields_cannot_establish_identity` | U | fixture | ISS-23 |
-| JWT: only the admin scope makes an admin; `actors.assert` and unknown scopes are never granted | `tests/unit/test_jwt.py::test_only_the_admin_scope_makes_an_admin`, `tests/unit/test_jwt.py::test_actors_assert_and_unknown_scopes_are_never_granted` | U | fixture | ISS-23 |
+| JWT: only the role claim makes an admin, and no scope does (D77; an admin scope did in M3); `actors.assert` and unknown scopes are never granted | `tests/unit/test_jwt.py::test_the_role_claim_names_the_kind_of_credential`, `tests/unit/test_jwt.py::test_no_scope_makes_an_admin`, `tests/unit/test_jwt.py::test_actors_assert_and_unknown_scopes_are_never_granted` | U | fixture | ISS-23 |
 | An unauthenticated request gets a challenge | `tests/unit/test_http.py::test_unauthenticated_requests_get_a_challenge` | H | fixture | ISS-23 |
 | `FakeEngine` denies the same | `tests/unit/test_fake_engine_contract.py::test_a_missing_permission_is_access_denied_before_any_lookup` | U | fixture | ISS-23 |
 | The signer's refusal is told apart: not authorized 403, allowance exhausted 402, signer unavailable 503 | `tests/unit/test_payment_failures.py::test_a_signer_refusal_says_why_is_unpaid_and_does_not_fail_over`, `tests/unit/test_payment_failures_http.py::test_each_payment_reason_has_its_own_status` | U, H | fixture | ISS-12 |
@@ -119,20 +120,20 @@ failures, D58). Funded paid-job proof is ISS-25; broader recovery is ISS-35.
 | --- | --- | --- | --- | --- |
 | Every cost class, and only applied rows count | `tests/unit/test_costs.py::test_classification_covers_every_class` | U | fixture | ISS-23 |
 | A row seen again is never applied twice; a new row on the job marks it `corrected` | `tests/unit/test_costs.py::test_sync_attributes_by_payment_session_and_marks_corrections` | U | fixture | ISS-23 |
-| Rows that arrive before the attempt match on the next sync | `tests/unit/test_costs.py::test_rows_that_arrive_before_the_attempt_match_on_the_next_sync` | U | fixture | ISS-23 |
-| A manifest shared by two sessions is uncertain and its rows unattributed | `tests/unit/test_costs.py::test_a_manifest_shared_by_two_sessions_is_uncertain_and_unattributed` | U | fixture | ISS-23 |
+| A charge that arrives before the job paid is the job's, as soon as the payment has its id | `tests/unit/test_costs.py::test_a_charge_that_arrives_before_the_job_paid_is_the_job_s` | U | fixture | ISS-23 |
+| Two jobs under one manifest each have their own cost, by their payment sessions (D88), and a charge of a session no job paid is unattributed | `tests/unit/test_costs.py::test_two_jobs_under_one_manifest_each_have_their_own_cost` | U | fixture | ISS-23 |
 | A rejected cursor restarts from the beginning without double counting; a second rejection is raised | `tests/unit/test_costs.py::test_cursor_mismatch_restarts_from_the_beginning`, `tests/unit/test_service_edges.py::test_a_second_cursor_rejection_is_raised` | U | fixture | ISS-23 |
 | A row committed while a sync classifies the job is never lost | `tests/unit/test_costs.py::test_a_row_committed_while_a_sync_classifies_the_job_is_never_lost` | U | fixture | ISS-23 |
 | Usage rows, the cursor and attribution round-trip on both stores | `tests/store/test_contract.py::test_usage_rows_cursor_projection_and_attribution` | S | fixture | ISS-23 |
 | Late evidence never reopens a finished attempt, and puts an ended job's projection out of date | `tests/store/test_contract.py::test_a_late_evidence_report_never_reopens_a_finished_attempt`, `tests/store/test_contract.py::test_a_late_evidence_report_on_an_ended_job_puts_its_projection_out_of_date` | S | fixture | ISS-23 |
-| A refused manifest is never matched or billed | `tests/store/test_contract.py::test_a_refused_intent_is_never_matched`, `tests/store/test_contract.py::test_a_refusal_that_lands_during_matching_is_never_billed` | S | fixture | ISS-23 |
+| A refused manifest is never matched or billed | `tests/unit/test_signing_intent.py::test_a_refused_manifest_is_stored_unpaid_and_never_billed`, `tests/unit/test_signing_intent.py::test_an_expired_manifest_is_stored_unpaid_and_never_billed` | N | fixture | ISS-23 |
 | An expired manifest is stored unpaid and never billed | `tests/unit/test_signing_intent.py::test_an_expired_manifest_is_stored_unpaid_and_never_billed` | N | fixture | ISS-23 |
 | Fees add up however rows are split; every attributed charge counts exactly once | `tests/unit/test_properties.py::test_fees_add_up_however_the_rows_are_split`, `tests/unit/test_properties.py::test_every_attributed_charge_is_counted_exactly_once` | P | fixture | ISS-23 |
 | Measured usage is reported once, by the owner | `tests/unit/test_jobs.py::test_usage_is_reported_once_by_the_owner` | U | fixture | ISS-23 |
 | Rows Batteries marks `duplicate` or `ignored` are never counted, on the job or as unattributed | `tests/unit/test_cost_observations.py::test_rows_batteries_marks_duplicate_or_ignored_are_never_counted` | U | fixture | ISS-23 |
 | A row id delivered again with another fee is ignored and logged (`costs.usage_redelivered`), never a correction (Q2) | `tests/unit/test_cost_observations.py::test_a_redelivered_row_with_another_fee_is_ignored_and_logged` | U | fixture | ISS-23 |
 | The same, when a new row id comes twice on one page: the first copy is stored, the second logged | `tests/unit/test_cost_observations.py::test_a_row_id_twice_on_one_page_with_another_fee_keeps_the_first_and_is_logged` | U | fixture | ISS-23 |
-| A late row for a job retention purged stays unattributed, and reconciliation still balances | `tests/unit/test_cost_observations.py::test_a_late_row_for_a_job_retention_purged_stays_unattributed` | U | fixture | ISS-23 |
+| A late row for a job retention purged is counted as purged, not as unattributed, and reconciliation still balances | `tests/unit/test_cost_observations.py::test_a_late_row_for_a_job_retention_purged_is_that_purged_job_s` | U | fixture | ISS-23 |
 | On a live stack: three syncs and an engine restart change no total, and reconciliation stays balanced | [M3 live suite](../references/evidence/2026-10-30-m3-live-suite.md), run G | L | live | ISS-23 |
 | On a live stack: with Batteries down a paid job stays succeeded, its cost `pending`, and `/readyz` names the sync error; it settles once Batteries is back | [M3 live suite](../references/evidence/2026-10-30-m3-live-suite.md), run F | L | live | ISS-23 |
 | On a live stack: a long stream's cost is `pending` mid-stream and settles with several rows; after an engine restart mid-stream the job is `interrupted`, `uncertain`, and its cost still settles | [M3 live suite](../references/evidence/2026-10-30-m3-live-suite.md), run E | L | live | ISS-23 |

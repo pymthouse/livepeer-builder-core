@@ -3,8 +3,7 @@
 - EncryptedDbSecretStore: Fernet-encrypted rows in the engine database, where payment keys are kept.
 - RoutingSecretStore: the engine's default, which is that store when ``LPB_SECRET_KEY`` is set.
 
-No secret is read from settings: the shared payment key was the only one, and it went with the
-``per_application`` mode (D82).
+No secret is read from settings: every actor has a payment key of its own (D82).
 """
 
 import secrets as _random
@@ -12,7 +11,7 @@ import secrets as _random
 from cryptography.fernet import Fernet, InvalidToken
 
 from livepeer_builder.contracts import SecretRef
-from livepeer_builder.errors import InvalidRequest, NotFound
+from livepeer_builder.errors import EngineError, InvalidRequest, NotFound
 from livepeer_builder.protocols import Clock, SecretRepo
 
 DB_PREFIX = "db:"
@@ -42,8 +41,8 @@ class EncryptedDbSecretStore:
             raise NotFound("unknown secret reference")
         try:
             return self._fernet.decrypt(ciphertext.encode()).decode()
-        except InvalidToken as exc:
-            raise InvalidRequest("secret could not be decrypted with the configured key") from exc
+        except InvalidToken as exc:  # the operator's setting, not the caller's request: a logged 500 (A9)
+            raise EngineError("a stored secret could not be decrypted with LPB_SECRET_KEY") from exc
 
     async def delete(self, ref: SecretRef) -> None:
         await self._repo.delete_secret(ref.ref)
@@ -68,7 +67,7 @@ class RoutingSecretStore:
 
     async def get(self, ref: SecretRef) -> str:
         if self._database is None:
-            raise InvalidRequest("reading stored secrets needs LPB_SECRET_KEY")
+            raise EngineError("reading stored secrets needs LPB_SECRET_KEY")  # the operator's, as above
         return await self._database.get(ref)
 
     async def delete(self, ref: SecretRef) -> None:

@@ -39,10 +39,11 @@ async def render_openapi(role: PublishedRole = "both") -> str:
     from livepeer_builder.runtime.assembly import EngineSupply
     from livepeer_builder.testing import FakeAllocationManager, FakeUsageSource, MemorySecretStore
 
-    # Every optional capability on (API keys by default; the tenant desk needs a grants manager),
-    # so the committed spec documents the whole API. A deployment without one lacks those routes.
+    # Every optional capability on (API keys by default; the tenant desk needs a grants manager, a
+    # tenant's usage a usage source that reads one tenant's), so the committed spec documents the whole
+    # API. A deployment without one lacks those routes.
     values: dict[str, Any] = {}
-    supply = EngineSupply(grants_manager=FakeAllocationManager())
+    supply = EngineSupply(grants_manager=FakeAllocationManager(), usage_source=FakeUsageSource())
     standalone = delivers_allocation_keys(role)
     if role == "work":  # a clearinghouse's tenant: its allotment and allowance reach the clearinghouse
         values = dict(_WORK_ROLE)
@@ -135,7 +136,7 @@ def render_db_schema() -> str:
 _LOGICAL_LINKS = (
     ('lpb_actors ||--o{ lpb_jobs : "owns (tenant_id, actor_id)"'),
     ('lpb_actors ||--o| lpb_secrets : "secret_ref"'),
-    ('lpb_payment_sessions }o--o| lpb_usage_rows : "matched payment_session_id"'),
+    ('lpb_payment_sessions }o--o| lpb_usage_rows : "payment_session_id"'),
     ('lpb_actors ||--o{ lpb_usage_rows : "allocation_id"'),
 )
 
@@ -164,6 +165,6 @@ def render_er_diagram() -> list[str]:
         "```",
         "",
         "Solid lines are foreign keys. `lpb_actors` and `lpb_usage_rows` links are logical joins used by",
-        "the cost service (a matched `payment_session_id` joins a session-log entry to usage).",
+        "the cost service (a charge belongs to the payment session whose id it carries).",
     ]
     return lines

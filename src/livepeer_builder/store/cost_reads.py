@@ -1,14 +1,13 @@
 """Cost reads on one connection, and the snapshot that keeps several of them consistent.
 
 A cost read makes several queries: projections, the jobs none covers, their usage rows and, for
-reconciliation, the rows no job claims. Cost sync can commit between any two of them (it matches rows
-and stores projections), and a read that mixed states could count a row nowhere (#43 review).
+reconciliation, the rows no job claims. Cost sync can commit between any two of them (it stores rows
+and projections), and a read that mixed states could count a row nowhere (#43 review).
 Sync bumps a job's evidence version in the transaction that changes its evidence, and these reads skip
 a projection computed from an older version, so even a state between two of sync's commits, or after
 a concurrent sync saved an older classification, counts every row once.
 ``SqlCostSnapshot`` runs every query on one connection inside one transaction that sees a single state:
-``REPEATABLE READ`` on PostgreSQL, a read transaction on a SQLite file (WAL). In-memory SQLite has one
-connection for everything, so it reads plainly.
+``REPEATABLE READ`` on PostgreSQL, a read transaction on SQLite.
 """
 
 import contextlib
@@ -16,13 +15,14 @@ from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import exists, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
-from sqlalchemy.pool import StaticPool
 
-from livepeer_builder.contracts import Job, JobCost, UsageRow
+from livepeer_builder.contracts import Fees, Job, JobCost, UsageRow
+from livepeer_builder.store import purged
 from livepeer_builder.store import schema as t
-from livepeer_builder.store.matching import in_window, jobs_not_covered, projection_current
+from livepeer_builder.store.charges import attributed
+from livepeer_builder.store.evidence import in_window, jobs_not_covered, projection_current
 from livepeer_builder.store.paging import after_job, newest_first
 from livepeer_builder.store.pending_costs import read_pending
 from livepeer_builder.store.rows import chunks, load_jobs, projection, usage_row
@@ -30,17 +30,22 @@ from livepeer_builder.store.rows import chunks, load_jobs, projection, usage_row
 
 @contextlib.asynccontextmanager
 async def snapshot(engine: AsyncEngine) -> AsyncIterator["SqlCostSnapshot"]:
+    async with consistent_reads(engine) as conn:
+        yield SqlCostSnapshot(conn)
+
+
+@contextlib.asynccontextmanager
+async def consistent_reads(engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
+    """A connection whose every read sees the same moment of the database."""
     async with engine.connect() as conn:
         if conn.dialect.name == "postgresql":
             conn = await conn.execution_options(isolation_level="REPEATABLE READ")
             async with conn.begin():
-                yield SqlCostSnapshot(conn)
-        elif isinstance(engine.sync_engine.pool, StaticPool):
-            yield SqlCostSnapshot(conn)  # in-memory: one shared connection, no separate snapshot
+                yield conn
         else:
             await conn.exec_driver_sql("BEGIN")  # the snapshot is taken at the first read
             try:
-                yield SqlCostSnapshot(conn)
+                yield conn
             finally:
                 await conn.exec_driver_sql("ROLLBACK")  # read only
 
@@ -129,6 +134,9 @@ class SqlCostSnapshot:
     async def unattributed_usage(self, allocation_id: str) -> list[UsageRow]:
         return await unattributed_usage(self._conn, allocation_id)
 
+    async def purged_fees(self, allocation_id: str) -> Fees:
+        return await purged.purged_fees(self._conn, allocation_id)
+
 
 async def get_projection(conn: AsyncConnection, job_id: UUID, *, fresh: bool = False) -> JobCost | None:
     """The stored projection. ``fresh`` leaves out one computed from older evidence than the job's."""
@@ -150,11 +158,12 @@ async def usage_for_payment_sessions(
 
 
 async def unattributed_usage(conn: AsyncConnection, allocation_id: str) -> list[UsageRow]:
-    attributed = exists().where(
-        t.payment_sessions.c.payment_session_id == t.usage_rows.c.payment_session_id,
-        t.payment_sessions.c.match_status == "matched",
-    )
+    """Applied rows no job claims, kept or purged (``store/purged.py`` says where each row is counted)."""
     query = select(t.usage_rows).where(
-        t.usage_rows.c.allocation_id == allocation_id, t.usage_rows.c.status == "applied", ~attributed
+        t.usage_rows.c.allocation_id == allocation_id,
+        t.usage_rows.c.status == "applied",
+        ~attributed(),
+        ~purged.counted(),
+        ~purged.of_purged_job(),
     )
     return [usage_row(row) for row in (await conn.execute(query)).mappings()]

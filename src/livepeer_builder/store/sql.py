@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 from weakref import WeakValueDictionary
@@ -13,32 +14,37 @@ from weakref import WeakValueDictionary
 from sqlalchemy import delete, event, func, insert, select, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 
 from livepeer_builder.contracts import (
     ActorAllocation,
     Job,
-    JobCost,
     SeenActor,
     SetAsideUsage,
     SyncCheckpoint,
     UsageRow,
 )
-from livepeer_builder.store import actors, cost_reads, usage_events
+from livepeer_builder.contracts.costs import storable_content
+from livepeer_builder.errors import InvalidRequest
+from livepeer_builder.store import actors, cost_reads
 from livepeer_builder.store import schema as t
+from livepeer_builder.store.charges import settle_waited
+from livepeer_builder.store.event_log import SqlEvents
+from livepeer_builder.store.evidence import (
+    bump_evidence_on_new_rows,
+    costs_to_work_out,
+    lock_books,
+    open_costs_ended_after,
+    reopen_missed,
+)
 from livepeer_builder.store.job_queue import SqlJobQueue
 from livepeer_builder.store.jobs import SqlJobs
 from livepeer_builder.store.keys import SqlKeys
 from livepeer_builder.store.maintenance import SqlMaintenance
-from livepeer_builder.store.matching import (
-    bump_evidence,
-    bump_evidence_on_new_rows,
-    jobs_needing_projection,
-    match_payment_sessions,
-)
 from livepeer_builder.store.migrate import upgrade
 from livepeer_builder.store.operations import SqlOperations
 from livepeer_builder.store.pending_costs import SqlPendingCosts
+from livepeer_builder.store.projections import SqlProjections
 from livepeer_builder.store.rows import chunks, insert_once, load_jobs
 from livepeer_builder.store.served_tenants import SqlServedTenants
 from livepeer_builder.store.sessions import SqlSessions
@@ -47,20 +53,29 @@ from livepeer_builder.store.usage_events import SqlUsageEvents
 _LOG = logging.getLogger(__name__)
 
 
-def create_engine(url: str) -> AsyncEngine:
-    """An async engine with the pragmas SQLite needs (WAL, foreign keys, busy timeout)."""
+def create_engine(url: str, *, read_only: bool = False) -> AsyncEngine:
+    """An async engine with the pragmas SQLite needs (WAL, foreign keys, busy timeout). ``read_only`` is for a
+    report on a database that may belong to a stopped engine: on SQLite it changes nothing of the file, not
+    its journal mode either (``PRAGMA journal_mode=WAL`` is kept in the file), and creates none."""
     parsed = make_url(url)
     if parsed.get_backend_name() != "sqlite":
         return create_async_engine(url, pool_pre_ping=True)
     memory = parsed.database in (None, "", ":memory:")
-    engine = create_async_engine(url, poolclass=StaticPool if memory else None)
+    if read_only and not memory and not Path(str(parsed.database)).is_file():
+        raise InvalidRequest(f"there is no database at {parsed.database}")
+    # An in-memory database is its one connection. Its users take turns: two transactions at once on it would
+    # commit or roll back each other's writes.
+    one = {"poolclass": AsyncAdaptedQueuePool, "pool_size": 1, "max_overflow": 0} if memory else {}
+    engine = create_async_engine(url, **one)
 
     @event.listens_for(engine.sync_engine, "connect")
     def _pragmas(dbapi_connection: Any, _: Any) -> None:
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA busy_timeout=5000")
-        if not memory:
+        if read_only:
+            cursor.execute("PRAGMA query_only=ON")
+        elif not memory:
             cursor.execute("PRAGMA journal_mode=WAL")
         cursor.close()
 
@@ -77,6 +92,8 @@ class SqlStore(
     SqlUsageEvents,
     SqlServedTenants,
     SqlPendingCosts,
+    SqlProjections,
+    SqlEvents,
 ):
     def __init__(self, engine: AsyncEngine) -> None:
         self.engine = engine
@@ -87,7 +104,11 @@ class SqlStore(
     async def connect(cls, url: str, *, migrate: bool = True) -> "SqlStore":
         engine = create_engine(url)
         if migrate:
-            await upgrade(engine)
+            try:
+                await upgrade(engine)
+            except BaseException:
+                await engine.dispose()  # no store to close: a database another release made is refused
+                raise
         return cls(engine)
 
     async def close(self) -> None:
@@ -106,6 +127,10 @@ class SqlStore(
     async def list_actors(self, tenant_id: str | None = None) -> list[ActorAllocation]:
         async with self.engine.connect() as conn:
             return await actors.list_actors(conn, tenant_id)
+
+    async def actor_by_allocation(self, tenant_id: str, allocation_id: str) -> ActorAllocation | None:
+        async with self.engine.connect() as conn:
+            return await actors.actor_by_allocation(conn, tenant_id, allocation_id)
 
     async def save_sighting(self, seen: SeenActor) -> None:
         async with self.engine.begin() as conn:
@@ -133,13 +158,14 @@ class SqlStore(
     async def apply_usage(self, rows: Sequence[UsageRow], checkpoint: SyncCheckpoint) -> list[UsageRow]:
         """Insert rows not seen before and move the cursor, in one transaction. Returns the new rows.
 
-        A new row on an already matched session bumps that job's evidence version in the same transaction.
+        A new row on a job's payment session bumps that job's evidence version in the same transaction.
         A row id seen before keeps its stored copy; delivered again with another fee, it is logged (D61).
         Two syncs may write one page at once (the loop and an admin's): each row is new to one of them."""
         new: list[UsageRow] = []
         synced_at = datetime.now(UTC)
         fees = (t.usage_rows.c.id, t.usage_rows.c.computed_fee_eth, t.usage_rows.c.computed_fee_usd)
         async with self.engine.begin() as conn:
+            await lock_books(conn)  # no purge commits meanwhile
             stored: dict[str, tuple[str | None, str | None]] = {}
             for chunk in chunks([row.id for row in rows]):
                 found = await conn.execute(select(*fees).where(t.usage_rows.c.id.in_(chunk)))
@@ -161,7 +187,8 @@ class SqlStore(
 
     async def set_aside_usage(self, rows: Sequence[SetAsideUsage]) -> list[SetAsideUsage]:
         """Record rows cost sync left out, once per id (#114, C13). Returns the ones not recorded before;
-        the first record of an id is kept, also when two syncs record it at once. ``raw`` is not stored."""
+        the first record of an id is kept, also when two syncs record it at once. Its content is stored in the
+        same transaction, so it does not depend on the log line written after it (#158)."""
         new: list[SetAsideUsage] = []
         table, at = t.usage_set_aside, datetime.now(UTC)
         async with self.engine.begin() as conn:
@@ -173,6 +200,7 @@ class SqlStore(
                 fees = _fee_text(row)
                 values = {"id": row.id, "reason": row.reason, "set_aside_at": at}
                 values |= {"computed_fee_eth": fees[0], "computed_fee_usd": fees[1]}
+                values["content"] = storable_content(row.raw)
                 # Another sync may have recorded it since this one looked: then nothing is written.
                 if (await conn.execute(insert_once(conn, table).values(values))).rowcount:
                     new.append(row)
@@ -182,24 +210,31 @@ class SqlStore(
         async with self.engine.connect() as conn:
             return int((await conn.execute(select(func.count()).select_from(t.usage_set_aside))).scalar_one())
 
-    async def match_sessions(self, rows: Sequence[UsageRow]) -> set[UUID]:
-        """Resolve session-log entries on (allocation, manifest). Returns jobs to recompute, and bumps their
-        evidence versions in the same transaction."""
+    async def settle_waited(self, read_began: datetime) -> int:
+        """After a successful read of usage that began then: stop waiting for the charges that may never have
+        been made, of jobs that ended long enough before (``store/charges.py``). How many jobs it changed."""
         async with self.engine.begin() as conn:
-            changed = await match_payment_sessions(conn, rows)
-            await bump_evidence(conn, (str(job_id) for job_id in changed))
-            return changed
+            await lock_books(conn)  # of two syncs at once, and of a purge, one at a time
+            return len(await settle_waited(conn, read_began))
 
-    async def jobs_for_projection(self, job_ids: Sequence[UUID]) -> list[Job]:
-        selected = (
+    async def first_open_cost(self, ended_after: datetime) -> datetime | None:
+        async with self.engine.connect() as conn:
+            query = open_costs_ended_after(ended_after)
+            first: datetime | None = (await conn.execute(query)).scalar_one()
+        return first
+
+    async def jobs_for_projection(self) -> list[UUID]:
+        """The costs to work out, the oldest first. A cost that stands without a charge that is stored is one
+        of them again (``reopen_missed``)."""
+        query = (
             select(t.jobs.c.id)
             .outerjoin(t.cost_projections, t.cost_projections.c.job_id == t.jobs.c.id)
-            .where(jobs_needing_projection([str(job_id) for job_id in job_ids]))
-            .distinct()
+            .where(costs_to_work_out())
+            .order_by(t.jobs.c.completed_at, t.jobs.c.id)
         )
-        query = select(t.jobs).where(t.jobs.c.id.in_(selected)).order_by(t.jobs.c.created_at)
-        async with self.engine.connect() as conn:
-            return await load_jobs(conn, list((await conn.execute(query)).mappings()))
+        async with self.engine.begin() as conn:
+            await reopen_missed(conn)
+            return [UUID(job_id) for job_id in (await conn.execute(query)).scalars()]
 
     async def job_for_projection(self, job_id: UUID) -> tuple[Job, int] | None:
         """The job and its evidence version, read first: evidence changed after this read bumps it again,
@@ -221,43 +256,8 @@ class SqlStore(
         async with self.engine.connect() as conn:
             return await cost_reads.unattributed_usage(conn, allocation_id)
 
-    async def get_projection(self, job_id: UUID) -> JobCost | None:
-        async with self.engine.connect() as conn:
-            return await cost_reads.get_projection(conn, job_id)
-
     def cost_snapshot(self) -> AbstractAsyncContextManager[cost_reads.SqlCostSnapshot]:
         return cost_reads.snapshot(self.engine)
-
-    async def save_projection(self, cost: JobCost, *, evidence_version: int) -> None:
-        """Store the cost computed from ``evidence_version``. Never replaces one computed from newer evidence
-        (a slower concurrent sync). Two syncs may store a job's first projection at once: one row is kept,
-        from the newer evidence of the two, and neither write fails. A cost stored ``observed`` or
-        ``corrected`` owes the job's cost event, or a correction's when its figures changed, in the same
-        transaction (``store/usage_events.py``)."""
-        values = {
-            "status": cost.status,
-            "fee_eth": str(cost.fees.fee_eth),
-            "fee_usd": None if cost.fees.fee_usd is None else str(cost.fees.fee_usd),
-            "row_count": cost.fees.row_count,
-            "attempts": [attempt.model_dump(mode="json") for attempt in cost.attempts],
-            "first_observed_at": cost.first_observed_at,
-            "updated_at": cost.updated_at,
-            "evidence_version": evidence_version,
-        }
-        key = t.cost_projections.c.job_id == str(cost.job_id)
-        not_newer = t.cost_projections.c.evidence_version <= evidence_version
-        over_an_older = update(t.cost_projections).where(key, not_newer).values(values)
-        async with self.engine.begin() as conn:
-            stored = (await conn.execute(over_an_older)).rowcount
-            if not stored:
-                first = insert_once(conn, t.cost_projections).values(job_id=str(cost.job_id), **values)
-                stored = (await conn.execute(first)).rowcount
-            if not stored:
-                # A projection is there: a newer one, or one another sync stored since this one looked.
-                stored = (await conn.execute(over_an_older)).rowcount
-            if stored and cost.status in ("observed", "corrected"):  # its cost event, or a correction's
-                at = cost.updated_at or cost.first_observed_at or datetime.now(UTC)
-                await usage_events.owe_cost(conn, cost, at)
 
     # -- secrets --------------------------------------------------------------------------------------
 

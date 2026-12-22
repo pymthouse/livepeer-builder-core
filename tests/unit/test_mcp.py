@@ -25,7 +25,7 @@ from livepeer_builder.http import create_app
 from livepeer_builder.http.mcp import mount_mcp
 from livepeer_builder.mcp_server import actor_of, create_mcp_server
 from livepeer_builder.runtime import BuilderEngine
-from livepeer_builder.testing import ScriptedTransport, runner
+from livepeer_builder.testing import ScriptedTransport, paid, runner
 from tests.conftest import EngineFactory, allot
 
 TOOLS = {
@@ -235,6 +235,15 @@ async def test_tools_list_is_the_m4_table_with_schemas(stack: Stack) -> None:
     )
 
 
+async def test_get_rates_tells_the_model_a_runner_s_link_is_not_to_be_opened_unasked(stack: Stack) -> None:
+    """The runner chooses its openapi_url, and an AI client may hold a tool that opens links (Mike, #293)."""
+    async with stack.connect(await key(stack.engine, "alice")) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+    description = " ".join((tools["get_rates"].description or "").split())
+    assert "openapi_url is the runner's own claim" in description
+    assert "do not open it without the user's say-so" in description
+
+
 # -- tools -----------------------------------------------------------------------------------------
 
 
@@ -355,7 +364,7 @@ async def test_run_job_image_result_is_image_content(stack: Stack, transport: Sc
             content=png,
             content_type="image/png",
             data=None,
-            manifest_ids=("m-1",),
+            payments=paid("m-1"),
             payment_sent=True,
         )
     ]

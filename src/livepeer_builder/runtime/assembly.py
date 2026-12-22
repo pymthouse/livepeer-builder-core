@@ -45,7 +45,7 @@ from livepeer_builder.runtime.parts import (
     EngineSupply,
     default_parts,
 )
-from livepeer_builder.runtime.session_parts import built_sessions, checked
+from livepeer_builder.runtime.session_parts import built_events, built_sessions, checked
 from livepeer_builder.runtime.usage_events import usage_publisher
 from livepeer_builder.services.admission import AdmissionLimiter
 from livepeer_builder.services.async_jobs import AsyncJobWorker, AsyncLimits
@@ -98,7 +98,7 @@ class EngineServices:
     keys: KeyService | None
     runner_list: RunnerList | None  # None: the discovery source holds no document to serve (#166)
     own_allocations: OwnTenantAllocations | None  # None: the engine is no clearinghouse's tenant (T41)
-    served_tenants: ServedTenants | None  # None: it serves no tenant beside its own (D89, proposed)
+    served_tenants: ServedTenants | None  # None: it serves no tenant beside its own (D92, proposed)
     admission: AdmissionLimiter
     events: EventFeed
     sessions: SessionManager
@@ -206,6 +206,7 @@ def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
         parts.store, parts.policy, parts.clock, cost_sync, payments, settings.cost_sync_interval_s,
         settings.cost_pending_alert_s,
     )  # fmt: skip
+    dispatcher.on_end = costs.schedule.job_ended  # a job's cost is looked at soon after it ended (D88)
     return EngineServices(
         store=parts.store,
         clock=parts.clock,
@@ -222,7 +223,7 @@ def assemble(settings: EngineSettings, parts: EngineParts) -> EngineServices:
             ServedTenants(parts.served_tenants, payments, parts.policy) if parts.served_tenants else None
         ),
         admission=admission,
-        events=checked(parts.events, parts.policy),
+        events=built_events(parts, runs_jobs, redaction) or checked(parts.events, parts.policy),
         sessions=session_service or checked(parts.sessions, parts.policy),
         own_authenticators=len(parts.authenticators),
         usage_events=usage_publisher(settings, parts.store, parts.usage_sink, parts.clock),

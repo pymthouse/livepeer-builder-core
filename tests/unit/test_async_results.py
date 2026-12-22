@@ -26,7 +26,7 @@ from livepeer_builder.errors import (
     RunnerCallError,
 )
 from livepeer_builder.store import SqlStore
-from livepeer_builder.testing import FakeUsageSource, FixedClock, ScriptedTransport
+from livepeer_builder.testing import FakeUsageSource, FixedClock, ScriptedTransport, paid
 from tests.conftest import EngineFactory, allot
 from tests.unit.test_async_jobs import APP, calls, queued
 from tests.unit.test_costs import row
@@ -172,7 +172,7 @@ async def test_a_failed_job_answers_as_run_would_have(
     )
     assert await engine.store.read_result(job_id, engine.clock.now()) is None
 
-    transport.steps = [RunnerCallError("timeout", "slow", payment_sent=True, manifest_ids=("m-1",))]
+    transport.steps = [RunnerCallError("timeout", "slow", payment_sent=True, payments=paid("m-1"))]
     with pytest.raises(JobFailed) as unknown:
         await engine.jobs.result(alice, await finished(engine, alice))
     assert unknown.value.job.state == "uncertain"
@@ -245,6 +245,7 @@ async def test_a_reply_too_large_to_store_fails_the_job_and_is_never_billed_as_d
     job = failed.value.job
     assert job.failure is not None
     assert (job.state, job.failure.kind, job.failure.payment_sent) == ("failed", "result_not_stored", True)
+    assert (job.category, job.recovery) == ("reporting", "check")  # read the job first (ISS-28)
     assert "65 bytes" in job.failure.message and "64" in job.failure.message
     assert [(a.outcome, a.payment_sent, a.status_code) for a in job.attempts] == [("succeeded", True, 200)]
     assert job.result == ResultRef(  # what is left of it: its shape, and nowhere to read it

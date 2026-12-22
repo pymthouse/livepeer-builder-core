@@ -1,4 +1,4 @@
-"""The outbox of job events (``store/usage_events.py``, revision 0018), on SQLite and PostgreSQL.
+"""The outbox of job events (``store/usage_events.py``, revision 0101), on SQLite and PostgreSQL.
 
 An event is owed in the transaction of the fact it reports, once: a job that ends ``succeeded`` owes
 ``delivered``, and a cost first stored ``observed`` owes ``cost``. A job keeps its caller's attributes.
@@ -12,9 +12,8 @@ import pytest
 from sqlalchemy import select
 
 from livepeer_builder.contracts import Fees, JobCost
-from livepeer_builder.store import SqlStore, create_engine, current_revision, purge, upgrade
+from livepeer_builder.store import SqlStore, purge
 from livepeer_builder.store import schema as t
-from livepeer_builder.store.migrate import downgrade
 from livepeer_builder.testing import FixedClock
 from tests.store.conftest import make_attempt, make_job
 
@@ -115,19 +114,3 @@ async def test_an_event_goes_with_its_job(store: SqlStore, clock: FixedClock) ->
     await store.finish_job(job.id, "succeeded", None, None, clock.now())
     report = await purge(store.engine, clock.now() + timedelta(days=2), 1, None)
     assert report.jobs_deleted == 1 and await owed(store) == []
-
-
-async def test_the_revision_downgrades_and_upgrades_again(database_url: str, clock: FixedClock) -> None:
-    engine = create_engine(database_url)
-    try:
-        await upgrade(engine)
-        store = SqlStore(engine)
-        job = await a_running_job(store, clock, {"client_id": "app_123"})
-        await store.finish_job(job.id, "succeeded", None, None, clock.now())
-        await downgrade(engine, "0017")
-        assert await current_revision(engine) == "0017"
-        await upgrade(engine)
-        assert (await store.get_job(job.id)).attributes == {}  # type: ignore[union-attr]
-        assert await owed(store) == []  # no event is owed for a job that ended before the revision
-    finally:
-        await engine.dispose()

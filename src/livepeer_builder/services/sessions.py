@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID, uuid4
@@ -38,7 +39,7 @@ from livepeer_builder.contracts import (
     SessionEnding,
     SessionRequest,
 )
-from livepeer_builder.contracts.paging import SESSIONS
+from livepeer_builder.contracts.paging import MOST_JOBS, SESSIONS
 from livepeer_builder.contracts.sessions import proxy_path
 from livepeer_builder.errors import (
     InvalidRequest,
@@ -61,10 +62,10 @@ from livepeer_builder.protocols import (
 )
 from livepeer_builder.services.admission import AdmissionLimiter
 from livepeer_builder.services.dispatch import Dispatcher
-from livepeer_builder.services.evidence import with_evidence
+from livepeer_builder.services.evidence import with_payments
 from livepeer_builder.services.operations import CLAIMS, never_reached_a_runner
-from livepeer_builder.services.ownership import check_owner, sees_every_actor
-from livepeer_builder.services.paging import after_job
+from livepeer_builder.services.ownership import check_owner, check_session_user, sees_every_actor
+from livepeer_builder.services.paging import after_job, page_limit
 from livepeer_builder.services.redaction import ManifestRedaction, shown_to_reader
 from livepeer_builder.services.request_identity import request_fingerprint
 from livepeer_builder.services.session_live import (
@@ -189,42 +190,43 @@ class SessionService:
         target = None if sees_every_actor(actor) else actor.actor_id
         resource = ResourceRef(kind="job", tenant_id=actor.tenant_id, owner_actor_id=target)
         self._policy.check(actor, Operation.JOBS_READ, resource)
+        page_limit(limit, MOST_JOBS)
         after = after_job(cursor, SESSIONS)
         return await self._sessions.list_sessions(actor.tenant_id, target, limit, after)
 
     async def forward(self, actor: ActorContext, session_id: UUID, request: ProxiedRequest) -> ProxiedReply:
         """One request to the session's app, its answer streamed back. The idle timer does not run while
-        an answer streams, and starts again when the last one ends."""
-        session = await self._owned(actor, Operation.JOBS_RUN, session_id)
+        an answer streams, and starts again when the last one ends. For the session's own actor only, as
+        ``connect`` is: an admin gets the ``NotFound`` of a session that is not theirs."""
+        async with self._busy(actor, session_id) as live:
+            reply = await live.reservation.forward(request)
+        return StreamingReply(reply, functools.partial(self._quiet, live))
+
+    async def connect(self, actor: ActorContext, session_id: UUID, request: ProxiedRequest) -> SessionSocket:
+        """A WebSocket to the session's app. Each frame restarts the idle timer, and no idle ending comes
+        while the socket is open; the session's end closes it."""
+        async with self._busy(actor, session_id) as live:
+            socket = await live.reservation.connect(request)
+        on_frame = functools.partial(self.touch, live.session.id)
+        done = functools.partial(self._quiet, live)
+        return RelayedSocket(socket, done, on_frame, lambda: live.ended_as, live.session.relay)
+
+    @contextlib.asynccontextmanager
+    async def _busy(self, actor: ActorContext, session_id: UUID) -> AsyncIterator[LiveSession]:
+        """The caller's open session, busy from here: its idle timer stops while ``in_flight`` is above
+        zero. A failure inside ends that at once (``_quiet``); otherwise the reply or socket the caller
+        hands back ends it."""
+        session = await self._used_by(actor, session_id)
         live = self._live.get(session.id)
         if live is None:  # opening, ended, or held by an engine that is gone
             raise NotFound(f"session {session_id} is not open")
         live.in_flight += 1
         self.touch(session.id)
         try:
-            reply = await live.reservation.forward(request)
+            yield live
         except BaseException:
             self._quiet(live)
             raise
-        return StreamingReply(reply, functools.partial(self._quiet, live))
-
-    async def connect(self, actor: ActorContext, session_id: UUID, request: ProxiedRequest) -> SessionSocket:
-        """A WebSocket to the session's app. Each frame restarts the idle timer, and no idle ending comes
-        while the socket is open; the session's end closes it."""
-        session = await self._owned(actor, Operation.JOBS_RUN, session_id)
-        live = self._live.get(session.id)
-        if live is None:
-            raise NotFound(f"session {session_id} is not open")
-        live.in_flight += 1
-        self.touch(session.id)
-        try:
-            socket = await live.reservation.connect(request)
-        except BaseException:
-            self._quiet(live)
-            raise
-        on_frame = functools.partial(self.touch, session.id)
-        done = functools.partial(self._quiet, live)
-        return RelayedSocket(socket, done, on_frame, lambda: live.ended_as, live.session.relay)
 
     def touch(self, session_id: UUID) -> None:
         """The caller's traffic through the proxy: the idle timer starts again. The engine's keepalive
@@ -435,11 +437,16 @@ class SessionService:
         """The reserving attempt ends with its session, with what the session paid: it stays in flight
         while the session is open, so a restart resolves an open session as interrupted and maybe paid, not
         as a lost final save (Cursor, #225)."""
-        held = live.reservation
-        live.attempts[-1] = with_evidence(live.attempts[-1], held.manifest_ids, held.payment_sent).model_copy(
-            update={"outcome": "succeeded", "ended_at": self._clock.now()}
+        live.attempts[-1] = with_payments(
+            live.attempts[-1], live.reservation, final=True, outcome="succeeded", ended_at=self._clock.now()
         )
         await self._store.finish_attempt(live.attempts[-1])
+
+    async def _used_by(self, actor: ActorContext, session_id: UUID) -> Session:
+        """A session the caller may send to and read from: its own, whatever the policy allows."""
+        session = await self._owned(actor, Operation.JOBS_RUN, session_id)
+        check_session_user(actor, session)
+        return session
 
     async def _owned(self, actor: ActorContext, operation: Operation, session_id: UUID) -> Session:
         """A session the caller may act on; another actor's, or none, is ``NotFound`` (D44)."""

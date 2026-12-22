@@ -68,7 +68,7 @@ class _OwnSigning:
         return None
 
     def served_tenants(self) -> ServedTenantKeys | None:
-        """No tenants beside its own: only an engine in its ``work`` role serves several (D89)."""
+        """No tenants beside its own: only an engine in its ``work`` role serves several (D92)."""
         return None
 
     def transport(self) -> RunnerTransport:
@@ -138,11 +138,20 @@ class ThroughClearinghouse(_OwnSigning):
     ``actors`` and ``secrets`` are the engine's own: where it keeps each actor's allocation record and
     the key the clearinghouse handed over for it."""
 
-    def __init__(self, settings: EngineSettings, keep: Keep, actors: ActorRepo, secrets: SecretStore) -> None:
+    def __init__(
+        self,
+        settings: EngineSettings,
+        keep: Keep,
+        actors: ActorRepo,
+        secrets: SecretStore,
+        *,
+        serve_tenants: bool = True,
+    ) -> None:
         super().__init__(settings)
         self._keep = keep
         self._actors = actors
         self._secrets = secrets
+        self._serve_tenants = serve_tenants
         self._built: ClearinghousePorts | None = None
         self._wires: TenantWires | None = None
 
@@ -161,7 +170,7 @@ class ThroughClearinghouse(_OwnSigning):
         return self._ports().allowances
 
     def served_tenants(self) -> ServedTenantKeys | None:
-        """The tenants this engine serves beside its own, by their admin keys (D89, proposed)."""
+        """The tenants this engine serves beside its own, by their admin keys (D92, proposed)."""
         self._ports()
         return self._wires
 
@@ -174,7 +183,13 @@ class ThroughClearinghouse(_OwnSigning):
             token = settings.clearinghouse_token
             if not settings.clearinghouse_url or token is None or not settings.clearinghouse_tenant_id:
                 raise ValueError("the clearinghouse settings are set together")  # config refuses a half
-            store = self._actors if isinstance(self._actors, ServedTenantRepo) else None
+            # The served-tenant registry is read only when the engine serves tenants beside its own. The
+            # lpb costs commands pass no real store (``serve_tenants`` is off), so their usage source reads
+            # the home tenant alone and never reaches into the database (cost_verification.py's empty store
+            # proves it).
+            store = (
+                self._actors if self._serve_tenants and isinstance(self._actors, ServedTenantRepo) else None
+            )
             self._wires = TenantWires(
                 settings.clearinghouse_url,
                 settings.clearinghouse_tenant_id,
@@ -189,10 +204,16 @@ class ThroughClearinghouse(_OwnSigning):
 
 
 def payment_defaults(
-    settings: EngineSettings, keep: Keep, actors: ActorRepo, secrets: SecretStore
+    settings: EngineSettings,
+    keep: Keep,
+    actors: ActorRepo,
+    secrets: SecretStore,
+    *,
+    serve_tenants: bool = True,
 ) -> PaymentDefaults:
     """By the role alone: ``work`` reaches a clearinghouse, and the other two roles Batteries
-    (tests/structure/test_two_halves.py)."""
+    (tests/structure/test_two_halves.py). ``serve_tenants`` is off for the ``lpb costs`` commands, whose
+    usage source reads the home tenant alone and never the store (runtime/cost_verification.py)."""
     if settings.uses_clearinghouse:
-        return ThroughClearinghouse(settings, keep, actors, secrets)
+        return ThroughClearinghouse(settings, keep, actors, secrets, serve_tenants=serve_tenants)
     return SelfHosted(settings, keep)

@@ -101,7 +101,7 @@ class TenantGrant(Contract):
 
 
 class ServedTenant(Contract):
-    """A tenant an engine in its ``work`` role serves at its payment clearinghouse (D89, proposed): its
+    """A tenant an engine in its ``work`` role serves at its payment clearinghouse (D92, proposed): its
     own (``LPB_CLEARINGHOUSE_TENANT_ID``, ``home``), or one whose tenant admin key its admin registered.
     The key is in the engine's secret store and in no answer."""
 
@@ -188,9 +188,8 @@ class WalletReport(Contract):
 class ActorAllocation(Contract):
     tenant_id: str
     actor_id: str
-    # The provider's grant the allocation was allotted from: the tenant's id, for every allocation
-    # allotted since a tenant and its grant share one id (D83, #165). A record written before that
-    # keeps the grant it names.
+    # The provider's grant the allocation was allotted from: the tenant's id, as a tenant and its grant
+    # share one id (D83, #165).
     grant_id: str
     allocation_id: str
     api_key_id: str
@@ -200,8 +199,8 @@ class ActorAllocation(Contract):
     created_at: datetime
     updated_at: datetime
     label: str = Field(default="", max_length=200)  # a readable name beside an opaque actor_id (D46)
-    # Who holds the credential ``secret_ref`` names. The default is the configured store: every row and
-    # recorded answer written before custody was recorded (migration 0015) was the store's.
+    # Who holds the credential ``secret_ref`` names: the configured store, unless a delivering command
+    # handed it to the work engine.
     credential_custody: CredentialCustody = "secret_store"
 
 

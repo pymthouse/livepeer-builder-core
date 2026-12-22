@@ -24,8 +24,6 @@ admin is told what replaces the key (``_ActorAllocation._handed``).
 The mapping, member by member, is in docs/contracts/payments.md#the-remote-adapters.
 """
 
-import base64
-import hashlib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -69,6 +67,7 @@ from livepeer_builder.errors import (
     ProviderError,
 )
 from livepeer_builder.protocols import ActorRepo, AllocationManager, SecretStore
+from livepeer_builder.utils import digest_key
 
 _LISTS_EVERY_TENANT = "lists every tenant"  # what three members of the port would do, and may not
 
@@ -287,7 +286,7 @@ class _ActorAllocation(ClearinghouseAllocations):
         repeat of one reference is the repeat of one command."""
         if self._operation_ref is None:
             return idempotency_key
-        return _digest(idempotency_key, self._operation_ref)
+        return digest_key(idempotency_key, self._operation_ref)
 
     async def top_up_allocation(self, allocation_id: str, amount: Money, idempotency_key: str) -> None:
         await self._held(allocation_id)
@@ -442,16 +441,10 @@ class ClearinghousePorts:
 
     @classmethod
     def serving(cls, wires: TenantWires, actors: ActorRepo, secrets: SecretStore) -> "ClearinghousePorts":
-        """The ports of an engine that serves every tenant ``wires`` holds a key for (D89, proposed)."""
+        """The ports of an engine that serves every tenant ``wires`` holds a key for (D92, proposed)."""
         return cls(
             ClearinghouseAllocations(wires, actors, secrets),
             ClearinghouseAllowances(wires, actors),
             ServedTenantsUsage(wires),
             wires.home,
         )
-
-
-def _digest(*parts: str) -> str:
-    """base64url(sha256(parts joined by ``:``)): 43 characters, as the engine's idempotency keys are."""
-    digest = hashlib.sha256(":".join(parts).encode()).digest()
-    return base64.urlsafe_b64encode(digest).decode().rstrip("=")

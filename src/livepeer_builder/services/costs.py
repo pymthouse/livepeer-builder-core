@@ -4,24 +4,23 @@ Classification (accepted 12 October, docs/contracts/payments.md#cost-classificat
   delivered             the attempt succeeded
   failed_after_payment  payment went out and the attempt failed (refused, rejected tickets, errors),
                         including an attempt the job failed over from (D52)
-  uncertain             the attempt that left the job uncertain, or one that never reported back
-  pending               payment went out and no applied usage row has arrived yet (never zero)
-Rows on an allocation that match no recorded attempt are ``unattributed`` (reconciliation only).
-``billable`` is the delivered fees only: what an enterprise bills its user for.
-A job's cost is ``pending`` until the job ends, and only an ended job is projected (#33): only cost
-sync stores projections, and reads compute live any job no projection covers yet (running, or ended
-since its projection was stored), so a paid job never reads as ``none``.
-A signed session whose usage has not arrived stays ``pending``, so the job is not stored
-``observed`` with a zero bill.
-Join key: (allocation_id, payment_session_id) after cost sync resolves each signed session's
-manifest_id. A manifest that maps to more than one Batteries session, or to more than one log
-entry, is ambiguous: once no signed session on the attempt is still waiting, the attempt is
-``uncertain`` and those rows stay unattributed. Fees already matched on a sibling session stay
-on the attempt. A debit whose manifest was never signed is unattributed on the allocation.
+  uncertain             the attempt that left the job uncertain, or one that never reported back; also an
+                        attempt with a payment whose charge cannot be told (its first answer was lost)
+  pending               a charge is known to be missing, or one may still come (never zero)
+Rows on an allocation whose payment session is no recorded attempt's are ``unattributed``: reconciliation
+only. ``billable`` is the delivered fees only: what an enterprise bills its user for. A job's cost is
+``pending`` until the job ends, and only an ended job is projected (#33): only cost sync stores projections,
+and reads compute live any job no projection covers yet (running, or ended since its projection was stored),
+so a paid job never reads as ``none``.
+
+**A charge is found by its ``payment_session_id``,** which the engine stored when it paid (ISS-49, D88). How
+many to expect follows from the signings it counted, so a job is not stored ``observed`` with a sum that is
+too low (``cost_classes.waits``). A charge that may never have been made is waited for until a read that
+began five minutes after the job ended: that decision is stored (``settle_waited``), and a read of a cost
+never judges the time.
 """
 
 import asyncio
-import contextlib
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -31,7 +30,6 @@ from uuid import UUID
 from livepeer_builder.contracts import (
     ActorContext,
     CostClass,
-    CostStatus,
     CostSummary,
     FailureCode,
     Fees,
@@ -49,7 +47,7 @@ from livepeer_builder.contracts import (
     UsageRow,
     add_fees,
 )
-from livepeer_builder.contracts.paging import COSTS
+from livepeer_builder.contracts.paging import COSTS, MOST_COSTS
 from livepeer_builder.errors import CursorMismatch, NotFound, ProviderError, ProviderUnavailable
 from livepeer_builder.protocols import (
     AccessPolicy,
@@ -60,15 +58,17 @@ from livepeer_builder.protocols import (
     JobRepo,
     PendingCostReads,
     PendingCostSnapshot,
+    PurgedFeesSnapshot,
     UsageSource,
 )
 from livepeer_builder.services.cost_classes import ENDED as _ENDED
 from livepeer_builder.services.cost_classes import classify as classify  # the names stay importable here
 from livepeer_builder.services.cost_classes import fees_of as fees_of
+from livepeer_builder.services.cost_schedule import CostSchedule
 from livepeer_builder.services.cost_window import summary_window
 from livepeer_builder.services.failure_codes import STORE_ERROR, from_source, raised_by_source, source_failure
 from livepeer_builder.services.ownership import check_owner, sees_every_actor
-from livepeer_builder.services.paging import after_job
+from livepeer_builder.services.paging import after_job, page_limit
 from livepeer_builder.services.reconciliation import PaidAttempts, current_allocation
 from livepeer_builder.services.usage_intake import SetAsideRecorder, count_set_aside, sort_page
 from livepeer_builder.utils import CursorTrail
@@ -95,11 +95,10 @@ class CostSyncWorker:
         self._aside = SetAsideRecorder(store)
         self._filters = dict(filters or {})
 
-    async def sync_once(self) -> tuple[SyncReport, list[UsageRow]]:
+    async def sync_once(self) -> SyncReport:
         checkpoint = await self._store.cost_checkpoint()
         cursor = checkpoint.resume_cursor if checkpoint and checkpoint.filters == self._filters else None
-        pages = rows_seen = set_aside = 0
-        new_rows: list[UsageRow] = []
+        pages = rows_seen = rows_new = set_aside = 0
         restarted, trail = False, CursorTrail(cursor)
         while True:
             try:
@@ -113,16 +112,14 @@ class CostSyncWorker:
             rows, aside = sort_page(page)  # a row the engine cannot read or store never stops the sync
             set_aside += await self._set_aside(aside)  # recorded before the cursor moves past it
             resume = page.next_cursor or cursor  # an empty cursor means "re-read this page next time"
-            new_rows += await self._store.apply_usage(
-                rows, SyncCheckpoint(resume_cursor=resume, filters=self._filters)
-            )
+            checkpoint = SyncCheckpoint(resume_cursor=resume, filters=self._filters)
+            rows_new += len(await self._store.apply_usage(rows, checkpoint))
             pages += 1
             rows_seen += len(rows) + len(aside)
             if not page.next_cursor:
-                report = SyncReport(
-                    pages=pages, rows_seen=rows_seen, rows_new=len(new_rows), rows_set_aside=set_aside
+                return SyncReport(
+                    pages=pages, rows_seen=rows_seen, rows_new=rows_new, rows_set_aside=set_aside
                 )
-                return report, new_rows
             cursor = page.next_cursor
 
     async def _page(self, cursor: str | None, trail: CursorTrail) -> UsagePage:
@@ -137,7 +134,7 @@ class CostSyncWorker:
 
     async def _set_aside(self, rows: Sequence[SetAsideUsage]) -> int:
         """Record the rows left out (#114, C13). A row is recorded, counted and logged once, however often
-        its page is read again; its content goes to the log only."""
+        its page is read again, and its content is in both."""
         recorded = await self._aside.record(rows) if rows else []
         for row in recorded:
             _LOG.warning(
@@ -165,7 +162,7 @@ class CostService:
         clock: Clock,
         worker: CostSyncWorker | None = None,
         allowances: AllowanceReader | None = None,
-        interval_s: float = 30.0,
+        interval_s: float = 3600.0,
         pending_alert_s: float = 3600.0,
     ) -> None:
         self._store = store
@@ -173,21 +170,39 @@ class CostService:
         self._clock = clock
         self._worker = worker
         self._allowances = allowances
-        self._interval_s = interval_s
         self._pending_alert_s = pending_alert_s  # LPB_COST_PENDING_ALERT_S (ISS-28, Q4)
-        # ended jobs whose cost stayed pending past it, and how long ago the oldest ended: as of the last sync
+        self._reading = asyncio.Lock()  # one read of usage at a time
+        self.read_began: datetime | None = None  # the last one, however it ended
+        self.schedule = CostSchedule(self, store, clock, interval_s)
+        # ended jobs whose cost stayed pending past it, and how long ago the oldest ended
         self.pending_too_long: _PendingCount | None = None
         self.last_synced_at: datetime | None = None
         self.last_error: FailureCode | None = None
         self.set_aside_rows: int | None = None  # every usage row left out so far, as of the last sync
 
     async def sync_once(self) -> SyncReport:
-        """One sync, for the background loop and for an admin's ``sync_now`` alike. A failure is raised
-        and noted for health either way (#158): the code in ``last_error``, the text in the log (#113, C7)."""
+        """One sync, for the schedule and for an admin's ``sync_now`` alike, once any other has ended. A
+        failure is raised and noted for health either way (#158): the code in ``last_error``, the text in
+        the log (#113, C7)."""
         if self._worker is None:
             raise ProviderUnavailable("no usage source is configured")
+        async with self._reading:
+            return await self._sync_noted(self._worker)
+
+    async def sync_if_none_since(self, decided_at: datetime) -> None:
+        """The schedule's read: one that was due at ``decided_at``. If another read began since then (an
+        admin's, while this one waited its turn), that one was the read that was due, and the provider is not
+        asked a second time. An admin's own request is always made (``sync_once``)."""
+        if self._worker is None:
+            raise ProviderUnavailable("no usage source is configured")
+        async with self._reading:
+            if self.read_began is not None and self.read_began >= decided_at:
+                return
+            await self._sync_noted(self._worker)
+
+    async def _sync_noted(self, worker: CostSyncWorker) -> SyncReport:
         try:
-            return await self._sync(self._worker)
+            return await self._sync(worker)
         except Exception as exc:
             code: FailureCode = source_failure(exc) if raised_by_source(exc) else STORE_ERROR
             self.last_error = code
@@ -197,26 +212,37 @@ class CostService:
             raise
 
     async def _sync(self, worker: CostSyncWorker) -> SyncReport:
+        began = self.read_began = self._clock.now()
         try:
-            report, new_rows = await worker.sync_once()
+            report = await worker.sync_once()
         except Exception:  # the pages before the failure may have set rows aside: the table has them
             self.set_aside_rows = await count_set_aside(self._store, self.set_aside_rows)
             raise
         self.set_aside_rows = await count_set_aside(self._store, self.set_aside_rows)  # before a later step
-        affected = await self._store.match_sessions(new_rows)
-        jobs = await self._store.jobs_for_projection(list(affected))
-        for job in jobs:
-            found = await self._store.job_for_projection(job.id)  # reloaded with its evidence version
+        await self._store.settle_waited(began)
+        updated = await self.work_out()
+        await self.count_pending()
+        self.last_synced_at, self.last_error = self._clock.now(), None
+        return report.model_copy(update={"jobs_updated": updated})
+
+    async def work_out(self) -> int:
+        """Store the cost of every job whose evidence is newer than it, from the charges that are stored.
+        Returns how many."""
+        jobs = await self._store.jobs_for_projection()
+        for job_id in jobs:
+            found = await self._store.job_for_projection(job_id)  # with its evidence version
             if found is not None:
                 await self._refresh_projection(*found)
+        return len(jobs)
+
+    async def count_pending(self) -> None:
+        """For health, as of now and from the store alone."""
         self.pending_too_long = await self._pending_too_long()
-        self.last_synced_at, self.last_error = self._clock.now(), None
-        return report.model_copy(update={"jobs_updated": len(jobs)})
 
     async def _pending_too_long(self) -> tuple[int, float | None] | None:
         """For health: how many ended jobs' costs stayed pending past the threshold, and the oldest's age.
-        ``None`` with a store that cannot count them, and when this sync could not: usage intake and
-        matching have committed, so the sync stands, but an earlier count beside a fresh sync time would
+        ``None`` with a store that cannot count them, and when this sync could not: usage intake
+        has committed, so the sync stands, but an earlier count beside a fresh sync time would
         say nothing is overdue when nobody knows (Cursor, #231). The failure is logged."""
         if not isinstance(self._store, PendingCostReads):
             return None
@@ -236,19 +262,16 @@ class CostService:
         return timedelta(seconds=self._pending_alert_s)
 
     async def sync_now(self, admin: ActorContext) -> SyncReport:
-        """Operator-triggered sync (the background loop calls sync_once directly)."""
+        """Operator-triggered sync. It waits for one that is running, then reads again."""
         self._policy.check(admin, Operation.ADMIN_COSTS)
         return await self.sync_once()
 
     async def run(self, stop: asyncio.Event) -> None:
-        while not stop.is_set():
-            if self._worker is not None:
-                with contextlib.suppress(Exception):  # keep syncing: sync_once noted the failure
-                    await self.sync_once()
-            try:
-                await asyncio.wait_for(stop.wait(), timeout=self._interval_s)
-            except TimeoutError:
-                continue
+        """Read usage when it is due (``CostSchedule``), until ``stop``."""
+        if self._worker is None:
+            await stop.wait()
+            return
+        await self.schedule.run(stop)
 
     async def refresh_projection(self, job_id: UUID) -> JobCost | None:
         found = await self._store.job_for_projection(job_id)
@@ -261,21 +284,13 @@ class CostService:
         if job.state not in _ENDED:
             return computed  # it may still pay: never stored, computed on each read instead
         previous = await self._store.get_projection(job.id)
-        status: CostStatus = computed.status
-        if previous is not None and previous.status in ("observed", "corrected") and status == "observed":
-            status = (
-                "corrected"
-                if previous.fees != computed.fees or previous.status == "corrected"
-                else "observed"
-            )
         first = previous.first_observed_at if previous and previous.first_observed_at else None
-        if first is None and status in ("observed", "corrected"):
+        if first is None and computed.status == "observed":
             first = self._clock.now()
-        projection = computed.model_copy(
-            update={"status": status, "first_observed_at": first, "updated_at": self._clock.now()}
-        )
-        await self._store.save_projection(projection, evidence_version=evidence_version)
-        return projection
+        projection = computed.model_copy(update={"first_observed_at": first, "updated_at": self._clock.now()})
+        return await self._store.save_projection(
+            projection, evidence_version=evidence_version
+        )  # it labels it
 
     async def for_job(self, actor: ActorContext, job_id: UUID) -> JobCost:
         self._policy.check(actor, Operation.COSTS_READ)  # before any lookup: 403, then ownership 404 (D44)
@@ -294,6 +309,7 @@ class CostService:
         """The newest costs first; ``cursor`` continues after a page's last job (ISS-29)."""
         target = None if sees_every_actor(actor) else actor.actor_id
         self._policy.check(actor, Operation.COSTS_READ, _resource(actor.tenant_id, target))
+        page_limit(limit, MOST_COSTS)
         after = after_job(cursor, COSTS)
         async with self._store.cost_snapshot() as reads:
             found = (
@@ -323,13 +339,14 @@ class CostService:
     async def reconcile(
         self, admin: ActorContext, tenant_id: str, actor_id: str | None, allocation_id: str | None = None
     ) -> Reconciliation:
-        """provider spent == delivered + failed_after_payment + uncertain + pending + unattributed, for one
-        allocation: the actor's current one, or an earlier one named by ``allocation_id`` (#115, C9). Only
-        the attempts that allocation paid are counted.
+        """provider spent == delivered + failed_after_payment + uncertain + pending + unattributed + purged,
+        for one allocation: the actor's current one, or an earlier one named by ``allocation_id`` (#115, C9).
+        Only the attempts that allocation paid are counted, and ``purged`` is what retention removed of them.
 
-        The engine side (the classes and the unattributed rows) comes from one snapshot, so a sync running
-        alongside can never count a row twice or nowhere. ``spent`` is read from the provider afterwards
-        and can be ahead of usage the engine has not synced yet; ``balanced`` is then ``False`` until it is.
+        The engine side (the classes, the unattributed rows and the purged fees) comes from one snapshot,
+        so a sync running alongside can never count a row twice or nowhere. ``spent`` is read from the
+        provider afterwards and can be ahead of usage the engine has not synced yet; ``balanced`` is then
+        ``False`` until it is.
         """
         self._policy.check(admin, Operation.ADMIN_READ, _resource(tenant_id, actor_id))
         if self._allowances is None:
@@ -344,6 +361,7 @@ class CostService:
             allocation_id = paid.reconciled(current, allocation_id)
             costs = await _rollup(reads, tenant_id, actor_id, _EPOCH, _FAR_FUTURE)
             unattributed = fees_of(await reads.unattributed_usage(allocation_id))
+            purged = await reads.purged_fees(allocation_id) if isinstance(reads, PurgedFeesSnapshot) else None
             if isinstance(reads, PendingCostSnapshot):  # Q4: the allocation's own, beside its classes
                 count, overdue = await reads.pending_costs_for(allocation_id, cutoff, tenant_id, actor_id)
         for _, cost in costs:
@@ -363,7 +381,8 @@ class CostService:
             provider_spent=spent,
             by_class=by_class,
             unattributed=unattributed,
-            balanced=_balanced(spent, [*by_class.values(), unattributed]),
+            purged=purged,
+            balanced=_balanced(spent, [*by_class.values(), unattributed, purged or Fees()]),
             pending_too_long=None
             if overdue is None
             else tuple(PendingTooLong(job_id=j, ended_at=at) for j, at in overdue),
@@ -392,21 +411,21 @@ async def _rollup(
 
 
 async def _compute_all(jobs: Sequence[Job], reads: _UsageReads) -> list[JobCost]:
-    """Classify jobs from their matched usage rows, read once for all of them. Never stored."""
-    keys = sorted({key for job in jobs for key in _matched_sessions(job)})
+    """Classify jobs from their charges, read once for all of them. Never stored."""
+    keys = sorted({key for job in jobs for key in _payment_sessions(job)})
     rows = await reads.usage_for_payment_sessions(keys) if keys else []
     return [
-        classify(job, [row for row in rows if row.payment_session_id in _matched_sessions(job)])
+        classify(job, [row for row in rows if row.payment_session_id in _payment_sessions(job)])
         for job in jobs
     ]
 
 
-def _matched_sessions(job: Job) -> set[str]:
+def _payment_sessions(job: Job) -> set[str]:
     return {
         session.payment_session_id
         for attempt in job.attempts
         for session in attempt.sessions
-        if session.match == "matched" and session.payment_session_id
+        if session.payment_session_id
     }
 
 

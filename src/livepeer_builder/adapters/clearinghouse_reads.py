@@ -9,7 +9,7 @@ from livepeer_builder.adapters.clearinghouse_tenants import Tenants, tenants_of
 from livepeer_builder.adapters.clearinghouse_wire import ClearinghouseWire
 from livepeer_builder.contracts import AllocationRead, Allowance, UsagePage
 from livepeer_builder.errors import ProviderError, ProviderUnavailable
-from livepeer_builder.protocols import ActorRepo
+from livepeer_builder.protocols import ActorByAllocation, ActorRepo
 
 
 class ClearinghouseAllowances:
@@ -26,12 +26,18 @@ class ClearinghouseAllowances:
 
     async def read_allowance(self, allocation_id: str) -> Allowance:
         """The clearinghouse reads an actor's allocation, so the actor is found first, among the actors
-        this engine has allotted in the tenants it serves."""
+        this engine has allotted in the tenants it serves: by the allocation where the store can look it
+        up (``ActorByAllocation``), and among every actor of the tenant where it cannot."""
         for tenant_id in await self._wires.tenant_ids():
-            for actor in await self._actors.list_actors(tenant_id):
-                if actor.allocation_id == allocation_id:
-                    wire = self._wires.wire(tenant_id)
-                    return await read_allowance(wire, tenant_id, actor.actor_id, allocation_id)
+            if isinstance(self._actors, ActorByAllocation):
+                holder = await self._actors.actor_by_allocation(tenant_id, allocation_id)
+            else:
+                listed = await self._actors.list_actors(tenant_id)
+                holder = next((actor for actor in listed if actor.allocation_id == allocation_id), None)
+            if holder is None:
+                continue
+            wire = self._wires.wire(tenant_id)
+            return await read_allowance(wire, tenant_id, holder.actor_id, allocation_id)
         raise ProviderError(
             404, f"no actor of a tenant this engine serves holds allocation {allocation_id!r} now"
         )

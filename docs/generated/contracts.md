@@ -127,6 +127,7 @@ classDiagram
         +str? version
         +str? metadata
         +RunnerGPU? gpu
+        +str? openapi_url
     }
     class RunnerGPU {
         +str? id

@@ -6,19 +6,19 @@ in CI, on PostgreSQL, where one such row used to fail its page on every pass.
 """
 
 import asyncio
+import json
 from datetime import timedelta
 from decimal import Decimal
 from typing import Any, get_args
 
 import pytest
-from sqlalchemy import String, inspect, select
+from sqlalchemy import String, select
 
 from livepeer_builder.contracts import SetAsideReason, SetAsideUsage, SyncCheckpoint, UsageRow
 from livepeer_builder.contracts.costs import USAGE_ROW_LIMITS as LIMITS
 from livepeer_builder.services.costs import CostSyncWorker
 from livepeer_builder.store import SqlStore, create_engine, purge, upgrade
 from livepeer_builder.store import schema as t
-from livepeer_builder.store.migrate import downgrade
 from livepeer_builder.testing import FakeUsageSource, FixedClock
 
 
@@ -52,8 +52,7 @@ async def test_cost_sync_sets_aside_rows_the_store_cannot_keep_and_moves_the_cur
         usage_row(clock, "u2"),
     ]
     worker = CostSyncWorker(FakeUsageSource(rows, page_size=4), store)
-    report, new_rows = await worker.sync_once()
-    assert [row.id for row in new_rows] == ["u1", "u2"]
+    report = await worker.sync_once()
     assert (report.pages, report.rows_seen, report.rows_new, report.rows_set_aside) == (2, 6, 2, 4)
     checkpoint = await store.cost_checkpoint()
     assert checkpoint is not None and checkpoint.resume_cursor == "c4"
@@ -67,7 +66,7 @@ async def test_cost_sync_sets_aside_rows_the_store_cannot_keep_and_moves_the_cur
     named = sorted(key for key, _, _, _ in everything if not key.startswith("sha256:"))
     assert named == ["long", "nul", "surrogate"]  # the fourth has no id the table can keep: a digest
     assert await store.count_set_aside_usage() == 4
-    again, _ = await worker.sync_once()  # the last page is read again: nothing is recorded twice
+    again = await worker.sync_once()  # the last page is read again: nothing is recorded twice
     assert (again.rows_new, again.rows_set_aside) == (0, 0)
     assert await store.count_set_aside_usage() == 4
     await store.close()
@@ -89,9 +88,44 @@ async def test_a_set_aside_row_is_recorded_once_with_its_reason_and_fee(database
         ("u-1", "unknown_status", "3.9E-8", "0.0001"),
     ]
     assert await store.count_set_aside_usage() == 2
-    async with store.engine.connect() as conn:  # the raw content is in the log, never in the table
-        columns = {column["name"] for column in await conn.run_sync(lambda sync: inspect(sync).get_columns("lpb_usage_set_aside"))}  # fmt: skip
-    assert columns == {"id", "reason", "computed_fee_eth", "computed_fee_usd", "set_aside_at"}
+    assert await contents(store) == {
+        "sha256:" + "0" * 64: "",
+        "u-1": '{"id": "u-1", "status": "mystery"}',  # the first record's
+    }
+    await store.close()
+
+
+async def contents(store: SqlStore) -> dict[str, str | None]:
+    async with store.engine.connect() as conn:
+        found = await conn.execute(select(t.usage_set_aside.c.id, t.usage_set_aside.c.content))
+        return {row.id: row.content for row in found}
+
+
+async def test_the_content_is_kept_though_the_engine_dies_before_its_log_line(
+    database_url: str, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """T29: the record committed first and the WARNING, the content's one copy, came after."""
+    store = await SqlStore.connect(database_url)
+
+    def killed(*_: object, **__: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("livepeer_builder.services.costs._LOG.warning", killed)
+    source = FakeUsageSource([usage_row(clock, "long", manifest_id="m" * 201)])
+    with pytest.raises(KeyboardInterrupt):
+        await CostSyncWorker(source, store).sync_once()
+    kept = (await contents(store))["long"]
+    assert kept is not None and json.loads(kept)["manifest_id"] == "m" * 201
+    await store.close()
+
+
+async def test_any_content_is_kept_up_to_2000_characters(database_url: str) -> None:
+    """A source's own text may hold what no text column takes: it must not stop the record (#114)."""
+    store = await SqlStore.connect(database_url)
+    odd = SetAsideUsage(id="odd", reason="unreadable_row", raw="a\x00b\ud800c")
+    long = SetAsideUsage(id="long", reason="unreadable_row", raw="x" * 5000)
+    assert await store.set_aside_usage([odd, long]) == [odd, long]
+    assert await contents(store) == {"odd": "a\ufffdb\ufffdc", "long": "x" * 2000}
     await store.close()
 
 
@@ -160,10 +194,8 @@ async def test_the_first_two_syncs_of_a_store_at_once_both_end_and_store_each_ro
     await store.close()
 
 
-async def test_set_aside_rows_outlive_retention_and_the_table_downgrades(
-    database_url: str, clock: FixedClock
-) -> None:
-    """0012: the record of what cost sync left out is kept (no purge), and a downgrade drops the table."""
+async def test_set_aside_rows_outlive_retention(database_url: str, clock: FixedClock) -> None:
+    """The record of what cost sync left out is kept: no purge deletes it."""
     engine = create_engine(database_url)
     await upgrade(engine)
     store = SqlStore(engine)
@@ -171,12 +203,6 @@ async def test_set_aside_rows_outlive_retention_and_the_table_downgrades(
     clock.advance(timedelta(days=400).total_seconds())
     await purge(engine, clock.now(), jobs_days=1, usage_days=1)
     assert await store.count_set_aside_usage() == 1
-    await downgrade(engine, "0011")
-    async with engine.connect() as conn:
-        tables = await conn.run_sync(lambda sync: inspect(sync).get_table_names())
-    assert "lpb_usage_set_aside" not in tables and "lpb_usage_rows" in tables
-    await upgrade(engine)
-    assert await store.count_set_aside_usage() == 0
     await store.close()
 
 

@@ -10,6 +10,7 @@ lpb revision           show the database revision and the package head
 lpb backup FILE        consistent SQLite backup (online)
 lpb restore FILE       restore a verified backup (engine stopped)
 lpb verify FILE        integrity-check a backup and print its revision
+lpb events new-epoch   after pg_restore: every reader of the events feed resyncs
 lpb purge              apply the configured retention now
 lpb bootstrap-admin    issue the first admin key (one time; printed once)
 lpb gen-secret-key     print a new LPB_SECRET_KEY
@@ -19,6 +20,14 @@ lpb serve              run the REST service (needs the [server] extra)
 lpb payments check     probe what the engine's role needs for payments, with GET requests only: the
                        signer, and Batteries or the payment clearinghouse of an engine in its work role
                        (exit 0 ready, 1 a probe failed, 2 settings refused)
+lpb costs verify       rebuild every cost in a copy, from the engine's records and the provider's usage, and
+                       print what differs; the database is only read (exit 0 equal, 1 something
+                       differs, 2 the check could not be made)
+lpb costs open         list the payments whose charges the engine still waits for, and whether each charge is
+                       known to be missing or may still come. Only reads
+lpb costs settle       give one payment the payment session an operator found at the provider, or write
+                       it off, or write off every open payment of an allocation in a time range; --by
+                       and --reason are kept (exit 0 settled, 2 refused)
 lpb gen-docs [--check] regenerate docs/generated (openapi.json, openapi-work.json and
                        openapi-clearinghouse.json for those roles, db-schema.md, interfaces.md, contracts.md)
 """
@@ -31,13 +40,22 @@ import sys
 import tempfile
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from pydantic import SecretStr
 
-from livepeer_builder import EngineError, EngineSettings, generate_secret_key
-from livepeer_builder.runtime import BuilderEngine, check_payments, package_version
+from livepeer_builder import EngineError, EngineSettings, InvalidRequest, generate_secret_key
+from livepeer_builder.runtime import (
+    BuilderEngine,
+    check_payments,
+    open_costs,
+    package_version,
+    settle_costs,
+    verify_costs,
+)
 from livepeer_builder.store import SqlStore, backup, current_revision, head_revision, restore, upgrade, verify
 
 
@@ -61,13 +79,17 @@ def _parser() -> argparse.ArgumentParser:
         sub.set_defaults(handler=handler)
         return sub
 
-    command("migrate", _migrate, "apply packaged migrations")
+    command("migrate", _migrate, "apply packaged migrations; a database another release made is refused")
     command("revision", _revision, "show database and package schema revisions")
     command("backup", _backup, "back up the SQLite database").add_argument("file", type=Path)
     restore_cmd = command("restore", _restore, "restore a verified backup (engine stopped)")
     restore_cmd.add_argument("file", type=Path)
     restore_cmd.add_argument("--yes", action="store_true", help="confirm overwriting the database")
     command("verify", _verify, "integrity-check a backup").add_argument("file", type=Path)
+    events = command("events", _new_epoch, "the event log").add_subparsers(required=True, metavar="ACTION")
+    events.add_parser(
+        "new-epoch", help="after pg_restore: make every reader of the events feed resync"
+    ).set_defaults(handler=_new_epoch)
     command("purge", _purge, "apply configured retention now")
     command("release-usage-events", _release_usage_events, "send again the job events the sink refused")
     command("bootstrap-admin", _bootstrap, "issue the first admin key").add_argument(
@@ -82,6 +104,27 @@ def _parser() -> argparse.ArgumentParser:
     payments.add_parser(
         "check", help="probe the signer, and Batteries or the payment clearinghouse; never writes"
     ).set_defaults(handler=_payments_check)
+    costs = command("costs", _costs_verify, "check the costs the engine keeps").add_subparsers(
+        required=True, metavar="CHECK"
+    )
+    costs.add_parser(
+        "verify", help="rebuild every cost in a copy and print what differs; only reads the database"
+    ).set_defaults(handler=_costs_verify)
+    costs.add_parser(
+        "open", help="list the payments whose cost is not final, and who can close each; only reads"
+    ).set_defaults(handler=_costs_open)
+    settle = costs.add_parser("settle", help="answer for a payment whose charge will not come by itself")
+    settle.set_defaults(handler=_costs_settle)
+    settle.add_argument("--job", type=UUID, help="the job of one payment")
+    settle.add_argument("--attempt", type=int, default=1, help="its attempt's number (default 1)")
+    settle.add_argument("--seq", type=int, default=0, help="its place in the attempt (default 0)")
+    settle.add_argument("--payment-session", help="the provider's id of the payment session, from its usage")
+    settle.add_argument("--write-off", action="store_true", help="wait for no further charge of it")
+    settle.add_argument("--allocation", help="write off every open payment this allocation made")
+    settle.add_argument("--from", dest="ended_from", type=_instant, help="of jobs that ended at or after")
+    settle.add_argument("--to", dest="ended_before", type=_instant, help="and before (ISO 8601)")
+    settle.add_argument("--by", required=True, help="who settles it: kept with the answer")
+    settle.add_argument("--reason", required=True, help="why: kept with the answer")
     docs = command("gen-docs", _gen_docs, "regenerate docs/generated")
     docs.add_argument("--out", type=Path, default=Path("docs/generated"))
     docs.add_argument("--check", action="store_true", help="fail if the committed files are stale")
@@ -155,6 +198,12 @@ async def _restore(args: argparse.Namespace) -> int:
     await restore(_database_url(), args.file)
     _emit({"restored_from": str(args.file)})
     return 0
+
+
+async def _new_epoch(_: argparse.Namespace) -> None:
+    """``lpb restore`` does this itself; ``pg_restore`` cannot (ISS-46, docs/RELIABILITY.md)."""
+    async with _open_store() as store:
+        _emit({"epoch": await store.new_epoch()})
 
 
 async def _verify(args: argparse.Namespace) -> None:
@@ -248,6 +297,64 @@ async def _payments_check(_: argparse.Namespace) -> int:
     report = await check_payments(settings)
     _emit(report.model_dump(mode="json"))
     return 0 if report.ok else 1
+
+
+async def _costs_verify(_: argparse.Namespace) -> int:
+    """Read-only (ISS-35, D79): the database is opened so that it refuses a write, and the provider is sent
+    GET requests. Exit 1 says something differs and nothing else does, so whatever stops the check, a
+    provider that is away or a row it cannot read, is 2 here and not the 1 or the traceback of another
+    command."""
+    try:
+        settings = EngineSettings.from_env()
+    except ValueError as refused:  # pydantic's, which names the settings and echoes no value
+        print(json.dumps({"error": str(refused), "type": "InvalidSettings"}), file=sys.stderr)
+        return 2
+    try:
+        report = await verify_costs(settings)
+    except Exception as exc:
+        print(json.dumps({"error": str(exc), "type": type(exc).__name__}), file=sys.stderr)
+        return 2
+    _emit(report.model_dump(mode="json"))
+    return 0 if report.ok else 1
+
+
+def _instant(given: str) -> datetime:
+    """An ISO 8601 time. One with no offset is UTC."""
+    at = datetime.fromisoformat(given)
+    return at.replace(tzinfo=UTC) if at.utcoffset() is None else at
+
+
+async def _costs_open(_: argparse.Namespace) -> int:
+    """Read-only, and from the database alone (ISS-49): 0 with the list, 2 when it could not be read."""
+    try:
+        report = await open_costs(_database_url())
+    except Exception as exc:
+        print(json.dumps({"error": str(exc), "type": type(exc).__name__}), file=sys.stderr)
+        return 2
+    _emit(report.model_dump(mode="json"))
+    return 0
+
+
+async def _costs_settle(args: argparse.Namespace) -> int:
+    """It writes, beside a running engine if there is one. 2 for anything refused: nothing was written."""
+    try:
+        settings = EngineSettings.from_env()
+    except ValueError as refused:  # pydantic's, which names the settings and echoes no value
+        print(json.dumps({"error": str(refused), "type": "InvalidSettings"}), file=sys.stderr)
+        return 2
+    try:
+        if bool(args.payment_session) == bool(args.write_off):
+            raise InvalidRequest("say one of --payment-session and --write-off")
+        report = await settle_costs(
+            settings, by=args.by, reason=args.reason, job_id=args.job, attempt_number=args.attempt,
+            seq=args.seq, payment_session_id=args.payment_session, allocation_id=args.allocation,
+            ended_from=args.ended_from, ended_before=args.ended_before,
+        )  # fmt: skip
+    except Exception as exc:
+        print(json.dumps({"error": str(exc), "type": type(exc).__name__}), file=sys.stderr)
+        return 2
+    _emit(report.model_dump(mode="json"))
+    return 0
 
 
 async def _gen_docs(args: argparse.Namespace) -> int:

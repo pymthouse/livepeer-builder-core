@@ -32,7 +32,7 @@ from livepeer_builder.services.policy import DefaultPolicy
 from livepeer_builder.store import SqlStore
 from livepeer_builder.store import schema as t
 from livepeer_builder.testing import FixedClock
-from tests.store.conftest import make_attempt, make_job
+from tests.store.conftest import make_attempt, make_job, signed_session
 from tests.store.test_usage_set_aside import stored_usage, usage_row
 
 ADMIN = ActorContext(actor_id="operator", credential_kind="clearinghouse_admin")
@@ -71,17 +71,22 @@ async def test_an_admin_s_sync_and_the_loop_s_over_the_same_page_both_end_and_co
     job = make_job(clock)
     await sql.create_job(job, None)
     await sql.start_attempt(make_attempt(job.id, clock))
-    await sql.finish_attempt(make_attempt(job.id, clock, manifest_ids=("m-u1",), allocation_id="a1"))
+    await sql.finish_attempt(
+        make_attempt(job.id, clock, allocation_id="a1").model_copy(
+            update={"sessions": (signed_session("m-u1", payment_session_id="s-u1"),)}
+        )
+    )
     left_out = SetAsideUsage(id="bad", reason="unknown_status", raw='{"id": "bad", "status": "mystery"}')
     page = UsagePage(items=(usage_row(clock, "u1"), usage_row(clock, "u2")), set_aside=(left_out,))
-    costs = CostService(sql, DefaultPolicy(), clock, CostSyncWorker(OnePageForBoth(page), sql))
+    source = OnePageForBoth(page)  # two services: within one, a sync waits for the one that is running (D88)
+    costs, other = (CostService(sql, DefaultPolicy(), clock, CostSyncWorker(source, sql)) for _ in range(2))
 
     with caplog.at_level(logging.WARNING, logger="livepeer_builder.services.costs"):
-        reports = await asyncio.gather(costs.sync_now(ADMIN), costs.sync_once())
+        reports = await asyncio.gather(costs.sync_now(ADMIN), other.sync_once())
 
     events = [(record.event, getattr(record, "row_id", None)) for record in caplog.records]
     assert events == [("costs.usage_set_aside", "bad")]  # logged once, and no ``costs.sync_failed``
-    assert costs.last_error is None and costs.set_aside_rows == 1
+    assert (costs.last_error, other.last_error) == (None, None)
     assert [report.rows_seen for report in reports] == [3, 3]  # each read the whole page
     assert sum(report.rows_new for report in reports) == 2
     assert sorted(report.rows_set_aside for report in reports) == [0, 1]
@@ -89,7 +94,7 @@ async def test_an_admin_s_sync_and_the_loop_s_over_the_same_page_both_end_and_co
     cost = await sql.get_projection(job.id)
     assert cost is not None
     assert (cost.status, cost.fees.row_count, cost.fees.fee_eth) == ("observed", 1, Decimal("1E-18"))
-    assert await sql.jobs_for_projection([]) == []  # the stored projection is the job's current one
+    assert await sql.jobs_for_projection() == []  # the stored projection is the job's current one
 
 
 def projection(job_id: UUID, clock: FixedClock, fee: str) -> JobCost:
@@ -117,12 +122,14 @@ def looks_before_the_other_commits(store: SqlStore) -> None:
         return statement, parameters
 
 
-@pytest.mark.parametrize(("slower_s_evidence", "kept"), [(2, "0.75"), (1, "0.75"), (0, "0.5")])
+@pytest.mark.parametrize(("slower_s_evidence", "kept"), [(2, "0.75"), (1, "0.5"), (0, "0.5")])
 async def test_a_first_projection_another_sync_stored_since_this_one_looked_fails_nothing(
     sql: SqlStore, clock: FixedClock, slower_s_evidence: int, kept: str
 ) -> None:
     """The slower sync's insert meets the faster one's row. Nothing fails, and the job keeps one
-    projection: the slower sync's when its evidence is as new or newer, else the faster one's."""
+    projection: the slower sync's when its evidence is newer, else the faster one's. With the same evidence
+    the first stands (D75): the two can differ only by usage stored between their reads, which put the
+    projection out of date, so the next sync computes it again."""
     job = make_job(clock)
     await sql.create_job(job, None)
     await sql.save_projection(projection(job.id, clock, "0.5"), evidence_version=1)  # the faster sync

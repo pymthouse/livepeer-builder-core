@@ -31,17 +31,23 @@ from livepeer_builder.protocols import AccessPolicy, DiscoverySource
 
 # -- 1. Authenticator: trust the enterprise SSO gateway, verified by HMAC ----------------------------
 
-SECRET = b"shared-with-the-sso-proxy"
+SECRET = b"shared-with-the-sso-proxy"  # the tests' secret: published here, so never a deployment's
 DIRECTORY = {"alice": "red", "bob": "red", "carol": "blue"}
 
 
 class SignedSsoHeaderAuthenticator:
     """The enterprise SSO proxy signs (user, tenant, team). Unsigned headers are never trusted."""
 
+    # The credential, named so the session proxy never sends it on to a runner's app
+    # (HeaderCredentialAuthenticator): the signature has no expiry, so whoever holds it signs in as the user.
+    credential_headers = frozenset({"x-sso-user", "x-sso-tenant", "x-sso-team", "x-sso-signature"})
+
     def __init__(
         self,
         shared_secret: bytes,
     ) -> None:
+        if not shared_secret:  # HMAC takes an empty key, and anyone could sign with it
+            raise ValueError("the SSO proxy's secret is empty")
         self._secret = shared_secret
 
     async def authenticate(self, request: AuthRequest) -> ActorContext | None:
@@ -68,14 +74,20 @@ class SignedSsoHeaderAuthenticator:
 
 
 def sign(secret: bytes, user: str, tenant: str, team: str) -> str:
-    return hmac.new(secret, f"{user}|{tenant}|{team}".encode(), hashlib.sha256).hexdigest()
+    """HMAC-SHA256 of the three fields, each as a netstring (``<length in bytes>:<UTF-8 bytes>,``). With a
+    plain delimiter, a field holding it signed as another split of the same text: ``("a|b", "c")`` and
+    ``("a", "b|c")`` had one signature."""
+    signed = b"".join(b"%d:%s," % (len(data), data) for data in (f.encode() for f in (user, tenant, team)))
+    return hmac.new(secret, signed, hashlib.sha256).hexdigest()
 
 
 # -- 2. AccessPolicy: team-based reads, delegating everything else to the default -----------------
 
 
 class TeamReadPolicy:
-    """Teammates can read each other's jobs and costs. Writes and admin keep the default rules."""
+    """Teammates can read each other's jobs and costs. Writes and admin keep the default rules. Two actors
+    are teammates only when the directory lists both in one team: an actor it does not list (every API-key
+    actor) is nobody's teammate, and reads under the default rules."""
 
     READS = frozenset({Operation.JOBS_READ, Operation.COSTS_READ})
 
@@ -89,7 +101,8 @@ class TeamReadPolicy:
 
     def check(self, actor: ActorContext, operation: Operation, resource: ResourceRef | None = None) -> None:
         owner = resource.owner_actor_id if resource else None
-        same_team = owner is not None and self._team_of.get(owner) == self._team_of.get(actor.actor_id)
+        team = self._team_of.get(actor.actor_id)
+        same_team = owner is not None and team is not None and self._team_of.get(owner) == team
         teammate_read = operation in self.READS and resource is not None and same_team
         if teammate_read and operation in actor.permissions and resource.tenant_id == actor.tenant_id:
             return
@@ -170,10 +183,11 @@ class ApprovedOrchestratorsOnly:
 
 
 # docs:start wiring
-def enterprise_supply() -> EngineSupply:
-    """Replace: parts that substitute a default outright, or that other parts depend on."""
+def enterprise_supply(sso_secret: bytes) -> EngineSupply:
+    """Replace: parts that substitute a default outright, or that other parts depend on. ``sso_secret`` is
+    the one the SSO proxy signs with: the deployment's own, with no default."""
     return EngineSupply(
-        authenticators=(SignedSsoHeaderAuthenticator(SECRET),),  # tried before the engine's API keys
+        authenticators=(SignedSsoHeaderAuthenticator(sso_secret),),  # tried before the engine's API keys
         secret_store=AuditedVaultSecretStore(),  # payment keys never touch the engine database
         selection=CheapestReadyFirst(),
     )

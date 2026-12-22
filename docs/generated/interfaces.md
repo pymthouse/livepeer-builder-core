@@ -14,6 +14,12 @@ classDiagram
         +async authenticate(request) ActorContext?
         +challenge() str?
     }
+    class HeaderCredentialAuthenticator {
+        <<interface>>
+        +credential_headers str[]
+        +async authenticate(request) ActorContext?
+        +challenge() str?
+    }
     class AccessPolicy {
         <<interface>>
         +check(actor, operation, resource) None
@@ -61,8 +67,8 @@ classDiagram
         <<interface>>
         +content_type str
         +headers tuple~str str~[]
-        +manifest_ids str[]
         +payment_sent bool
+        +payments PaymentReport[]
         +released bool
         +status_code int
         +__aiter__() AsyncIterator
@@ -182,6 +188,10 @@ classDiagram
         <<interface>>
         +async pending_costs_ended_before(ended_before, tenant_id, actor_id, limit) tuple~int tuple~UUID datetime~[]~
     }
+    class ActorByAllocation {
+        <<interface>>
+        +async actor_by_allocation(tenant_id, allocation_id) ActorAllocation?
+    }
     class SessionRepo {
         <<interface>>
         +async create_session(session) None
@@ -189,6 +199,12 @@ classDiagram
         +async list_sessions(tenant_id, actor_id, limit, after) Session[]
         +async live_sessions() tuple~Session SecretRef?~[]
         +async save_session(session, control_secret_ref) None
+    }
+    class EventRepo {
+        <<interface>>
+        +async events_after(tenant_id, actor_id, cursor, limit) LoggedEvents
+        +async new_epoch() str
+        +async purge_events(before) int
     }
     class SessionAddresses {
         <<interface>>
@@ -203,6 +219,7 @@ classDiagram
     }
     class Reservation {
         <<interface>>
+        +payments PaymentReport[]
         +async connect(request) AppSocket
         +async ended() enum?
         +async forward(request) ProxiedReply
@@ -258,13 +275,22 @@ classDiagram
         +async unattributed_usage(allocation_id) UsageRow[]
         +async usage_for_payment_sessions(payment_session_ids) UsageRow[]
     }
+    class PurgedFeesSnapshot {
+        <<interface>>
+        +async job_with_projection(job_id) tuple~Job JobCost?~?
+        +async projections_and_unprojected(tenant_id, actor_id, start, end) tuple~tuple~str JobCost~[] Job[]~
+        +async purged_fees(allocation_id) Fees
+        +async recent_with_projections(tenant_id, actor_id, limit, after) tuple~Job JobCost?~[]
+        +async unattributed_usage(allocation_id) UsageRow[]
+        +async usage_for_payment_sessions(payment_session_ids) UsageRow[]
+    }
     class Clock {
         <<interface>>
         +now() datetime
     }
     class EventFeed {
         <<interface>>
-        +async after(actor, cursor, limit) EventPage
+        +async after(actor, cursor, limit, epoch) EventPage
     }
     class SessionManager {
         <<interface>>
@@ -298,15 +324,18 @@ classDiagram
     class SdkReservation
     class SdkRunnerStream
     class SdkRunnerTransport
+    class SessionService
     class SqlCostSnapshot
     class SqlMaintenance
     class SqlStore
+    class StoreEventFeed
     class StoredSessionAddresses
     class SystemClock
     class TenantWires
     Authenticator <|.. ApiKeyAuthenticator
     Authenticator <|.. AuthenticatorChain
     Authenticator <|.. JwtBearerAuthenticator
+    HeaderCredentialAuthenticator <|.. AuthenticatorChain
     AccessPolicy <|.. DefaultPolicy
     SecretStore <|.. RoutingSecretStore
     SecretStore <|.. EncryptedDbSecretStore
@@ -342,7 +371,9 @@ classDiagram
     ServedTenantRepo <|.. SqlStore
     UsageEventSink <|.. CloudEventsSink
     PendingCostReads <|.. SqlStore
+    ActorByAllocation <|.. SqlStore
     SessionRepo <|.. SqlStore
+    EventRepo <|.. SqlStore
     SessionAddresses <|.. StoredSessionAddresses
     ReservationTransport <|.. SdkRunnerTransport
     Reservation <|.. SdkReservation
@@ -352,8 +383,11 @@ classDiagram
     CostSnapshot <|.. SqlCostSnapshot
     AllocationCostSnapshot <|.. SqlCostSnapshot
     PendingCostSnapshot <|.. SqlCostSnapshot
+    PurgedFeesSnapshot <|.. SqlCostSnapshot
     Clock <|.. SystemClock
+    EventFeed <|.. StoreEventFeed
     EventFeed <|.. ReservedEventFeed
+    SessionManager <|.. SessionService
     SessionManager <|.. ReservedSessions
 ```
 
@@ -364,6 +398,7 @@ classDiagram
 | `Authenticator` | `ApiKeyAuthenticator` | `livepeer_builder.adapters.auth` |
 | `Authenticator` | `AuthenticatorChain` | `livepeer_builder.adapters.auth` |
 | `Authenticator` | `JwtBearerAuthenticator` | `livepeer_builder.adapters.jwt` |
+| `HeaderCredentialAuthenticator` | `AuthenticatorChain` | `livepeer_builder.adapters.auth` |
 | `AccessPolicy` | `DefaultPolicy` | `livepeer_builder.services.policy` |
 | `SecretStore` | `RoutingSecretStore` | `livepeer_builder.adapters.secrets` |
 | `SecretStore` | `EncryptedDbSecretStore` | `livepeer_builder.adapters.secrets` |
@@ -399,7 +434,9 @@ classDiagram
 | `ServedTenantRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageEventSink` | `CloudEventsSink` | `livepeer_builder.adapters.usage_sink` |
 | `PendingCostReads` | `SqlStore` | `livepeer_builder.store.sql` |
+| `ActorByAllocation` | `SqlStore` | `livepeer_builder.store.sql` |
 | `SessionRepo` | `SqlStore` | `livepeer_builder.store.sql` |
+| `EventRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `SessionAddresses` | `StoredSessionAddresses` | `livepeer_builder.runtime.session_parts` |
 | `ReservationTransport` | `SdkRunnerTransport` | `livepeer_builder.adapters.sdk` |
 | `Reservation` | `SdkReservation` | `livepeer_builder.adapters.reservation` |
@@ -409,8 +446,11 @@ classDiagram
 | `CostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
 | `AllocationCostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
 | `PendingCostSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
+| `PurgedFeesSnapshot` | `SqlCostSnapshot` | `livepeer_builder.store.cost_reads` |
 | `Clock` | `SystemClock` | `livepeer_builder.adapters.clock` |
+| `EventFeed` | `StoreEventFeed` | `livepeer_builder.services.events` |
 | `EventFeed` | `ReservedEventFeed` | `livepeer_builder.services.reserved` |
+| `SessionManager` | `SessionService` | `livepeer_builder.services.sessions` |
 | `SessionManager` | `ReservedSessions` | `livepeer_builder.services.reserved` |
 
 ## Persistence sub-interfaces
@@ -423,5 +463,5 @@ classDiagram
 | `KeyRepo` | `insert_access_key`, `get_operation`, `access_key_by_hash`, `revoke_access_key`, `get_access_key`, `rotate_access_key`, `list_access_keys`, `count_active_admin_keys` |
 | `JobRepo` | `create_job`, `job_by_operation_ref`, `get_job`, `list_jobs`, `start_attempt`, `record_payment_evidence`, `finish_attempt`, `finish_job`, `set_usage`, `jobs_in_state`, `enqueue_job`, `queued_jobs`, `claim_job`, `requeue_unstarted`, `cancel_queued`, `expire_queued`, `finish_job_with_result`, `read_result`, `queued_stats` |
 | `OperationRepo` | `begin_operation`, `resume_operation`, `remember_operation`, `complete_operation`, `abandon_operation`, `get_operation` |
-| `CostRepo` | `cost_checkpoint`, `apply_usage`, `match_sessions`, `jobs_for_projection`, `job_for_projection`, `usage_for_payment_sessions`, `unattributed_usage`, `get_projection`, `cost_snapshot`, `save_projection` |
+| `CostRepo` | `cost_checkpoint`, `apply_usage`, `settle_waited`, `first_open_cost`, `jobs_for_projection`, `job_for_projection`, `usage_for_payment_sessions`, `unattributed_usage`, `get_projection`, `cost_snapshot`, `save_projection` |
 | `SecretRepo` | `put_secret`, `get_secret`, `delete_secret` |

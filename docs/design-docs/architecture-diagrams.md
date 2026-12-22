@@ -18,7 +18,7 @@ flowchart LR
     subgraph Enterprise["Enterprise (customer-facing)"]
         User(["Customer / agent"])
         App["Enterprise app<br/>accounts, retail pricing, billing"]
-        IdP["Enterprise identity provider<br/>(JWT bearer, M4)"]
+        IdP["Enterprise identity provider<br/>(JWT bearer)"]
     end
     subgraph Engine["livepeer-builder (this repo)"]
         API["REST service<br/>lpb serve"]
@@ -39,7 +39,7 @@ flowchart LR
     User --> App
     App -->|"imported (in-process)"| Core
     App -->|"or REST + engine key / JWT"| API --> Core
-    IdP -.->|"tokens (M4)"| App
+    IdP -.->|"tokens"| App
     Core --- DB
     Core -->|"sign (SDK)"| Signer
     Core -->|"LPB_DISCOVERY_URL: GET /discovery"| DiscSvc
@@ -75,7 +75,7 @@ flowchart TB
         Jobs["JobService<br/>AdmissionLimiter"]
         Pay["PaymentsService"]
         Costs["CostService<br/>CostSyncWorker"]
-        Res["Reserved: events,<br/>sessions (501)"]
+        Res["Events feed, sessions<br/>StoreEventFeed, SessionService"]
     end
     subgraph Protocols["protocols/ — extension seams (replace without patching core)"]
         direction LR
@@ -111,7 +111,7 @@ flowchart LR
         AppA["Enterprise backend"] -->|"ActorContext (built after its own login)"| EngA["BuilderEngine"]
     end
     subgraph B["Variant B: service"]
-        AppB["Enterprise backend or client"] -->|"Authorization: Bearer lpk_… (JWT in M4)"| Http["REST service"]
+        AppB["Enterprise backend or client"] -->|"Authorization: Bearer lpk_… or a JWT"| Http["REST service"]
         Http -->|"AuthenticatorChain → ActorContext"| EngB["BuilderEngine"]
     end
     EngA --> Pol["AccessPolicy.check on every operation"]
@@ -195,7 +195,7 @@ while nothing has been paid.
 sequenceDiagram
     autonumber
     actor A as Actor
-    participant J as JobService
+    participant J as JobService, Dispatcher (services/dispatch.py)
     participant Adm as AdmissionLimiter
     participant DB as SqlStore
     participant Pay as PaymentsService
@@ -226,7 +226,7 @@ sequenceDiagram
             T->>O: request + Livepeer-Payment
             alt runner answers 2xx
                 O-->>T: result
-                T-->>J: RunnerReply(manifest_ids, payment_sent=true)
+                T-->>J: RunnerReply(payments, payment_sent=true)
                 J->>DB: finish_attempt(succeeded, allocation_id, sessions) + finish_job(succeeded, ResultRef)
                 J-->>A: JobResult (+ Livepeer-Job-Id)
             else timeout or unreachable after payment
@@ -241,7 +241,7 @@ sequenceDiagram
 ```mermaid
 sequenceDiagram
     autonumber
-    participant W as CostSyncWorker (every 30 s)
+    participant W as CostSyncWorker (when CostSchedule says)
     participant U as BatteriesUsageSource
     participant Bat as Batteries GET /v1/usage
     participant DB as SqlStore
@@ -254,16 +254,16 @@ sequenceDiagram
             W->>DB: reset the cursor, resync from the start (known rows skipped)
         else page
             Bat-->>U: items, next_cursor ("" on the last page)
-            W->>DB: apply_usage(new rows, checkpoint) in one transaction (evidence version +1: jobs with a new row on a matched session)
+            W->>DB: apply_usage(new rows, checkpoint) in one transaction (evidence version +1: jobs with a new row on a payment session)
         end
     end
-    C->>DB: match_sessions(new rows) on (allocation_id, manifest_id) (evidence version +1: jobs whose match changed)
-    C->>DB: jobs_for_projection(affected job ids, plus every out-of-date or pending projection)
-    loop each affected job
+    C->>DB: settle_waited(when the read began) (evidence version +1: jobs whose payments wait no longer)
+    C->>DB: jobs_for_projection() → the open costs with newer evidence
+    loop each of them
         C->>DB: job_for_projection(job id) → the job, its evidence version read first
-        C->>DB: usage_for_payment_sessions(matched payment_session_id)
+        C->>DB: usage_for_payment_sessions(payment_session_id)
         C->>C: classify → delivered / failed_after_payment / uncertain / pending
-        C->>DB: save_projection(observed, or corrected if the total changed) at that version, never over a newer one
+        C->>DB: save_projection(observed, or corrected if the total changed) at that version, never over a newer one. A final one closes the cost
     end
 ```
 
@@ -286,7 +286,7 @@ sequenceDiagram
     C->>C: the allocation to reconcile: the current one, or the named one if it is the actor's (else 404)
     C->>DB: projections_and_unprojected(app, actor) → fresh projections (each with its job's runner app), jobs none covers (running, ended since, older evidence version)
     C->>C: classify the uncovered jobs live (running ones are pending) → sum by cost_class the attempts that allocation paid
-    C->>DB: unattributed_usage(allocation) (rows with no matched payment session)
+    C->>DB: unattributed_usage(allocation) (rows whose payment session is no job's)
     C->>Pay: read_allowance(allocation)
     Pay->>Bat: GET /v1/allocations/{id} → spent_usd
     C-->>Op: by_class (with pending) + unattributed + balanced (spent == sum) + other_allocations
@@ -311,6 +311,7 @@ sequenceDiagram
             J->>DB: finish_job(failed, Failure(interrupted))
         end
     end
+    BE->>DB: sessions.recover: a session a restart left open ends interrupted (ISS-27)
     BE->>DB: queued_stats: what the async worker finds waiting
     BE->>BE: discovery refresh, then the background loops (discovery, cost sync, retention, the async worker)
 ```

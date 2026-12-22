@@ -1,4 +1,4 @@
-"""Token payments the engine signs itself (D53, D88).
+"""Token payments the engine signs itself (D53, D91).
 
 The SDK's payment request sends a type and a single ceiling. A tokens payment also sends the input
 and output counts and a pair of ceilings, so this module posts that body, reads the orchestrator's
@@ -215,7 +215,7 @@ async def _top_up(request: Any, session: Any, counts: dict[str, int]) -> str | N
     answers that the session's carried credit covers them has already paid the orchestrator for them: they
     count as signed."""
     try:
-        await request._events.remember(session.manifest_id)
+        await request._events.remember(session)  # once: a session already remembered is left as it is
         try:
             signed = await sign_token_payment(request, session, counts)
         except LivepeerHTTPError as error:
@@ -229,7 +229,7 @@ async def _top_up(request: Any, session: Any, counts: dict[str, int]) -> str | N
         except asyncio.CancelledError:
             request._events.unknown = True  # cancelled while signing: the signer may have signed
             raise
-        await request._events.confirmed(session.manifest_id)
+        await request._events.confirmed()  # this chunk's signing is a charge: it counts (ISS-49)
         await _post_payment(session._challenge.payment_url, signed)
     except SignerRefreshRequired:
         return "signer_refresh"

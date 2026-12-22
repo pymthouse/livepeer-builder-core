@@ -12,6 +12,7 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -25,10 +26,12 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    false,
     text,
 )
 from sqlalchemy.types import TypeDecorator
 
+from livepeer_builder.contracts.costs import SET_ASIDE_RAW_LIMIT
 from livepeer_builder.utils import utc
 
 
@@ -49,14 +52,14 @@ metadata = MetaData()
 ID = 200  # length for opaque external identifiers
 AMOUNT = 64  # length for decimal strings
 
-# -- 0001: access and execution records --------------------------------------------------------------
+# -- access and execution records --------------------------------------------------------------------
 
 access_keys = Table(
     "lpb_access_keys",
     metadata,
     Column("key_id", String(64), primary_key=True),
     Column("token_hash", String(64), nullable=False, unique=True),
-    Column("kind", String(32), nullable=False),  # a credential kind; 32 since 0014: clearinghouse_admin
+    Column("kind", String(32), nullable=False),  # a credential kind
     Column("actor_id", String(ID), nullable=False),
     Column("tenant_id", String(ID), nullable=False),
     Column("permissions", JSON, nullable=False),
@@ -84,17 +87,19 @@ jobs = Table(
     Column("created_at", UTCDateTime, nullable=False),
     Column("completed_at", UTCDateTime, nullable=True),
     Column("evidence_version", Integer, nullable=False, server_default=text("0")),  # +1 per evidence change
-    # 0009 (D57): a job re-dispatched under its reference after it never reached a runner
+    # D57: a job re-dispatched under its reference after it never reached a runner
     Column("retry_of", String(36), nullable=True),  # the failed job this one retries
     Column("superseded_by", String(36), nullable=True),  # the job that retried this one
-    # 0016 (ISS-26): an async job's claim by a worker
+    # ISS-26: an async job's claim by a worker
     Column("started_at", UTCDateTime, nullable=True),  # when it was claimed; None while it is queued
     # Times a worker claimed it, which is also the number of its latest claim: it only ever grows.
     Column("claims", Integer, nullable=False, server_default=text("0")),
     # How many of those claims were given back by a job that only had to wait: not counted toward the three
     Column("claims_given_back", Integer, nullable=False, server_default=text("0")),
-    # 0018: the caller's attributes when the job was created, for its events; null when it had none
+    # 0101: the caller's attributes when the job was created, for its events; null when it had none
     Column("attributes", JSON, nullable=True),
+    # ISS-49: the job has ended and its final cost is not stored yet
+    Column("cost_open", Boolean, nullable=False, server_default=false()),
 )
 Index(  # the job holding a reference is the one not superseded; superseded ones keep theirs for history
     "lpb_jobs_operation_ref",
@@ -107,6 +112,12 @@ Index(  # the job holding a reference is the one not superseded; superseded ones
 )
 Index("lpb_jobs_owner_created", jobs.c.tenant_id, jobs.c.actor_id, jobs.c.created_at)
 Index("lpb_jobs_state", jobs.c.state)
+Index(  # the jobs whose cost is open, however long the history
+    "lpb_jobs_cost_open",
+    jobs.c.completed_at,
+    sqlite_where=text("cost_open"),
+    postgresql_where=text("cost_open"),
+)
 
 JOB_ID = "lpb_jobs.id"  # what every table of a job's own rows points at, and goes with
 
@@ -138,14 +149,18 @@ payment_sessions = Table(
     Column("payment_session_id", String(ID), nullable=True),
     Column("match_status", String(16), nullable=False),
     Column("payment_state", String(16), nullable=False, server_default="paid"),  # D54
+    # ISS-49: the session's signings, each of which is a charge, or may be one. NULL is unknown.
+    Column("answered", Integer, nullable=True),
+    Column("unanswered", Integer, nullable=True),
+    # why no further charge is waited for: "waited" or "written_off". NULL: what is stored decides
+    Column("settled", String(16), nullable=True),
     ForeignKeyConstraint(
         ["job_id", "attempt_number"], ["lpb_attempts.job_id", "lpb_attempts.number"], ondelete="CASCADE"
     ),
 )
-Index("lpb_payment_sessions_manifest", payment_sessions.c.manifest_id)
-Index("lpb_payment_sessions_session", payment_sessions.c.payment_session_id)
+Index("lpb_payment_sessions_session", payment_sessions.c.payment_session_id, unique=True)
 
-# -- 0002: payments and cost projections --------------------------------------------------------------
+# -- payments and cost projections -------------------------------------------------------------------
 
 actors = Table(
     "lpb_actors",
@@ -155,14 +170,14 @@ actors = Table(
     Column("grant_id", String(ID), nullable=False),
     Column("allocation_id", String(ID), nullable=False, unique=True),
     Column("api_key_id", String(ID), nullable=False),
-    # A SecretRef, never the key itself. Opaque text of any length since 0013 (#115): a vault's path.
+    # A SecretRef, never the key itself. Opaque text of any length (#115): a vault's path.
     Column("secret_ref", Text, nullable=False),
     Column("currency", String(3), nullable=False),
     Column("status", String(16), nullable=False),
     Column("created_at", UTCDateTime, nullable=False),
     Column("updated_at", UTCDateTime, nullable=False),
     Column("label", String(ID), nullable=False, server_default=""),  # readable beside an opaque actor_id
-    # Who holds the credential secret_ref names (0015): the configured store, or the work engine.
+    # Who holds the credential secret_ref names: the configured store, or the work engine.
     Column("credential_custody", String(16), nullable=False, server_default="secret_store"),
 )
 
@@ -225,9 +240,11 @@ cost_projections = Table(
     Column("first_observed_at", UTCDateTime, nullable=True),
     Column("updated_at", UTCDateTime, nullable=False),
     Column("evidence_version", Integer, nullable=False, server_default=text("0")),  # the job's, when computed
+    # how many times this cost was said final, and the last cost event's: 0 until the first
+    Column("revision", Integer, nullable=False, server_default=text("0")),
 )
 
-# -- 0010: the operation ledger (D57, ISS-11) ----------------------------------------------------------
+# -- the operation ledger (D57, ISS-11) ----------------------------------------------------------------
 
 # One repeat-safe admin command per caller scope and reference: the primary key is the unique
 # constraint the reference is stored under. Never a secret in context or result.
@@ -247,10 +264,10 @@ operations = Table(
     Column("completed_at", UTCDateTime, nullable=True),
 )
 
-# -- 0012: usage rows cost sync set aside (#114, C13) ----------------------------------------------------
+# -- usage rows cost sync set aside (#114, C13) ----------------------------------------------------------
 
-# A provider usage row the sync could not read or store, left out of every cost: its id, why, and the fee
-# it stated. The row's content is in the log (``costs.usage_set_aside``), never here. No purge.
+# A provider usage row the sync could not read or store, left out of every cost: its id, why, the fee it
+# stated and what it held (``lpb costs verify`` names it). No purge.
 usage_set_aside = Table(
     "lpb_usage_set_aside",
     metadata,
@@ -260,9 +277,11 @@ usage_set_aside = Table(
     Column("computed_fee_eth", String(AMOUNT), nullable=True),
     Column("computed_fee_usd", String(AMOUNT), nullable=True),
     Column("set_aside_at", UTCDateTime, nullable=False),
+    # up to 2000 characters of the row as received
+    Column("content", String(SET_ASIDE_RAW_LIMIT), nullable=False),
 )
 
-# -- 0016: async jobs (D69, ISS-26) -----------------------------------------------------------------------
+# -- async jobs (D69, ISS-26) -----------------------------------------------------------------------------
 
 # What a queued job runs with: its request, and the actor it was authorized for at submit. Kept only
 # while the job waits or runs: the transaction that ends the job deletes the row. Not encrypted.
@@ -289,7 +308,7 @@ job_results = Table(
 )
 Index("lpb_job_results_expires", job_results.c.expires_at)
 
-# -- 0018: job events (docs/contracts/engine.md#job-events) -----------------------------------------------
+# -- 0101: job events (docs/contracts/engine.md#job-events) ------------------------------------------------
 
 # The outbox of job events: one row per event the engine owes its sink, written in the transaction that
 # ended the job (``delivered``) or stored its cost (``cost``: one when it is first observed, then one per
@@ -313,7 +332,7 @@ usage_events = Table(
 Index("lpb_usage_events_due", usage_events.c.sent_at, usage_events.c.parked, usage_events.c.created_at)
 Index("lpb_usage_events_job", usage_events.c.job_id)
 
-# -- 0019: tenants a work engine serves beside its own (D89, proposed) ----------------------------------
+# -- 0102: tenants a work engine serves beside its own (D92, proposed) -----------------------------------
 
 # The secret-store reference of each tenant admin key the engine's admin registered. The key itself is
 # in the secret store; the engine's own tenant is a setting and has no row.
@@ -324,8 +343,9 @@ served_tenants = Table(
     Column("secret_ref", Text, nullable=False),
     Column("registered_at", UTCDateTime, nullable=False),
 )
-# -- 0020: persistent sessions (ISS-27, D70) -------------------------------------------------------------
-# ``relay`` (0021) is how the session's relayed WebSocket carries its start and end.
+
+# -- persistent sessions (ISS-27, D70) -------------------------------------------------------------------
+# ``relay`` is how the session's relayed WebSocket carries its start and end.
 
 # One row per session; its job is the job row with mode "session". ``control_secret_ref`` names the
 # SecretStore entry that holds the session's stop address (P2: never on a record), for a stop after a
@@ -351,5 +371,87 @@ sessions = Table(
 )
 Index("lpb_sessions_owner", sessions.c.tenant_id, sessions.c.actor_id, sessions.c.created_at)
 Index("lpb_sessions_state", sessions.c.state)
+
+# -- the event log (ISS-46, D75) --------------------------------------------------------------------------
+
+# One row per change to a job, its usage or its final cost, written in the change's own transaction
+# (store/events.py) and never updated. No foreign key on ``job_id``: an event outlives its job.
+events = Table(
+    "lpb_events",
+    metadata,
+    Column(
+        "sequence", BigInteger, primary_key=True, autoincrement=False
+    ),  # from lpb_event_log, not an identity
+    Column("id", String(ID), nullable=False, unique=True),
+    Column("type", String(32), nullable=False),
+    Column("schema_version", Integer, nullable=False),
+    Column("occurred_at", UTCDateTime, nullable=False),
+    Column("tenant_id", String(ID), nullable=False),
+    Column("actor_id", String(ID), nullable=False),
+    Column("job_id", String(36), nullable=False),
+    Column("operation_ref", String(ID), nullable=True),
+    Column("payload", JSON, nullable=False),
+)
+Index("lpb_events_tenant", events.c.tenant_id, events.c.sequence)
+Index("lpb_events_actor", events.c.tenant_id, events.c.actor_id, events.c.sequence)
+
+# One row each, which the migration inserts. ``epoch`` names this log: a restored database is another one.
+event_log = Table(
+    "lpb_event_log",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=False),
+    Column("next_sequence", BigInteger, nullable=False),
+    Column("epoch", String(36), nullable=False),
+)
+# Apart from the counter, so deleting old events never makes a writer wait.
+event_floor = Table(
+    "lpb_event_floor",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=False),
+    Column("floor", BigInteger, nullable=False),  # the highest sequence deleted; 0: none was
+)
+
+# -- what retention removed from the books (ISS-35, D79) ---------------------------------------------------
+# Written by a purge, in the transaction of each chunk it deletes (store/purged.py). Never purged.
+
+# The running total of the fees of deleted usage rows, for each allocation.
+purged_fees = Table(
+    "lpb_purged_fees",
+    metadata,
+    Column("allocation_id", String(ID), primary_key=True),
+    Column("fee_eth", String(AMOUNT), nullable=False),
+    Column("fee_usd", String(AMOUNT), nullable=True),  # null once any of them had no USD price
+    Column("row_count", BigInteger, nullable=False),
+)
+# The provider's id of each deleted usage row: one that is cached again is in the total already.
+# Its payment session too: an operator cannot give it to a payment.
+purged_usage = Table(
+    "lpb_purged_usage",
+    metadata,
+    Column("id", String(ID), primary_key=True),
+    Column("payment_session_id", String(ID), nullable=True),
+    # Whether its fee is in the purged total: an applied row's is, a quarantined one's is not.
+    Column("counted", Boolean, nullable=False),
+)
+Index("lpb_purged_usage_session", purged_usage.c.payment_session_id)
+# The payment sessions of purged jobs: their charges, still cached or still to come, are those jobs' fees.
+purged_sessions = Table("lpb_purged_sessions", metadata, Column("id", String(ID), primary_key=True))
+
+# -- what an operator said of a payment (ISS-49, D88) -----------------------------------------------------
+# Kept for good, also after the payment's job is purged: who settled a cost by hand, how and why.
+payment_answers = Table(
+    "lpb_payment_answers",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("job_id", String(36), nullable=False),
+    Column("attempt_number", Integer, nullable=False),
+    Column("seq", Integer, nullable=False),
+    Column("answer", String(16), nullable=False),  # "payment_session" or "written_off"
+    Column("payment_session_id", String(ID), nullable=True),
+    Column("answered_by", String(ID), nullable=False),
+    Column("reason", Text, nullable=False),
+    Column("answered_at", UTCDateTime, nullable=False),
+)
+Index("lpb_payment_answers_job", payment_answers.c.job_id)
 
 VERSION_TABLE = "lpb_alembic_version"

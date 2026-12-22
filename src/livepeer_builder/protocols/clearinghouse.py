@@ -64,7 +64,7 @@ class SignerProbe(Protocol):
 @runtime_checkable
 class ServedTenantKeys(Protocol):
     """Optional for the allocation manager of an engine in its ``work`` role: the tenants it serves at its
-    clearinghouse beside its own, by their tenant admin keys (D89, proposed). The remote adapter has it.
+    clearinghouse beside its own, by their tenant admin keys (D92, proposed). The remote adapter has it.
 
     ``register`` sends nothing until the clearinghouse has confirmed the key is ``tenant_id``'s (its grant
     is read with it), then stores the key in the engine's secret store; a key already registered for the

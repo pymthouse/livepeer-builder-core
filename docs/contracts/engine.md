@@ -1,9 +1,10 @@
 # Engine contract: discovery, jobs, results, usage
 
-**Ticket:** ISS-02 (streaming: M3, [plan](../exec-plans/completed/streaming-jobs.md); async jobs: M4, ISS-26) ·
-**Code:** `contracts/discovery.py`, `contracts/jobs.py`, `services/discovery.py`, `services/jobs.py`,
-`services/dispatch.py`, `services/async_jobs.py` · **Status:** immediate, streamed and async execution
-implemented; persistent reserved.
+**Ticket:** ISS-02 (streaming: M3, [plan](../exec-plans/completed/streaming-jobs.md); async jobs: M4, ISS-26;
+persistent sessions: M4, ISS-27) · **Code:** `contracts/discovery.py`, `contracts/jobs.py`,
+`contracts/sessions.py`, `services/discovery.py`, `services/jobs.py`, `services/dispatch.py`,
+`services/async_jobs.py`, `services/sessions.py` · **Status:** immediate, streamed, async and session
+execution implemented.
 
 Every model is a frozen pydantic v2 class. The same class is used in-process and as the REST
 schema ([generated/openapi.json](../generated/openapi.json)), so the two integration modes cannot
@@ -27,7 +28,7 @@ returns runner URLs and still checks `discover`.
 
 | Model | Meaning |
 | --- | --- |
-| `Runner` | One advertised runner: `url`, `app`, `mode` (`single-shot` or `persistent`), `orchestrator_url`, `capacity`, `capacity_used`, `capacity_available`, `price_info` as advertised, `observed_at`, and what the runner registered: `version`, `metadata` and `gpu`. The engine never interprets `metadata` |
+| `Runner` | One advertised runner: `url`, `app`, `mode` (`single-shot` or `persistent`), `orchestrator_url`, `capacity`, `capacity_used`, `capacity_available`, `price_info` as advertised, `observed_at`, and what the runner registered: `version`, `metadata`, `gpu` and `openapi_url`. The engine never interprets `metadata` and never fetches `openapi_url` |
 | `NetworkRate` | A wholesale network rate exactly as advertised: `amount`, `currency`, `unit`, `price_usd`, `source`. `amount` is `0` (free) or from `1e-300` to below `1e300` from any source, so the engine can always pad a positive amount into a positive float ceiling above the price; it never signs for `0`. Not a job quote and not a retail price ([Rates](#rates-iss-10)) |
 | `ObservedRate` | A `NetworkRate` as the catalog serves it, plus `observed_at` and `observed_by` |
 | `Offering` | One runner app in one `(currency, unit)`: its modes, the cheapest and dearest rate (`rate_low`, `rate_high`), `rate_status`, `stale`, runner and ready counts, and `observed_at` (the engine's last good poll). An app advertised in two units is two offerings. Its runners with no rate are one more offering, after those, with no range (`rate_low` and `rate_high` are `null`) and `rate_status` `missing`: they still serve jobs, so every app is listed |
@@ -131,7 +132,7 @@ reaches no runner. The node passes `%5C` on as `%5C`; it is refused because it d
 which the contract refuses as written. A lone surrogate is half of a UTF-16 pair, which JSON can write
 (`"\ud800"`) and no request target can encode; the 422 repeats it as that escape. A trailing `/` and a
 query string stay allowed; a query's slashes, dots and escapes are data. An empty path is the runner URL
-itself, and a path that is set must start with `/` (400, as before). Every path with no leading `/` gets
+itself, and a path that is set must start with `/` (400). Every path with no leading `/` gets
 that 400, whatever its segments (`run`, `a//b`, `../run` and `a%2Fb` alike); only a backslash, a control
 character, a lone surrogate or a fragment in it is a 422. The transport then sends the address
 without re-normalizing it: it percent-encodes only what a request target cannot hold as written (a space,
@@ -162,16 +163,16 @@ or from a `SelectionPolicy` that returns a runner discovery did not list, fails 
 
 An `Attempt` is one runner call. It records `allocation_id` (the allocation whose key paid),
 `sessions` (one entry per session the signer signed, in order, each with a `manifest_id` and a
-match of `unmatched`, `matched` or `ambiguous`), `payment_sent`, `outcome` (`in_flight`,
-`succeeded`, `refused`, `unreachable`, `payment_refused`, `payment`, `timeout`, `http`, `abandoned`,
-`payment_unknown`), the status
-code and timestamps. The cost key is the matched `payment_session_id`, not the manifest.
+match of `matched` once its payment session is known, else `unmatched`), `payment_sent`, `outcome` (`in_flight`,
+`succeeded`, `refused`, `unreachable`, `not_connected`, `payment_refused`, `payment`, `timeout`, `http`,
+`abandoned`, `payment_unknown`), the status
+code and timestamps. The cost key is the `payment_session_id`, not the manifest.
 
 An attempt also records `timings`, where the call's time went before the runner answered, in
 milliseconds: `challenge_ms` (the unpaid requests, until their 402s), `signing_ms` (the signer) and
 `response_ms` (the request the runner answered, until its response headers). A step the call never
-reached is `null`, each step adds up its repeats, and `timings` is `null` when the attempt is from
-before this, or from a transport that doesn't measure. Each call also logs them as
+reached is `null`, each step adds up its repeats, and `timings` is `null` when the
+transport doesn't measure. Each call also logs them as
 `runner.call_timings`.
 
 ### Behavior the contract fixes
@@ -272,7 +273,7 @@ before this, or from a transport that doesn't measure. Each call also logs them 
      `http` (402), and the final challenge remains unsigned. Metered live sessions
      sign renewal payments separately, outside the challenge signature cap.
    - **`payment`:** caller- or signer-side refusals: 401 or 403 (`not_authorized`) and 402
-     (`allowance_exhausted`). The stored manifest becomes `unpaid` (D54), so it is never matched or
+     (`allowance_exhausted`). The stored manifest becomes `unpaid` (D54), so it is never
      billed, and the job ends `failed`. They do **not** fail over, because every orchestrator would
      fail the same way. A signer that cannot be reached, or fails, before anything is signed is
      `payment` too (`signer_unavailable`, D58): a refused connection or a DNS failure on any signer
@@ -281,28 +282,30 @@ before this, or from a transport that doesn't measure. Each call also logs them 
      fail over either. A failed write of the manifest before signing is also `payment`: nothing was
      signed. A signer 5xx, timeout or lost reply **while signing** is not a refusal: it is
      `payment_unknown` (`signer_unknown`), the manifest stays `unknown`, and the job ends
-     `uncertain`. The cost stays `pending` until usage matches it.
+     `uncertain`, and so is its cost: with no id, no charge can be told to be this job's.
 2. **At most one dispatch per operation.** One `(tenant_id, actor_id, operation_ref)` dispatches at
    most one job that reaches a runner. A job that failed before any runner accepted the work may be
    dispatched again under the same reference (see [idempotency](#idempotency)).
 3. **The attempt row is written before the call** (`in_flight`) and updated after it. **The manifest is stored before
-   signing** (D54): the Live Runner transport calls the recorder's `remember(manifest_id)` with
-   `LivePaymentSession.manifest_id`, which stores it on the attempt as a session whose `payment_state` is
+   signing** (D54): the Live Runner transport calls the recorder's `remember(payment)` with the
+   challenge's manifest, which stores it on the attempt as a session whose `payment_state` is
    `unknown`, in a write the caller cannot cancel. If that write fails, nothing is signed: the attempt
    ends unpaid (`payment`) and the job is `failed`. A cancel or the open deadline during that write
    signs nothing either: once the write ends, the session is stored `unpaid`, so the job is `failed`
    with no cost. **`on_signed` makes the session `paid`** once the
    signer validates the manifest, before the paid request goes out, and the engine stores
    `payment_sent` then (D42). An expired challenge (a 480 refresh), `SkipPaymentCycle`, and a signer
-   400, 401, 402, 403 or 481 make it `unpaid`: it is never matched to usage and costs nothing, so a
+   400, 401, 402, 403 or 481 make it `unpaid`: it costs nothing, so a
    debit on it stays unattributed on the allocation and is never billed. So does a connection the
    signer refused, or a signer name that did not resolve (D58, Q3): aiohttp fails those before a
    byte of the request is written. A lost reply, a timeout, a dropped connection, a signer 5xx,
    or a cancel during `get_payment` is not a refusal: the session stays `unknown`, and the job pays no
-   other orchestrator. The cost stays `pending` until usage matches that manifest, which confirms it
-   `paid`; then the attempt is `uncertain` with the fee. This holds across a crash, because the
-   `unknown` session is stored before the signer is asked: a restarted job is `uncertain` with its
-   cost `pending`, never `none` at 0.
+   other orchestrator. The attempt's cost is `uncertain`, and a charge there may have been stays
+   `unattributed` (D88). This holds across a crash, because the `unknown` session is stored before the signer
+   is asked: a restarted job is `uncertain`, and so is its cost, never `none` at 0.
+   **The end of a job stores what it paid, in the same transaction** (D88): the payment provider's id of each
+   session, how many signings were `answered` and `unanswered`, and that the job's cost is open. If they
+   cannot be written, the job has not ended, so no delivered job is left with unknown counts.
    A cancel, a disconnect or a crash during
    the paid request, after `on_signed`, keeps the charge attributed to its job. If that write fails, the call goes on, and the write after the call, or the
    close after an error or cancel, stores the same sessions again. A report that arrives after the job
@@ -343,13 +346,12 @@ Limits such as `timeout_s` and `max_attempts` may differ between repeats.
 
 A job's `operation_ref` is the admin commands' `OperationRef`: 1 to 200 characters, no NUL. An empty
 string is a 422 that names the field (a `ValidationError` in process), before anything is written
-(#113, C19); it used to count as a reference, so a second empty-reference job of the same actor was
-answered as a repeat of the first. Send a real reference, or leave the field out.
+(#113, C19). Send a real reference, or leave the field out.
 
 | The reference names a job that… | Answer | Dispatched? |
 | --- | --- | --- |
 | does not exist | Runs it | yes |
-| exists with a different fingerprint | 409 `OperationConflict`, `code: operation_conflict` | no |
+| exists with a different fingerprint, or is an async job or a session's | 409 `OperationConflict`, `code: operation_conflict` | no |
 | is `running` | 409 `OperationInProgress`, `code: operation_in_progress`, `Retry-After: 1`, the job in the body | no |
 | `succeeded`, or ended `uncertain` | 409 `OperationExists`, `code: operation_exists`, the job in the body | no |
 | `failed`, and never reached a runner (below) | Runs a **new job** under the same reference | yes |
@@ -395,11 +397,14 @@ retention window may dispatch again, so use UUIDs or ULIDs.
 
 ### Failures
 
-`Failure` has `kind`, `message`, `status_code`, `body`, `payment_sent` and, for a payment failure or a
-cancel, `reason` (D58, D69). **Branch on `kind` for behavior** (it decides failover and cost) and on
-`reason` for what to tell the builder. `reason` is set only on `payment` and `payment_unknown`, and
-`cancelled` on `abandoned` (a queued async job its owner cancelled, ISS-26); jobs stored before D58 have
-none. Its type is `FailureReason`, which holds `PaymentReason`'s four values and `cancelled`. For a payment failure `message` is the engine's own words ("the signer refused payment:
+`Failure` has `kind`, `message`, `status_code`, `body`, `payment_sent` and, where the kind alone does not
+say why, `reason` (D58, D69, D71). **Branch on `kind` for behavior** (it decides failover and cost) and on
+`reason` for what to tell the builder. Each reason belongs to one kind: `not_authorized`,
+`allowance_exhausted` and `signer_unavailable` to `payment`; `signer_unknown` to `payment_unknown`;
+`cancelled` (a queued async job its owner cancelled, ISS-26) and `released` (T17) to `abandoned`; `restart`
+and `final_save_failed` to `interrupted`; `queue_expired` to `no_capacity`; `not_connected` to
+`unreachable`. Jobs stored before D58 have none. Its type is `FailureReason`: `PaymentReason`'s four values
+and those six. For a payment failure `message` is the engine's own words ("the signer refused payment:
 allowance exhausted (HTTP 402)") and `status_code` is the signer's status, when it answered; the
 signer's URL and its own text go to the engine log only, and `body` is never the signer's
 ([payments.md](payments.md#who-answers-what)).
@@ -502,7 +507,7 @@ problem, so the adapters cannot drift.
 | `category`, `recovery` | by code | What a failure is about and what is safe next ([category and recovery](#category-and-recovery)): on a failed job's problem, and on an error with no job record that says what to do next |
 | `job`, `kind`, `reason` | `job_failed` | The job, and its failure's kind and reason |
 | `errors` | `validation_failed` | Each field a 422 refused, as FastAPI reports it (`type`, `loc`, `msg`, `input`) |
-| `job`, `operation`, `actor`, `milestone`, `ticket`, `limit_bytes` | by code | What the code names: the job holding a reference, the admin command holding it, the actor already allotted, the milestone of a reserved feature, the request size limit |
+| `job`, `operation`, `actor`, `milestone`, `ticket`, `limit_bytes`, `floor`, `resume_after`, `epoch` | by code | What the code names: the job holding a reference, the admin command holding it, the actor already allotted, the milestone of a reserved feature, the request size limit, and where an expired events cursor resumes |
 
 A failed job has **`Retry-After` exactly when its `recovery` is `retry`**: 10 seconds for a `payment`
 failure (the signer was unavailable, or refused every orchestrator), 5 otherwise. A job that may have
@@ -516,17 +521,18 @@ run (`check`), that an admin must act on, or that ran and failed asks nobody to 
 | `access_denied` | 403 | The credential may not do this |
 | `not_found` | 404 | Not found, or not the caller's (D44) |
 | `invalid_request` | 400 | A request the engine refuses before anything is written |
-| `invalid_cursor` | 400 | A paging cursor the engine did not write, wrote for another list, or that names an item not in the caller's list ([job history](#job-history)) |
+| `invalid_cursor` | 400 | A paging cursor the engine did not write, wrote for another list, or that names an item not in the caller's list: of another tenant or actor, or deleted. A filter such as `before` is not part of the check ([job history](#job-history)) |
 | `validation_failed` | 422 | A request FastAPI could not read: `errors` lists each field |
 | `request_too_large` | 413 | A body over the limit; `limit_bytes` says it |
 | `job_failed` | by `kind` ([failures](#failures)) | The job failed; its `kind`, `reason`, `category` and `recovery` are in the problem |
 | `operation_exists`, `operation_in_progress`, `operation_conflict` | 409 | A repeated `operation_ref` ([idempotency](#idempotency)) |
 | `job_not_finished`, `job_not_queued` | 409 | A result asked for too early; a cancel of a job that is not queued |
 | `result_expired` | 410 | A result that is gone, or was never kept |
+| `cursor_expired` | 410 | The events feed cannot go on from this cursor; `floor`, `resume_after` and `epoch` say where to resume. `category` `validation`, `recovery` `fix_request` ([events.md](events.md#resync)) |
 | `not_provisioned` | 402 | The actor has no allocation |
 | `already_allotted` | 409 | An allotment for an actor that has an allocation |
 | `no_capacity` | 503 + `Retry-After` | The engine's own admission limits are full |
-| `session_app_unavailable` | 502 | A session's app could not be reached through its proxy; the session stays open, so sending again may work. `category` `execution`, `recovery` `retry` ([persistent sessions](#persistent-sessions)) |
+| `session_app_unavailable` | 502 | (`SessionAppUnavailable` in process) A session's app could not be reached through its proxy; the session stays open, so sending again may work. `category` `execution`, `recovery` `retry` ([persistent sessions](#persistent-sessions)) |
 | `cursor_mismatch` | 400 | A usage cursor the provider refuses for this tenant. `category` `validation`, `recovery` `fix_request`: read the feed again |
 | `identity_unavailable` | 503 + `Retry-After` | The identity provider's signing keys cannot be read. Nothing was sent. `category` `access`, `recovery` `retry`. Not a payment failure |
 | `provider_unavailable` | 503 + `Retry-After` | The payment provider could not be reached. Nothing was sent: `category` `payment`, `recovery` `retry` |
@@ -535,7 +541,7 @@ run (`check`), that an admin must act on, or that ran and failed asks nobody to 
 | `provider_error` | 502 | Any other provider answer the engine cannot use |
 | `secret_reference_not_kept` | 500 | The secret store's reference cannot be stored; `detail` says what to do ([payments.md](payments.md#the-key-an-enterprises-engine-is-handed)) |
 | `runner_list_unread` | 503 + `Retry-After` | A clearinghouse that has read no runner list yet. `category` `capacity`, `recovery` `retry` |
-| `not_implemented` | 501 | A reserved feature; `milestone` and `ticket` name when |
+| `not_implemented` | 501 | (`NotImplementedInMilestone` in process) A reserved feature, or one this engine's parts cannot run (the events feed or sessions over a supplied store or transport that cannot hold them, or in the `clearinghouse` role); `milestone` and `ticket` name the ticket that built it, and `detail` why this engine does not offer it |
 | `internal` | 500 | An engine error that never leaves the services reached a route |
 
 A route FastAPI itself answers (a path no route has, a method a route does not take) keeps FastAPI's
@@ -552,7 +558,7 @@ on a status of 300 or more, and the job is recorded failed beside it
 response back **as it arrives**: a `JobStream` with the `Job` (state `running` until the stream
 ends), the runner's `status_code` and `content_type`, and an async iterator of `bytes`. The engine
 moves bytes; it never interprets them, so server-sent events, ndjson and audio all ride the same
-path (D29). The one exception is a token-priced runner's reply ([OpenAI routes](#openai-routes), D88 (8)),
+path (D29). The one exception is a token-priced runner's reply ([OpenAI routes](#openai-routes), D91 (8)),
 whose events the engine reads on their way to record the job's usage. Streaming is a delivery choice, not an execution mode: `mode` stays `immediate`.
 `jobs.streaming` is `None` when the configured transport cannot stream (D33); the REST route then
 answers 400.
@@ -571,11 +577,11 @@ async with stream:  # leaving the block ends the stream, however the block ends
 
 Everything up to the runner's answer is `run`: admission, idempotency, allotment, failover (a paid
 refusal at open moves to another orchestrator, as for `run`). The
-transport's `open` pays the 402 challenge before any byte flows, so `payment_sent` and the signed
-`manifest_ids` are known when the stream opens and are **written on the attempt before the first
-byte** (outcome `in_flight`, D31). Those ids are the validated signatures only. Ending the stream
-keeps the sessions the recorder already merged, and appends any signed id that is not already there,
-instead of replacing that list. A restart mid-stream therefore resolves the job as `uncertain`.
+transport's `open` pays the 402 challenge before any byte flows, so `payment_sent` and the payment
+session are known when the stream opens and are **written on the attempt before the first
+byte** (outcome `in_flight`, D31). Only validated signatures are. Ending the stream
+keeps the sessions the recorder already merged, appends any other, and stores their final counts of
+signings, which grow with each renewal until the stream is closed (D88). A restart mid-stream therefore resolves the job as `uncertain`.
 The admission slot is held until the stream ends.
 
 ### Deadlines (D35)
@@ -593,7 +599,7 @@ that fires before any connection exists is `not_connected` and does fail over
 ([failures](#failures), D71 Q2). The Live Runner transport enforces the first-byte
 limit itself and keeps the sessions signed so far: a timeout after the signer's payment was validated
 has `payment_sent=True` (job `uncertain`). A timeout or other non-refusal during signing leaves the
-stored manifest `unknown`, and the cost stays `pending` until usage matches it; the job is
+stored session `unknown`, and the cost `uncertain`; the job is
 `uncertain` (D53, D54). An explicit signer refusal makes it `unpaid`, which costs nothing, and so
 does a timeout while the manifest is being stored, before the signer is asked (job `failed`). The engine
 stops a transport that
@@ -622,7 +628,7 @@ disconnect under Starlette or anyio still writes the job and releases the slot. 
 when it succeeded or the caller stopped it, and raises `JobFailed` otherwise.
 
 Session rows are append-only (D39): the end-of-stream write adds manifests signed after the first
-byte and never resets a match cost sync made while the stream ran. A stream funded in several rounds
+byte and never takes back what is known of a payment. A stream funded in several rounds
 logs every round under one `payment_session_id`, as a buffered job does (20 October evidence: 16
 rows for one 55 s stream, matched mid-stream and still matched after the end).
 
@@ -660,16 +666,11 @@ runner's body unbuffered, with `Livepeer-Job-Id` in the headers.
   U+0080 to U+00FF, with no tab or space first or last (the server cannot write such a header, and the
   answer of a job that had run would be lost). Any other value is `application/octet-stream`, in `JobResult.content_type`,
   `JobStream.content_type`, the stored `ResultRef.content_type` and the REST answer alike; the job
-  succeeds and its body is unchanged. Before, a character Latin-1 cannot encode (`title="日本"` as text,
-  not as bytes) or a lone surrogate was a 500 after the job ran: the streamed job stayed `running`, and a
-  stored surrogate made every later read of the job a 500. A line break went out as written.
+  succeeds and its body is unchanged.
 
-  **Upgrading:** before this release those three fields held the media type alone, in lower case
-  (`application/json`), whatever parameters the runner sent. A caller that compares one with a bare
-  type (`content_type == "application/json"`) stops matching a runner that sends
-  `application/json; charset=utf-8`: read the media type as the part before the first `;`, without
-  regard to case. Job records written before the upgrade keep the bare value, so `GET /v1/jobs` and
-  `GET /v1/jobs/{id}` over retained jobs answer with both shapes.
+  The value carries whatever parameters the runner sent (`application/json; charset=utf-8`), so do not
+  compare it with a bare type: read the media type as the part before the first `;`, without regard to
+  case.
 
 **Transports:** streaming needs a `StreamingRunnerTransport` (`open` beside `call`). The SDK
 transport implements it. With a transport that has no `open`, `jobs.streaming` is `None` in-process and
@@ -738,16 +739,25 @@ should handle a failed load ("the provider no longer serves this file") instead 
 
 `GET /v1/jobs` (`jobs.list_jobs` in-process) lists jobs **newest first**, by `created_at` and then by
 id: an actor's own; for an admin or an auditor, every actor's in its tenant
-([access.md](access.md#answers)). `limit` is 1 to 500 (default 50).
+([access.md](access.md#answers)). `limit` is a whole number from 1 to 500 (default 50), over REST and
+in-process alike: in process, one outside it, or one that is no `int` (`1.5`, `True`), is `InvalidRequest`
+(400), after the permission. The sessions list holds its
+`limit` to the same bound, the cost projections to 1 to 25, an admin's actors list and a tenant's usage
+page to 1 to 1000.
 
 **Paging** (ISS-29, D72 point 3). A page that holds `limit` jobs has a `Link: <...>; rel="next"` header:
 the same list, with every other parameter as sent, and a `cursor` that continues after the page's last
 job. Follow it until a page has no `Link`; a page with fewer than `limit` jobs is the last, and a page
 after a full last one is empty. Jobs created in the same instant are neither skipped nor repeated. The
 cursor is opaque: pass it back as it was given. One the engine did not write, one written for another
-list, and one naming a job that is not in the caller's list (another actor's, or one retention deleted)
-are 400 `invalid_cursor`: list again from the first page. In-process, `jobs.list_jobs(actor,
-cursor=...)` takes the same cursor, and `livepeer_builder.contracts.paging.job_cursor(job.id)` writes one.
+list (sessions, cost projections), and one naming a job that is not in the caller's list
+are 400 `invalid_cursor`: list again from the first page. The caller's list here is the jobs of its
+tenant, and of its own actor unless it is an admin or an auditor: a job of another tenant or another
+actor, or one retention deleted, is not in it. The cursor is checked against that scope only, not
+against `before`: a page continues after the cursor's job among the jobs `before` lets through, so a
+cursor from a page read with another `before` is no `invalid_cursor`. With a `before` earlier than the
+cursor's job, that page is the first page of the narrower list. In-process, `jobs.list_jobs(actor,
+cursor=...)` takes the same cursor, and `livepeer_builder.job_cursor(job.id)` writes one.
 `GET /v1/costs/projections` (`costs.recent`) and an admin's actors lists (`payments.list_actors`, by
 tenant and actor) page the same way, each with a cursor of its own.
 
@@ -776,28 +786,24 @@ only for a succeeded job. The value keeps its source (`app_reported`). Usage is 
 cost. Engine-side meters (`engine_meter`) are a later extension.
 
 **A repeated report (#115, C20).** The store writes usage only where the job has none and is
-`succeeded`, in one statement, so of two reports at the same moment one is stored. Before, both
-succeeded and the second replaced the first.
+`succeeded`, in one statement, so of two reports at the same moment one is stored.
 
 | A report for a job that already has usage | Answer |
 | --- | --- |
 | the same quantities (a retry after a lost answer, or the slower of two identical reports) | 200 with the job and the **stored** usage, its `reported_at` included. Nothing is written |
-| other quantities | refused as before: `InvalidRequest` (HTTP 400), "usage was already reported for this job". The stored usage stays |
+| other quantities | refused: `InvalidRequest` (HTTP 400), "usage was already reported for this job". The stored usage stays |
 
 `FakeEngine` (`livepeer_builder.testing`) answers by the same rule, from the engine's own function:
 it keeps the usage on its job and answers a repeat as the table says.
 
-**Upgrading (tests that use `FakeEngine`):** the fake now refuses what the engine refuses, in the
-engine's words. A report with no quantities (`{}`) is refused, where the fake took it. A negative
-quantity is refused with "usage needs at least one non-negative quantity", where the fake said "usage
-quantities must be non-negative". A second report with other quantities is refused, where the fake took
-every report. A test that matched the old text, or relied on one of those reports passing, needs the
-change. The engine's own answers to these three are as they were.
+The fake refuses what the engine refuses, in the engine's words: a report with no quantities (`{}`) or a
+negative one ("usage needs at least one non-negative quantity"), and a second report with other
+quantities.
 
 The conditional write is optional for a store (`UsageOnceRepo.set_usage_once` in `protocols`). The
 packaged SQL store has it. With a supplied store without it, the engine checks the job it read and
 calls `set_usage`, which updates unconditionally: a repeat is answered as in the table, but two reports
-at the same moment can still both succeed, the later write replacing the earlier, as before.
+at the same moment can still both succeed, the later write replacing the earlier.
 
 ## Job events
 
@@ -876,7 +882,7 @@ actor has an allocation. It discovers nothing, pays nothing and takes no admissi
 
 | Submit | Answer |
 | --- | --- |
-| Accepted | The job, `queued`. REST: **202**, the job, `Location: /v1/jobs/{id}` and `Livepeer-Job-Id` |
+| Accepted | The job, `queued`. REST: **202**, the job, `Location: /v1/jobs/{id}` and `Livepeer-Job-Id`. `Location` is below the path the submit was sent to, so a mount's or a proxy's prefix is kept, as a list's `Link` keeps it |
 | The reference names an existing job | That job, in whatever state it is. REST: **200**, `Idempotent-Replayed: true`, `Location` and `Livepeer-Job-Id` ([below](#a-repeated-submit)) |
 | `return_http_errors`, or a stream (`?stream=true`, `Accept: text/event-stream`) | 400 `InvalidRequest`: only a stream hands back a runner's error answer, and an async job's answer is read once it has ended |
 | The actor has no allocation | The job is recorded `failed`, `not_provisioned`, and raised as `JobFailed` (402), as `jobs.run` fails it. Nothing is queued |
@@ -928,7 +934,7 @@ allocation revoked while the job waited fails it `not_provisioned`, and one that
   not pay goes on to its runners, full or not, as an immediate job does: its refusal costs nothing,
   and advertised capacity is a hint ([behavior](#behavior-the-contract-fixes), 1). A payment the
   signer refused (`payment`) and a `SelectionPolicy` that selects no runner (`no_offering`) fail the
-  job, unpaid, as they fail any job. An immediate job and a stream are asked as before: runners
+  job, unpaid, as they fail any job. An immediate job and a stream are asked in the other order: runners
   first, so `no_offering` comes before `not_provisioned`, and nothing makes them wait.
 - **An app nobody can run now is set aside, and still looked at.** An app with no runner listed, or
   whose priced runners are all full where the transport pays, is left out of a step as an app at its
@@ -1052,7 +1058,7 @@ by a rule of the engine's own. One conditional write ends the
 job `failed`, with kind `abandoned` and reason `cancelled`: nothing was dispatched or paid, and its cost
 is `none`. Cancelling a cancelled job again answers with it, 200, and writes nothing. A job a worker has
 claimed, or one that ended another way, is not cancelled: `JobNotQueued`, 409, `code: job_not_queued`,
-the job in the body. A cancelled job's result is 410. When the events feed is built (ISS-46) it reports a
+the job in the body. A cancelled job's result is 410. The [events feed](events.md) reports a
 cancel as `job.finished` with reason `cancelled`.
 
 ### A repeated submit
@@ -1141,10 +1147,10 @@ Errors keep the engine's own shape, `{"error": "<message>"}`, not OpenAI's
 `{"error": {"message", "type", "code"}}`. The statuses are the ones OpenAI clients act on: 401, 402, 404
 and 503.
 
-**A token-priced runner** (D88, [token payments](../exec-plans/active/token-payments.md)). The engine asks
+**A token-priced runner** (D91, [token payments](../exec-plans/active/token-payments.md)). The engine asks
 the runner to stream with usage on every chunk, and tops the payment up from the orchestrator's meter
 while it does. The job's measured usage is `input_tokens` and `output_tokens` from the last usage the
-stream reported. The engine owns this reply's format (D88 (8), an exception to D29):
+stream reported. The engine owns this reply's format (D91 (8), an exception to D29):
 
 - A caller that set `stream: true` gets the runner's events as they arrive, each as the runner sent it but
   for the usage the engine asked for: `usage` is taken off every chunk unless the caller set
@@ -1156,7 +1162,7 @@ stream reported. The engine owns this reply's format (D88 (8), an exception to D
   `message` for a chat request, and `text_completion` with `text` for `/v1/completions`, each with the
   stream's `id`, `created` and `model`, the `finish_reason`, and `usage` (`prompt_tokens`,
   `completion_tokens`, `total_tokens`). The message has `reasoning_content` when the model thought aloud,
-  and `tool_calls` when it called tools (D88 (9)): each call's `id`, `type` and `function.name`, and its
+  and `tool_calls` when it called tools (D91 (9)): each call's `id`, `type` and `function.name`, and its
   `function.arguments` joined from the pieces it streamed. `content` is `null` when the reply only calls
   tools.
 
@@ -1164,7 +1170,7 @@ Whether a model calls tools at all is the runner's: an OpenAI server started wit
 a `tools` request with text, or refuses it.
 
 The first payment is the input estimate and one output chunk. The meter is the orchestrator's word: it says
-when to top up, and the engine's own limits say how much (D88 (10), (11)). Every payment is checked against
+when to top up, and the engine's own limits say how much (D91 (10), (11)). Every payment is checked against
 them before the signer is asked:
 
 - **Output** stops at the call's cap: the larger of `max_tokens` and `max_completion_tokens`, lowered in the
@@ -1270,30 +1276,47 @@ any job left running (`uncertain` when anything may have paid). `get` and `list_
 list does). Its cost is the job's.
 
 **Over REST** ([rest.md](rest.md)). `POST /v1/sessions` is 201 with the session, `Location` and
-`Livepeer-Job-Id`, or 200 with `Idempotent-Replayed: true` for a repeat. `GET /v1/sessions` and
+`Livepeer-Job-Id`, or 200 with `Idempotent-Replayed: true` for a repeat. `Location` is below the path the
+open was sent to, so a mount's or a proxy's prefix is kept, as an async submit's is. `GET /v1/sessions` and
 `GET /v1/sessions/{session_id}` read them (`jobs.read`); `POST /v1/sessions/{session_id}/close` closes one
 (`jobs.run`) and answers it as it ended.
 
 **The proxy.** `{proxy_path}/{path}` takes GET, POST, PUT, PATCH and DELETE (`jobs.run`, the session's own
 actor; `sessions.forward` in-process), authenticated on every request, so a key revoked mid-session is
 refused at once. The app receives `{app_url}{path}`, with the path as the caller wrote it and normal as a
-job's path must be, the query as written (it is the app's: the route reads no query name of its own and
+job's path must be (it is what the route matched after `/app/`, so an escape written before it, such as
+`/%61pp/`, changes nothing; that slash itself written as `%2F` is an encoded separator, and the request is
+refused with 400 as one inside the app's path is), the query as written (it is the app's: the route reads no query name of its own and
 refuses none), the body (bounded by `LPB_HTTP_MAX_REQUEST_BYTES`, as every `/v1/` body), and the caller's
-headers less its credentials (`Authorization`, `Cookie`, API keys), the connection's framing,
-`Forwarded`, `X-Forwarded-*` and `Livepeer-*`. The target is sent as written, as a runner call's is
+headers less its credentials (`Authorization`, `Cookie`, API keys, and every header an authenticator of
+the engine names as its own, [access.md](access.md#protocols)), the connection's framing, `Forwarded`,
+`X-Forwarded-*` and `Livepeer-*`. In-process, the caller builds the `ProxiedRequest`, and the app receives
+the headers it holds. The target is sent as written, as a runner call's is
 (#113, C3): nothing in it is decoded or resolved on the way, and a `#` in the query is part of the query.
 The proxy keeps no cookie of its own, sends each request once (never again on a dropped connection), and
 adds no `Content-Type` to a body that had none. The caller receives the app's own status, its headers less
 framing, `Set-Cookie`, `Set-Cookie2`, `Server` and any that may name an address or realm (`Location`,
 `Content-Location`, `Link`, `Refresh`, `Via`, `Forwarded`, `Alt-Svc`, `WWW-Authenticate`,
-`Proxy-Authenticate`; P2), and its body as it arrives, an event stream included; nothing is decompressed
-and no redirect is followed. An answer the app breaks off ends without its closing chunk, so the caller
+`Proxy-Authenticate`; P2), each field as the app sent it and in its order, so two `Vary` or two
+`Content-Security-Policy` fields both arrive, and its body as it arrives, an event stream included; nothing
+is decompressed and no redirect is followed. Every answer of the app carries `X-Content-Type-Options: nosniff`, in place of
+any the app sent, so a browser takes the app's content type as given and never sniffs another (review of
+#106). An answer the app breaks off ends without its closing chunk, so the caller
 sees a cut transfer and not a short complete body, as with a job stream. The engine answers for itself
-only before the app does: 404 for a session that is not the caller's or not open, 400 for a path that is
+only before the app does: 404 for a session that is not the caller's own (an admin's credential included:
+[access.md](access.md)) or not open, 400 for a path that is
 not normal or a target that cannot be sent as written, 502 `session_app_unavailable` for an app it cannot
 connect to (the session stays open). Traffic restarts the idle timer, and no idle ending comes
 while an answer streams: the timer counts from the end of the last one. When the session ends, an answer
 still streaming ends there.
+
+**The proxy serves the app on the engine's origin.** The app's content keeps its own content type, so a
+browser can use the app through the proxy, and its HTML and scripts run on the engine's origin. No
+built-in authenticator reads a cookie, so a script there holds no credential the caller did not hand it.
+An embedder whose authenticator accepts cookies ([extending the engine](../design-docs/extending-the-engine.md))
+must serve the session proxy from an origin of its own, one the cookie is not sent to: otherwise a
+session's app could call every other route of the engine as the signed-in user, and read the answers.
+The result of a job is a download instead (`Content-Disposition: attachment`, [REST](rest.md)).
 
 **The WebSocket relay** (D70 point 2). The same `{proxy_path}/{path}` takes a WebSocket upgrade
 (`sessions.connect` in-process; `jobs.run`, the session's own actor). The upgrade is authenticated as
@@ -1349,7 +1372,7 @@ rule: a runner it returns that is persistent, or at such a URL, is never tried. 
 persistent runners serve fails a job `no_offering`, unpaid and with nothing sent, and a queued job for it
 waits as one whose app no runner serves does ([running](#running)). This is for now: a job for a
 persistent app is to take the session path (D70 point 3), and is not served as a job until it does. A
-runner with no `mode`, or one the engine does not know, takes jobs as before. `GET /v1/offerings` and
+runner with no `mode`, or one the engine does not know, takes jobs. `GET /v1/offerings` and
 `GET /v1/runners` still list persistent runners.
 
 ## Deployment, performance and recovery assumptions
@@ -1366,10 +1389,10 @@ These are the explicit decisions for ISS-02.
   the engine never retries it automatically.
 - **No SLA, refunds or financial recourse.** Failures and charges are reported and classified (see
   [payments.md](payments.md#cost-classification)). The enterprise decides what to bill.
-- **Performance:** admission limits bound concurrent dispatch. Discovery and cost sync run in the
-  background (default 15 s and 30 s). There are no latency guarantees in M2.
+- **Performance:** admission limits bound concurrent dispatch. Discovery runs in the
+  background (every 15 s by default), and usage is read when a job's cost needs it ([payments.md](payments.md#when-usage-is-read)). There are no latency guarantees in M2.
 - **Streaming is per job, not continuous media.** `jobs.streaming.stream` delivers one runner response as it
-  arrives (above); live media and persistent sessions remain M4 (ISS-27).
+  arrives (above). Persistent sessions are their own mode ([persistent sessions](#persistent-sessions), ISS-27).
 
 ## Opaque request bodies and stream headers
 
@@ -1407,8 +1430,7 @@ callers, preserving repeated fields as the runner sent them. Custom stream imple
 this property (an empty tuple when no headers exist). The shipped fakes support it. The SDK
 transport reads each name and value as its bytes in Latin-1, as it reads the `Content-Type` (#113, C27):
 no value holds a lone surrogate, so every pair can be logged, written as JSON and sent on as the bytes
-the runner sent. A value the runner wrote in UTF-8 reads as those bytes (`é` as `Ã©`); before this
-release it read as `é`, and a byte that is not UTF-8 as a lone surrogate. Nothing is replaced or left
+the runner sent. A value the runner wrote in UTF-8 reads as those bytes (`é` as `Ã©`). Nothing is replaced or left
 out here, a control character included. These
 headers are untrusted; applications must filter cookies, credentials, hop-by-hop fields and
 content framing before forwarding them to another client. The stock REST stream keeps its
@@ -1432,7 +1454,8 @@ ever sent twice: aiohttp's resend of an idempotent request on a dropped connecti
 every runner request (D56).
 
 The engine sends the runner request itself (D53), so no SDK change is needed: the SDK is installed
-from PyPI at `livepeer-gateway>=1.1.0` (it was pinned to upstream `main`, `2017a80` when this was
-written). An earlier draft pinned NE-Build-Track SDK commit `cd6ed5e`
+from PyPI at `livepeer-gateway>=1.1.0,<1.2`. An engine that pays (`LPB_SIGNER_URL` set) does not start on an
+SDK that keeps the signer's state elsewhere (`LivePaymentSession._state`): it would pay for jobs and never
+learn their cost. An earlier draft pinned NE-Build-Track SDK commit `cd6ed5e`
 ([SDK PR #6](https://github.com/NE-Build-Track/livepeer-python-gateway/pull/6)); that PR is
 replaced by this one. No streaming uploads or provider-specific request processing is added.

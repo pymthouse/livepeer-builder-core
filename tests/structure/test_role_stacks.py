@@ -12,8 +12,10 @@ variable; and nothing real is committed.
 The files are read as text, as tests/structure/test_dev_stack.py reads the dev stack's.
 """
 
+import base64
 import ipaddress
 import re
+import shutil
 import subprocess
 import tomllib
 from pathlib import Path
@@ -50,21 +52,25 @@ def service(project: Path, name: str) -> str:
     return found[0]
 
 
-def example_env(project: Path) -> dict[str, str]:
-    lines = (project / ".env.example").read_text().splitlines()
+def example_env(project: Path, name: str = ".env.example") -> dict[str, str]:
+    lines = (project / name).read_text().splitlines()
     pairs = (line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
     return {name: value for name, value in pairs}
 
 
 def engine_environment(project: Path) -> dict[str, str]:
-    """The engine's ``LPB_*`` settings as Compose would pass them with the example environment."""
+    """The engine's ``LPB_*`` settings as Compose would pass them with the example files: the lines of
+    the engine's ``env_file``, where it has one, then its ``environment``, which Compose puts over them."""
     given = example_env(project)
+    block = service(project, "engine")
 
     def resolve(match: re.Match[str]) -> str:
         return given.get(match.group(1)) or (match.group(2) or "")
 
     settings: dict[str, str] = {}
-    for name, value in re.findall(r"^      (LPB_\w+): (.*)$", service(project, "engine"), flags=re.M):
+    for file in re.findall(r'^    env_file: \["?(?:\$\{\w+:-)?([\w.]+)\}?"?\]$', block, flags=re.M):
+        settings |= {name: value for name, value in example_env(project, f"{file}.example").items() if value}
+    for name, value in re.findall(r"^      (LPB_\w+): (.*)$", block, flags=re.M):
         value = VARIABLE.sub(resolve, value.split("  #")[0].strip()).strip('"')
         settings[name] = value
     return settings
@@ -107,6 +113,68 @@ def test_the_enterprise_projects_engine_loads_in_its_work_role_and_knows_nothing
     assert settings.http_private_port is None
     services = re.findall(r"^  ([\w-]+):$", compose(ENTERPRISE).split("\nservices:\n", 1)[1], flags=re.M)
     assert services[0] == "engine" and "batteries" not in services and "signer" not in services
+
+
+def test_the_enterprise_engines_settings_are_a_file_of_its_own() -> None:
+    """Review of #106. Compose takes a variable exported in the shell before the one in ``.env``. An
+    ``LPB_SIGNER_URL`` left in that shell would make an engine pay whose ``.env`` said to run unpaid, and
+    another project's ``LPB_SECRET_KEY`` would start it with a key that reads none of its stored keys. So
+    the engine is handed ``engine.env`` as written, as the dev stack's is, and Compose reads none of its
+    settings."""
+    block = service(ENTERPRISE, "engine")
+    assert 'env_file: ["${ENGINE_ENV_FILE:-engine.env}"]' in block, (
+        "the engine's env_file is engine.env, or the one file ENGINE_ENV_FILE names for a second project"
+    )
+    assert "${LPB_" not in block, (
+        "name the setting in engine.env.example: a shell variable replaces ${LPB_...}"
+    )
+    assert not [name for name in example_env(ENTERPRISE) if name.startswith("LPB_")], (
+        ".env.example holds an engine setting: move it to engine.env.example"
+    )
+    assert sorted(example_env(ENTERPRISE, "engine.env.example")) == [
+        "LPB_CLEARINGHOUSE_TENANT_ID",
+        "LPB_CLEARINGHOUSE_TOKEN",
+        "LPB_CLEARINGHOUSE_URL",
+        "LPB_SECRET_KEY",
+        "LPB_SIGNER_URL",
+    ]
+    written = (ENTERPRISE / "engine.env.example").read_text().splitlines()
+    trailing = [line for line in written if "=" in line and not line.startswith("#") and " #" in line]
+    assert not trailing, f"Compose reads a comment after a value as the value: {trailing}"
+    # Compose expands ${NAME} in a value of an env file from the shell, so only a value with none is
+    # handed over as written (review of #349)
+    referring = [line for line in written if "=" in line and not line.startswith("#") and "$" in line]
+    assert not referring, f"a value that names a variable is read from the shell: {referring}"
+
+
+def test_the_runbooks_second_enterprise_has_an_engine_file_of_its_own() -> None:
+    """Review of #349. The runbook ran the project a second time, as tenant two, by setting the engine's
+    settings in the shell. The engine no longer reads them from there, so that project checked and
+    allotted as tenant one. It names a file of its own, with ``ENGINE_ENV_FILE``."""
+    text = runbook()
+    helper = text.split("ent2() {", 1)[1].split("\n}\n", 1)[0]
+    assert "ENGINE_ENV_FILE=$ES2/engine.env" in helper and "-p lpb-enterprise-two" in helper
+    assert not re.findall(r"^\s*LPB_\w+=\$", text, flags=re.M), (
+        "an LPB_ setting set in the shell reaches no engine: write it in the project's engine.env"
+    )
+    made = text.split("**A second enterprise, as tenant two.**", 1)[1].split("ent2 up -d", 1)[0]
+    assert "newkey $ES2/secret-key" in made, "a key from an earlier start stays: newkey leaves it"
+    for name, source in (
+        ("LPB_CLEARINGHOUSE_TOKEN", "$CS/tenant-two-key"),
+        ("LPB_CLEARINGHOUSE_TENANT_ID", "$CS/tenant-two-id"),
+        ("LPB_SECRET_KEY", "$ES2/secret-key"),
+    ):
+        assert f"setting $ES2/engine.env {name} < {source}" in made, (
+            f"{name} of the second enterprise's engine.env is not written from {source}"
+        )
+
+
+def test_the_enterprise_engine_runs_unpaid_when_its_file_names_no_signer() -> None:
+    """Review of #106: with the signer's line empty or removed, the engine loads, and with no signer."""
+    environment = engine_environment(ENTERPRISE)
+    assert environment.pop("LPB_SIGNER_URL") == "http://signer:8937"
+    for unset in ({}, {"LPB_SIGNER_URL": ""}):
+        assert EngineSettings.from_env(environment | unset).signer_url is None
 
 
 # -- what is published ----------------------------------------------------------------------------------------
@@ -320,7 +388,8 @@ def test_a_service_that_reads_an_owner_only_file_runs_as_root() -> None:
 
 
 def test_the_committed_files_hold_placeholders_and_no_real_address_or_path() -> None:
-    env = example_env(CLEARINGHOUSE) | example_env(ENTERPRISE)
+    enterprise = example_env(ENTERPRISE, "engine.env.example")
+    env = example_env(CLEARINGHOUSE) | example_env(ENTERPRISE) | enterprise
     secrets = sorted(name for name in env if name.endswith(("_TOKEN", "_KEY")))
     assert secrets == [
         "LPB_BATTERIES_GRANTS_TOKEN",
@@ -329,8 +398,8 @@ def test_the_committed_files_hold_placeholders_and_no_real_address_or_path() -> 
         "LPB_SECRET_KEY",
     ]
     assert "LPB_SECRET_KEY" not in example_env(CLEARINGHOUSE)  # it stores no allocation's key
-    assert example_env(ENTERPRISE)["LPB_SECRET_KEY"].startswith("replace-with-")
-    assert example_env(ENTERPRISE)["LPB_SIGNER_URL"] == "http://signer:8937"
+    assert enterprise["LPB_SECRET_KEY"].startswith("replace-with-")
+    assert enterprise["LPB_SIGNER_URL"] == "http://signer:8937"
     for name in secrets:
         assert env[name].startswith("replace-with-"), f"{name} in a .env.example is not a placeholder"
     assert set(env["WALLET_ADDRESS"]) == {"0", "x"}
@@ -344,7 +413,7 @@ def test_the_committed_files_hold_placeholders_and_no_real_address_or_path() -> 
         path for folder in (CLEARINGHOUSE, ENTERPRISE) for path in sorted(folder.rglob("*")) if path.is_file()
     ]
     committed.append(DEPLOY / "README.md")
-    ignored = ("secrets", ".env", "discovery.toml")
+    ignored = ("secrets", ".env", "engine.env", "discovery.toml")
     for path in committed:
         if path.name in ignored or "secrets" in path.parts:
             continue  # git-ignored, present only where the projects were set up
@@ -366,13 +435,78 @@ def test_what_is_not_committed_is_ignored_by_git_and_kept_out_of_the_image() -> 
         "deploy/clearinghouse/config/discovery.toml",
         "deploy/enterprise/secrets/",
         "deploy/enterprise/.env",
+        "deploy/enterprise/engine.env",
     ):
         assert line in gitignore, f".gitignore lacks {line}"
     dockerignore = (ROOT / ".dockerignore").read_text().splitlines()
-    for line in ("deploy/clearinghouse/secrets/", "deploy/enterprise/secrets/", "**/.env"):
+    for line in (
+        "deploy/clearinghouse/secrets/",
+        "deploy/enterprise/secrets/",
+        "deploy/enterprise/engine.env",
+        "**/.env",
+    ):
         assert line in dockerignore, (
             f".dockerignore lacks {line}: the engine image is built from the repository root"
         )
+
+
+EXAMPLES = [  # every committed file named *.env.*: the placeholders of each project
+    "deploy/clearinghouse/.env.example",
+    "deploy/dev-stack/.env.example",
+    "deploy/dev-stack/engine.env.example",
+    "deploy/dev-stack/keycloak/.env.example",
+    "deploy/enterprise/.env.example",
+    "deploy/enterprise/engine.env.example",
+]
+
+
+def test_another_engine_file_is_kept_out_of_git_and_out_of_the_image() -> None:
+    """Review of #106. ``ENGINE_ENV_FILE`` names any file, and the engine image is built from the
+    repository root with ``COPY . .``: a file of tenant credentials in the checkout under a name the
+    ignore rules do not know went into the image. The runbook keeps the second enterprise's file under
+    ``secrets/``, which git and the image both leave out, and the README says to keep one there or
+    outside the checkout. The image also leaves out a file named as an env file with something after it,
+    such as a copy kept as ``engine.env.bak``.
+
+    Review of #350: the committed examples were let in again by name, ``!**/*.env.example``. An exception
+    is asked after the rules above it and wins, so one filled in under ``secrets/`` or in a local stack's
+    folder went into the image, which no rule let through before. Each example is let in by its own
+    path."""
+    text = runbook()
+    assert "CS=$D/clearinghouse/secrets ES=$D/enterprise/secrets" in text and "ES2=$ES/two" in text
+    assert "ENGINE_ENV_FILE=$ES2/engine.env" in text, "the second enterprise's file is under secrets/"
+    assert "deploy/enterprise/secrets/" in (ROOT / ".gitignore").read_text().splitlines()
+    rules = (ROOT / ".dockerignore").read_text().splitlines()
+    for rule in ("**/secrets/", "**/*.env", "**/*.env.*", "deploy/dev-stack/paid/"):
+        assert rule in rules, f".dockerignore lacks {rule}"
+    let_in = [rule[1:] for rule in rules if rule.startswith("!")]
+    assert let_in == EXAMPLES, "each committed example is let in by its own path, and nothing else is"
+    wild = [rule for rule in let_in if "*" in rule or "?" in rule or "[" in rule]
+    assert not wild, (
+        f"an exception with a wildcard lets a file in from a folder a rule above leaves out: {wild}"
+    )
+    assert all(rules.index("**/*.env.*") < rules.index(f"!{path}") for path in let_in), (
+        "the last rule that matches decides: an exception stands after the rule it is an exception to"
+    )
+    # A committed file the image left out would read as deleted, and the version built in the image as
+    # one of a changed checkout (hatch-vcs): the rule takes no committed file but the examples let in.
+    git = shutil.which("git")
+    listed = (
+        subprocess.run(  # noqa: S603 - git, on this checkout
+            [git, "-C", str(ROOT), "ls-files"], capture_output=True, text=True, check=False
+        )
+        if git
+        else None
+    )
+    if listed is not None and listed.returncode == 0:  # a checkout, and not an unpacked source archive
+        named = sorted(name for name in listed.stdout.splitlines() if re.search(r"\.env\.[^/]+$", name))
+        assert named == let_in, (
+            "a committed file named *.env.* is let in by its path, or the image reads it as deleted"
+        )
+    readme = " ".join((ENTERPRISE / "README.md").read_text().split())
+    assert "under `secrets/`" in readme and "outside the checkout" in readme, (
+        "the README says where a file ENGINE_ENV_FILE names is kept"
+    )
 
 
 # -- who can read which credential (the reviewer's comments on #183) ----------------------------------------
@@ -454,3 +588,59 @@ def test_keep_saves_a_token_and_leaves_a_saved_key_when_none_comes_back(tmp_path
     assert keep(tmp_path, "") == (0, "lpk_first\n")  # a refused repeat: the saved key stays
     assert keep(tmp_path, "null") == (0, "lpk_first\n")
     assert keep(tmp_path, "lpk_second") == (0, "lpk_second\n")  # a key that was issued replaces the old one
+
+
+# -- a secret is written, never shown (the user's and the reviewer's comments on #349) ----------------------
+
+
+def helpers(*names: str) -> str:
+    """The runbook's own shell functions, by name."""
+    found = [re.search(rf"^{name}\(\) \{{.*?^\}}$", runbook(), flags=re.S | re.M) for name in names]
+    assert all(found), f"the runbook defines {names}"
+    return "\n".join(match.group(0) for match in found if match)
+
+
+def run(script: str, *arguments: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 - the runbook's own functions, on files of this test
+        ["/bin/bash", "-c", f"{helpers('newkey', 'setting')}\n{script}", "runbook", *arguments],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_runbook_writes_a_secret_key_and_a_setting_and_shows_neither(tmp_path: Path) -> None:
+    """A new key was made with ``print`` inside a ``sed`` command, and a token was put there with
+    ``$(cat ...)``: either is on a command line, which a process list and a traced shell show. ``newkey``
+    writes the key to a file only its owner reads, and ``setting`` reads a value from its input."""
+    key, env = tmp_path / "secret-key", tmp_path / "engine.env"
+    env.write_text((ENTERPRISE / "engine.env.example").read_text())
+    script = 'newkey "$1" && newkey "$1" && setting "$2" LPB_SECRET_KEY < "$1"'
+    first = run(script, str(key), str(env))
+    assert (first.returncode, first.stdout, first.stderr) == (0, "", ""), "nothing is shown"
+    made = key.read_text()
+    assert len(base64.urlsafe_b64decode(made)) == 32 and key.stat().st_mode & 0o777 == 0o600
+    assert run('newkey "$1"', str(key)).returncode == 0 and key.read_text() == made, (
+        "a key that is there stays"
+    )
+    after = example_env(tmp_path, "engine.env")
+    assert after == example_env(ENTERPRISE, "engine.env.example") | {"LPB_SECRET_KEY": made}
+    assert env.read_text().count("\n") == (ENTERPRISE / "engine.env.example").read_text().count("\n")
+
+    for script in ('setting "$2" LPB_SECRET_KEY < /dev/null', 'echo x | setting "$2" LPB_NOT_A_LINE'):
+        refused = run(script, str(key), str(env))
+        assert refused.returncode != 0 and made not in refused.stdout + refused.stderr
+        assert example_env(tmp_path, "engine.env") == after, (
+            "a setting that cannot be written changes nothing"
+        )
+
+
+def test_no_step_puts_a_secret_on_a_command_line_or_shows_one() -> None:
+    text = runbook()
+    assert not re.findall(r"sed -i .*LPB_\w+=", text), "sed carries the value in its arguments: use setting"
+    assert "print(base64" not in text, "a new key is written to its file by newkey, and printed nowhere"
+    readme = (ENTERPRISE / "README.md").read_text()
+    assert "ENGINE_ENV_FILE=engine.env.example docker compose --env-file .env.example config" in readme
+    assert "docker compose config --quiet" in readme
+    shown = [line for line in readme.splitlines() if "docker compose config`" in line]
+    assert not shown, f"docker compose config prints the engine's token and secret key: {shown}"

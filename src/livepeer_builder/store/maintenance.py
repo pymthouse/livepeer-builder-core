@@ -5,7 +5,7 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from livepeer_builder.contracts import PurgeReport
-from livepeer_builder.store.migrate import current_revision, schema_mismatch
+from livepeer_builder.store.migrate import current_revision, database_name, schema_mismatch
 from livepeer_builder.store.retention import purge
 
 
@@ -21,8 +21,8 @@ class SqlMaintenance:
 
     @property
     def database(self) -> str:
-        """The database this store is on, for a message: its URL with the password hidden."""
-        return self._engine.url.render_as_string(hide_password=True)
+        """The database this store is on, for a message (``database_name``)."""
+        return database_name(self._engine.url)
 
     async def schema_mismatch(self) -> str | None:
         """Why this database cannot run with this package's migrations, or None when it is current."""

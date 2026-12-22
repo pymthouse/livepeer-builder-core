@@ -1,4 +1,4 @@
-"""A token-priced call's payments, against a loopback signer and orchestrator (D88).
+"""A token-priced call's payments, against a loopback signer and orchestrator (D91).
 
 One aiohttp server plays the signer (``/generate-live-payment``) and the orchestrator's payment and meter
 endpoints, so ``adapters/token_funding.py`` posts and reads over real HTTP. The call and its payment
@@ -128,11 +128,11 @@ class Events:
         self.log: list[str] = []
         self.unknown = False
 
-    async def remember(self, manifest_id: str) -> None:
-        self.log.append(f"remember {manifest_id}")
+    async def remember(self, session: Any) -> None:
+        self.log.append(f"remember {session.manifest_id}")
 
-    async def confirmed(self, manifest_id: str) -> None:
-        self.log.append(f"confirmed {manifest_id}")
+    async def confirmed(self) -> None:
+        self.log.append("confirmed")
 
     def error(self, kind: str, message: str) -> RuntimeError:
         return RuntimeError(f"{kind}: {message}")
@@ -318,7 +318,7 @@ async def test_the_funding_tops_up_when_output_waits_and_stops_when_the_meter_go
     assert orchestra.metered == ["seg-0", "seg-0", "seg-1"]
     assert orchestra.signed[0]["tokens"] == {"input": 0, "output": OUTPUT_CHUNK}
     assert orchestra.paid == [("ticket", "seg-1")]
-    assert request._events.log == ["remember manifest-1", "confirmed manifest-1"]
+    assert request._events.log == ["remember manifest-1", "confirmed"]
     assert ended(caplog) == "meter_gone"
 
 
@@ -495,7 +495,7 @@ async def test_a_meter_figure_that_is_not_whole_wei_is_no_meter(orchestra: Orche
     assert await _meter(session(orchestra), job(segment="seg-0")) is None
 
 
-# -- what an orchestrator that lies can draw (D88 (11)) -----------------------------------------------
+# -- what an orchestrator that lies can draw (D91 (11)) -----------------------------------------------
 
 
 def lying(reads: int) -> list[Answer]:
@@ -936,7 +936,7 @@ def test_a_runner_s_context_limit_is_a_positive_count(metadata: str | None, limi
     assert context_limit(metadata) == limit
 
 
-# -- tool calls, and a reply relayed as it arrives (D88 (8)) ----------------------------------------------
+# -- tool calls, and a reply relayed as it arrives (D91 (8)) ----------------------------------------------
 
 
 def sse(*chunks: object) -> bytes:

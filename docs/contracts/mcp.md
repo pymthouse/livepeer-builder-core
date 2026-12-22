@@ -1,6 +1,6 @@
 # MCP contract
 
-The MCP server of ISS-30 (slice 2), built from the spike of 4 November 2026 under decision D73 in
+The MCP server of ISS-30 (slices 1 to 4), built from the spike of 4 November 2026 under decision D73 in
 [m4-decisions.md](../design-docs/m4-decisions.md) and the [ISS-30 guide](../design-docs/m4-guides/iss-30-mcp.md).
 What they ask for and this does not have yet is listed under [Not yet](#not-yet).
 
@@ -10,6 +10,8 @@ What they ask for and this does not have yet is listed under [Not yet](#not-yet)
 The engine's actor journey as MCP tools: a second transport beside REST, in the same process, over the
 work half of the facade (`WorkApi`) and the same authenticator chain. Every tool makes one facade call with
 the `ActorContext` the chain produced, so the services' `AccessPolicy` decides exactly as it does for REST.
+The two catalog tools, `list_offerings` and `describe_offering`, read the public catalog with no actor, as
+`GET /v1/offerings` does: they need only a credential the gate takes.
 The actor's tenant is the one its credential names, as for REST: no tool takes a tenant.
 
 ## Turning it on
@@ -24,9 +26,11 @@ missing. An embedder calls `mount_mcp(app, engine, settings)` (`livepeer_builder
 app, or passes `extend=functools.partial(mount_mcp, settings=settings)` to `serve` or `build_app` with
 `LPB_MCP` off (with it on, they mount MCP themselves, and a second mount of the same path is refused), or
 mounts `create_mcp_endpoint(engine, settings)` itself and runs its `run()` inside the host app's lifespan,
-leaving it before the engine stops. `tools=` on `mount_mcp`, `create_mcp_endpoint` and `create_mcp_server`
-adds the host's own tools on that same server, after the engine's. A name the server already has is
-refused when the server is built, and so is an async callback, which would add nothing. Behind the gate of
+leaving it before the engine stops; with OAuth that host also serves the metadata document
+([Authentication](#authentication)), which `mount_mcp` serves and the endpoint cannot. `tools=` on
+`mount_mcp`, `create_mcp_endpoint` and `create_mcp_server` adds the host's own tools on that same server,
+after the engine's. A name the server already has is refused when the server is built, and so is an async
+callback, which would add nothing. Behind the gate of
 `mount_mcp` and `create_mcp_endpoint`, a host tool reads the actor with `actor_of` on the request scope:
 the person who signed in to the client, the same credential the engine's tools see, and a request with no
 credential is 401 before any tool runs. `create_mcp_server` has no gate, so a tool on it, the engine's or
@@ -39,7 +43,7 @@ settings are the engine's: they say where MCP is served and to which origins.
 | `LPB_MCP` | `false` | Serve MCP |
 | `LPB_MCP_PATH` | `/mcp` | Where |
 | `LPB_MCP_ALLOWED_ORIGINS` | empty | Comma-separated; a request whose `Origin` is not listed is 403. No `Origin` (a CLI or backend) passes |
-| `LPB_MCP_MAX_RESULT_BYTES` | 1 MiB | Larger results come back as their `ResultRef` and a note, without bytes |
+| `LPB_MCP_MAX_RESULT_BYTES` | 1 MiB | Larger results come back without bytes: `size_bytes`, a note, and the job, whose `result` is the `ResultRef` |
 
 ## Where it is served
 
@@ -94,8 +98,18 @@ for one is refused at the other. Which one a request is for is where the engine 
 `AuthRequest`'s `endpoint`), never a reading of its path. The document is served at the app's own
 `/.well-known/oauth-protected-resource{LPB_MCP_PATH}`, where RFC 9728 puts it only for an engine at its
 origin's root, which is why the resource's path must be `LPB_MCP_PATH`; an engine mounted under a prefix
-still splits the audiences, but serves no document a client finds. `LPB_MCP_RESOURCE` is published in the document and in every 401, so the
-engine refuses to start unless it is the endpoint's own absolute URL: https (http only with
+still splits the audiences, but serves no document a client finds. `mount_mcp` serves the document beside
+the endpoint; a direct mount of `create_mcp_endpoint` does not, as the document sits at the origin's root,
+outside the endpoint. A host that mounts the endpoint itself serves `protected_resource(settings)`
+(`livepeer_builder.mcp_server.metadata`, `None` when there is none to serve) as JSON, with no credential, at
+`metadata_path(settings)` on the resource's origin: otherwise its 401 names a document nobody serves, and a
+client that only speaks OAuth cannot find the issuer (review of #106). The issuer named is one the engine
+verifies: with `LPB_MCP_RESOURCE` and `jwt`, the check of the issuer's tokens is the engine's own. A
+deployment may wrap that check through `decorate`, which keeps it inside the wrapper; one that supplies
+`authenticators=(...)` replaces it, the engine cannot tell what the supplied ones verify, and it does not
+start (review of #106). Such a deployment leaves `LPB_MCP_RESOURCE` unset. `LPB_MCP_RESOURCE` is published in
+the document and in every 401, so the engine refuses to start unless it is the endpoint's own absolute
+URL: https (http only with
 `LPB_JWT_ALLOW_HTTP`), a host, the path `LPB_MCP_PATH`, no user or password, no query or fragment (RFC
 8707), and nothing a header cannot carry (plain ASCII; no quote, backslash, space or control
 character). It also refuses to start with `LPB_MCP_RESOURCE` in `LPB_JWT_AUDIENCE`,
@@ -160,9 +174,10 @@ adapters cannot drift: the codes are REST's ([rest.md](rest.md), [engine.md](eng
 
 ## Not yet
 
-What the guide and D73 ask for and this code does not do yet: queueing an async job from `run_job`; the size and SHA-256 named beside the note of a result over the cap (they are in the job's
-`result`); the interoperability evidence with the pinned host (Claude Code, D73 point 7), which needs a dev
-stack. Without `LPB_MCP_RESOURCE` the engine serves no metadata, and an OAuth-only MCP client cannot find
+What the guide and D73 ask for and this code does not do yet: queueing an async job from `run_job`; the
+SHA-256 named beside the note of a result over the cap (it is in the job's `result`; the size is there, as
+`size_bytes`). The interoperability evidence with the pinned host (Claude Code, D73 point 7) was recorded on 9
+December 2026 ([evidence](../references/evidence/2026-12-09-iss-30-mcp-claude-code.md)). Without `LPB_MCP_RESOURCE` the engine serves no metadata, and an OAuth-only MCP client cannot find
 the identity provider by itself: give it a token or a key as a header.
 
 ## Connecting a client

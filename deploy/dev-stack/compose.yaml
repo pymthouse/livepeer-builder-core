@@ -2,8 +2,8 @@
 #
 # Batteries (embedded Kafka) + livepeer/node remote signer + the discovery service + the engine.
 # Orchestrators are assumed to exist on the network: discovery is livepeer/node's livepeer-discovery over
-# the orchestrators registered on Arbitrum (livepeer-onchain-discovery) and two discovery services, and the
-# signer only signs payments.
+# the orchestrators registered on Arbitrum (livepeer-onchain-discovery), two discovery services and one
+# orchestrator's own, and the signer only signs payments.
 # Upstream sources are pinned to the commits in docs/references/upstream-baseline.md.
 name: livepeer-builder-dev
 
@@ -40,8 +40,9 @@ services:
       clearinghouse:
         condition: service_healthy
 
-  # livepeer/node's own discovery, in front of three sources (config/discovery.toml): the chain's
-  # registrations (onchain-discovery, below), and two discovery services. Same image as the signer.
+  # livepeer/node's own discovery, in front of four sources (config/discovery.toml): the chain's
+  # registrations (onchain-discovery, below), two discovery services and open-pool's own. Same image as the
+  # signer.
   discovery:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}livepeer-builder-dev/node:7fafb26
     build:
@@ -72,7 +73,11 @@ services:
       context: ../..
       dockerfile: deploy/dev-stack/engine/Dockerfile
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}livepeer-builder-dev/engine:local
-    env_file: [.env]
+    # The engine's settings are a file of its own. .env is Compose's, and holds the RPC URL of
+    # onchain-discovery, which may hold a provider's key: the engine is handed none of it (review of
+    # #106). A file's values reach the container as written, so a variable exported in the shell that
+    # runs Compose, another project's LPB_SECRET_KEY for one, does not replace them (review of #347).
+    env_file: [engine.env]
     environment:
       LPB_DISCOVERY_URL: http://discovery:8939/discovery
     ports: ["127.0.0.1:8080:8080"]

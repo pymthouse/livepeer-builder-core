@@ -1,12 +1,13 @@
 """The FakeEngine's persistent sessions (ISS-27): the engine's ``SessionManager`` rules, with no runner and
 no payment.
 
-As the engine: ``jobs.run`` opens, closes and uses a session and ``jobs.read`` reads one; another actor's
-is ``NotFound``. The request's ceilings and the per-actor limit are checked first. A repeated
-``operation_ref`` answers the session it names, with ``OPERATION_REPLAYED`` set, and another request
-under it is ``OperationConflict``. An app no persistent runner serves fails the job ``no_offering`` and
-the session ``failed`` / ``open_failed``. An open session's job is ``running``, with one paid attempt on
-the app's first persistent runner; a close ends the session ``closed`` and its job ``succeeded``.
+As the engine: ``jobs.run`` opens, closes and uses a session and ``jobs.read`` reads one; another actor's is
+``NotFound``, and an admin reads and closes one but does not use it. The request's ceilings and the
+per-actor limit are checked first. A repeated ``operation_ref`` answers the session it names, with
+``OPERATION_REPLAYED`` set, and another request under it is ``OperationConflict``. An app no persistent
+runner serves fails the job ``no_offering`` and the session ``failed`` / ``open_failed``. An open session's
+job is ``running``, with one paid attempt on the app's first persistent runner; a close ends the session
+``closed`` and its job ``succeeded``.
 
 ``forward`` answers with the next of ``replies`` for the session's app, or echoes the request (status
 200, its body and content type), and records each request in ``forwarded``. The fake has no clock: a
@@ -29,9 +30,8 @@ from livepeer_builder.contracts import (
     Session,
     SessionEnding,
     SessionRequest,
-    SignedSession,
 )
-from livepeer_builder.contracts.paging import SESSIONS
+from livepeer_builder.contracts.paging import MOST_JOBS, SESSIONS
 from livepeer_builder.errors import (
     InvalidCursor,
     InvalidRequest,
@@ -41,8 +41,8 @@ from livepeer_builder.errors import (
     OperationConflict,
 )
 from livepeer_builder.protocols import SessionSocket
-from livepeer_builder.services.ownership import check_owner, sees_every_actor
-from livepeer_builder.services.paging import after_job
+from livepeer_builder.services.ownership import check_owner, check_session_user, sees_every_actor
+from livepeer_builder.services.paging import after_job, page_limit
 from livepeer_builder.services.request_identity import request_fingerprint
 from livepeer_builder.services.sessions import SessionLimits, opening_session, session_job_request
 from livepeer_builder.store.sessions import NOT_IN_THE_LIST
@@ -53,6 +53,7 @@ from livepeer_builder.testing.fake_reservations import (
     ScriptedSocket,
     echo,
 )
+from livepeer_builder.testing.signing import signed_once
 
 
 class FakeSessions:
@@ -109,7 +110,7 @@ class FakeSessions:
         runner = runners[0]
         attempt = Attempt(
             job_id=job.id, number=1, runner_url=runner.url, orchestrator_url=runner.orchestrator_url,
-            allocation_id=None, sessions=(SignedSession(manifest_id="manifest-1"),), payment_sent=True,
+            allocation_id=None, sessions=(signed_once("manifest-1"),), payment_sent=True,
             outcome="in_flight", status_code=200, started_at=now, ended_at=None,
         )  # fmt: skip  # in flight while the session is open, as the engine's (Cursor, #225)
         self._jobs.keep(job.model_copy(update={"attempts": (attempt,)}))
@@ -139,6 +140,7 @@ class FakeSessions:
         target = None if sees_every_actor(actor) else actor.actor_id
         resource = ResourceRef(kind="job", tenant_id=actor.tenant_id, owner_actor_id=target)
         self._jobs.policy.check(actor, Operation.JOBS_READ, resource)
+        page_limit(limit, MOST_JOBS)
         after = after_job(cursor, SESSIONS)
         scope = [
             session
@@ -157,6 +159,7 @@ class FakeSessions:
         self, actor: ActorContext, session_id: UUID, request: ProxiedRequest
     ) -> ScriptedProxiedReply:
         session = self._owned(actor, Operation.JOBS_RUN, session_id)
+        check_session_user(actor, session)
         if session.state != "open":
             raise NotFound(f"session {session_id} is not open")
         self.forwarded.append((session.id, request))
@@ -168,6 +171,7 @@ class FakeSessions:
     ) -> SessionSocket:
         """An echo socket (``ScriptedSocket``), or the next of ``sockets`` for the session's app."""
         session = self._owned(actor, Operation.JOBS_RUN, session_id)
+        check_session_user(actor, session)
         if session.state != "open":
             raise NotFound(f"session {session_id} is not open")
         waiting = self.sockets.get(session.app) or []

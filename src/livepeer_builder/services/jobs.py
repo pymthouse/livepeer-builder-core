@@ -33,6 +33,7 @@ from livepeer_builder.contracts import (
     Operation,
     ResourceRef,
 )
+from livepeer_builder.contracts.paging import MOST_JOBS
 from livepeer_builder.errors import (
     InvalidRequest,
     JobFailed,
@@ -65,7 +66,7 @@ from livepeer_builder.services.ownership import (
     job_resource,
     sees_every_actor,
 )
-from livepeer_builder.services.paging import after_job
+from livepeer_builder.services.paging import after_job, page_limit
 from livepeer_builder.services.redaction import ManifestRedaction, shown_to_reader
 from livepeer_builder.services.request_identity import request_fingerprint
 from livepeer_builder.services.streams import JobStream, Streaming, StreamLimits
@@ -105,6 +106,11 @@ class JobService:
             else None
         )
         self._open_streams: set[JobStream] = set()
+
+    @property
+    def payments_without_id(self) -> int:
+        """For health: payments whose charges cannot be found (``Recorders``, ISS-49)."""
+        return self._dispatcher.recorders.without_id
 
     @shown_to_reader
     async def run(self, actor: ActorContext, request: JobRequest) -> JobResult:
@@ -319,6 +325,7 @@ class JobService:
             Operation.JOBS_READ,
             ResourceRef(kind="job", tenant_id=actor.tenant_id, owner_actor_id=target),
         )
+        page_limit(limit, MOST_JOBS)
         after = after_job(cursor)
         found = {} if after is None else {"after": after}  # a supplied store without paging lists as before
         return await self._store.list_jobs(actor.tenant_id, target, limit=limit, before=before, **found)

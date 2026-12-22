@@ -10,17 +10,17 @@ import contextlib
 import os
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
+from typing import Any
 from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-from sqlalchemy import Table, column, table, text
+from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.sql.expression import TableClause
 
 from livepeer_builder.contracts import Attempt, Job, SignedSession
-from livepeer_builder.testing import FixedClock
+from livepeer_builder.testing import FixedClock, payment_session_of
 
 
 def _worker_database(url: str, worker_id: str) -> str:
@@ -102,26 +102,6 @@ async def database_url(
     yield worker_database
 
 
-# Columns a revision after 0017 added: 0018 keeps a job's attributes, for its events (job events).
-ADDED_SINCE_0017 = {"lpb_jobs": {"attributes"}}
-# Columns a revision after 0014 added, which neither 0014 nor any revision before it has: 0015 records an
-# actor's credential custody (#186 review), 0016 an async job's claim (ISS-26), and 0018 its attributes.
-ADDED_SINCE_0014 = {
-    "lpb_actors": {"credential_custody"},
-    "lpb_jobs": {"started_at", "claims", "claims_given_back"} | ADDED_SINCE_0017["lpb_jobs"],
-}
-
-
-def as_before_0014(current: Table) -> TableClause:
-    """``current`` under the column names it had at every revision before 0014, where a tenant was an
-    application (#163), and without the columns added since: for a row a test writes while the database
-    is at one of those revisions."""
-    old = {"tenant_id": "application_id"}
-    added = ADDED_SINCE_0014.get(current.name, set())
-    kept = [c for c in current.columns if c.name not in added]
-    return table(current.name, *(column(old.get(c.name, c.name), c.type) for c in kept))
-
-
 def make_job(
     clock: FixedClock, *, actor: str = "alice", ref: str | None = None, state: str = "succeeded"
 ) -> Job:
@@ -130,6 +110,17 @@ def make_job(
         capability="cap", model=None, state=state, attempts=(), failure=None, result=None, usage=None,  # type: ignore[arg-type]
         created_at=clock.now(), completed_at=clock.now() if state != "running" else None,
     )  # fmt: skip
+
+
+def signed_session(manifest_id: str, **fields: Any) -> SignedSession:
+    """A payment session the signer signed once, under the id a script would give it."""
+    known = {
+        "payment_session_id": payment_session_of(manifest_id),
+        "match": "matched",
+        "answered": 1,
+        "unanswered": 0,
+    }
+    return SignedSession(manifest_id=manifest_id, **(known | fields))
 
 
 def make_attempt(
@@ -145,7 +136,7 @@ def make_attempt(
         runner_url="https://r",
         orchestrator_url="https://o",
         allocation_id=allocation_id,
-        sessions=tuple(SignedSession(manifest_id=manifest_id) for manifest_id in manifest_ids),
+        sessions=tuple(signed_session(manifest_id) for manifest_id in manifest_ids),
         payment_sent=bool(manifest_ids),
         outcome="succeeded",
         status_code=200,

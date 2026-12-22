@@ -58,7 +58,7 @@ from livepeer_builder.adapters.runner_address import as_built, origin, runner_ad
 from livepeer_builder.adapters.runner_call import PaidRequest
 from livepeer_builder.adapters.session_keepalive import KEEPALIVE_INTERVAL_S, keep_alive, keepalive_path
 from livepeer_builder.adapters.token_funding import stop_funding
-from livepeer_builder.contracts import CallTimings, ProxiedRequest, Runner
+from livepeer_builder.contracts import CallTimings, PaymentReport, ProxiedRequest, Runner
 from livepeer_builder.contracts.sessions import from_app
 from livepeer_builder.errors import InvalidRequest, RunnerCallError, SessionAppUnavailable
 from livepeer_builder.protocols import FundingEnd
@@ -90,13 +90,18 @@ class SdkReservation:
         self.keepalive_interval_s = KEEPALIVE_INTERVAL_S
         self.app_url = app_url  # never on a record or in a log (P2)
         self.control_url = control_url  # to the SecretStore only, for a stop after a restart
-        self.manifest_ids = events.ids
+        self._events = events
         self.payment_sent = events.signed
         self.timings: CallTimings = events.timer.timings
         self._funding = funding
         self._stopped = False
         self._client: aiohttp.ClientSession | None = None  # the proxy's, opened by its first request
         self._stopping: asyncio.Future[None] | None = None
+
+    @property
+    def payments(self) -> tuple[PaymentReport, ...]:
+        """With the renewals signed so far; final once ``stop`` has returned."""
+        return self._events.payments
 
     async def ended(self) -> FundingEnd | None:
         """How the funding ended, once it has: ``released`` or ``funding_stopped``. ``None`` for a free
@@ -128,6 +133,7 @@ class SdkReservation:
 
     async def _stop(self) -> None:
         await stop_funding(self._funding)
+        self._events.ended()
         if self._client is not None:
             await self._client.close()
         await post_stop(self.control_url)
@@ -301,6 +307,7 @@ async def reserve(
                 body = await read_reply(response, RESERVE_LIMIT)
             except BaseException:
                 await stop_funding(funding)
+                events.ended()
                 raise
             finally:
                 response.release()
@@ -308,6 +315,7 @@ async def reserve(
         session_id, app_url, control_url = _reserved(body, runner)
     except _Unusable as unusable:
         await stop_funding(funding)
+        events.ended()
         if unusable.control_url:
             await post_stop(unusable.control_url)
         raise events.error("http", str(unusable), status_code=response.status) from None

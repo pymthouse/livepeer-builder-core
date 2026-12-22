@@ -29,7 +29,6 @@ from livepeer_builder.contracts import (
 )
 from livepeer_builder.errors import AccessDenied, CursorMismatch, ProviderError, ProviderUnavailable
 from livepeer_builder.http import create_app
-from livepeer_builder.services import costs as costs_module
 from livepeer_builder.services.costs import CostService, CostSyncWorker
 from livepeer_builder.services.discovery import DiscoveryService
 from livepeer_builder.services.policy import DefaultPolicy
@@ -40,6 +39,13 @@ SECRET = "lpg_secret-in-a-parameter"
 STORE_ERROR = IntegrityError(
     "INSERT INTO usage_rows (id, allocation_id) VALUES (?, ?)", ("u-1", SECRET), Exception("UNIQUE failed")
 )
+
+
+@dataclasses.dataclass(frozen=True)
+class FrozenSourceError(Exception):
+    """An error a supplied source may raise that refuses a new attribute (review of #106)."""
+
+    words: str
 
 
 class Failing:
@@ -78,6 +84,7 @@ async def test_a_failed_discovery_refresh_is_a_code_and_its_text_goes_to_the_log
         ("source", RuntimeError("a supplied usage source's own words"), "unavailable"),
         ("source", ProviderError(200, "unknown usage status 'x'"), "invalid_answer"),
         ("source", KeyError("created_at_ms"), "invalid_answer"),
+        ("source", FrozenSourceError("a frozen error's own words"), "unavailable"),  # not store_error
         ("store", STORE_ERROR, "store_error"),
         ("store", ValueError("a row the store could not read"), "store_error"),
     ],
@@ -109,43 +116,26 @@ async def test_a_failed_cost_sync_is_a_code_and_its_text_goes_to_the_log(
     assert (logged.code, logged.error) == (code, str(error))  # type: ignore[attr-defined]
 
 
-async def test_two_syncs_that_overlap_each_report_their_own_failure(
+async def test_two_syncs_asked_for_at_once_each_report_their_own_failure(
     store: SqlStore, clock: FixedClock, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The loop and an admin's sync share one worker, and nothing keeps them apart. Which failure was the
-    source's was read from a field on that worker: a second sync that failed while the first counted its
-    set-aside rows replaced it, and the first was logged and shown in health as a store error (John,
-    #189 review). Each run is told by the error it caught."""
+    """The schedule's and an admin's: the second waits for the first (D88), and each is told by the error it
+    caught, never by the other's (John, #189 review)."""
     answers = [ProviderError(200, "unknown usage status 'x'"), ProviderUnavailable("Batteries unreachable")]
-    counting, overtaken = asyncio.Event(), asyncio.Event()
-    count, counted = costs_module.count_set_aside, 0
 
     async def failing(*_: object, **__: object) -> UsagePage:
+        await asyncio.sleep(0)  # room for the other to come in between, if anything let it
         raise answers.pop(0)
-
-    async def held_the_first_time(of: object, known: int | None) -> int | None:
-        nonlocal counted
-        counted += 1
-        if counted == 1:
-            counting.set()
-            await overtaken.wait()
-        return await count(of, known)
 
     source = FakeUsageSource()
     monkeypatch.setattr(source, "page", failing)
-    monkeypatch.setattr(costs_module, "count_set_aside", held_the_first_time)
     costs = CostService(store, DefaultPolicy(), clock, CostSyncWorker(source, store))
     with caplog.at_level(logging.WARNING, logger="livepeer_builder.services.costs"):
-        first = asyncio.create_task(costs.sync_once())
-        await asyncio.wait_for(counting.wait(), timeout=5)
-        with pytest.raises(ProviderUnavailable):
-            await costs.sync_once()  # fails while the first is still counting
-        overtaken.set()
-        with pytest.raises(ProviderError, match="unknown usage status"):
-            await asyncio.wait_for(first, timeout=5)
+        first, second = await asyncio.gather(costs.sync_once(), costs.sync_once(), return_exceptions=True)
+    assert isinstance(first, ProviderError) and isinstance(second, ProviderUnavailable)
     codes = [r.code for r in caplog.records if getattr(r, "event", "") == "costs.sync_failed"]  # type: ignore[attr-defined]
-    assert codes == ["unavailable", "invalid_answer"]  # the second ended first; neither is a store error
-    assert costs.last_error == "invalid_answer"
+    assert codes == ["invalid_answer", "unavailable"]  # neither is a store error
+    assert costs.last_error == "unavailable"
 
 
 @pytest.fixture
@@ -186,6 +176,7 @@ async def test_readyz_without_a_credential_serves_codes_not_exception_text(
         "cost_sync_at",
         "cost_sync_error",
         "cost_sync_set_aside",  # a count (#114, C13)
+        "payments_without_id",  # a count (ISS-49)
         "costs_pending_too_long",  # a count, and the oldest's age in seconds (ISS-28, Q4)
         "oldest_pending_cost_s",
         "queued_jobs",  # a count, and the age of the oldest in seconds (ISS-26)

@@ -15,6 +15,9 @@ copy from, not a service: see [Limits](#limits).
 The dev stack takes an optional identity provider: [dev-stack/keycloak/](dev-stack/keycloak/README.md)
 adds Keycloak and turns on the MCP endpoint with OAuth (ISS-30).
 
+Each project's engine keeps its records in a SQLite file on a volume. [postgres/](postgres/README.md) is an
+override that gives it PostgreSQL instead.
+
 ## Two names that are not the same
 
 - **The payment clearinghouse** is the hosted service an enterprise's engine pays with: an engine in
@@ -66,8 +69,8 @@ adds Keycloak and turns on the MCP endpoint with OAuth (ISS-30).
   network would publish Batteries' management API too. So `signer-relay`, a TCP relay, forwards one port
   to the signer, `8937`, and is the only thing of that pair on the edge network.
 - **What crosses the edge network.** To the engine: the tenant's own routes (allotment, the allowance,
-  usage), which name no tenant, and the runner list. To the signer: the two signing calls. A prompt or a result crosses to
-  neither: the enterprise's engine sends each job straight to an orchestrator.
+  usage), which name no tenant, and the runner list. To the signer: the two signing calls. A prompt or a
+  result crosses to neither: the enterprise's engine sends each job straight to an orchestrator.
 - **The private listener is on the clearinghouse engine's own loopback.** No network reaches it, the
   enterprise project included. The clearinghouse admin reaches it with the `private` service, a curl
   that runs in the engine's network namespace:
@@ -91,14 +94,14 @@ the clearinghouse admin's and each tenant admin's, reach no container at all.
 
 | What | Where it comes from | Committed stand-in |
 | --- | --- | --- |
-| The wallet's key file and its password file | The folder `WALLET_KEY_DIR` names, mounted read-only into the signer; the two file names are `WALLET_KEYSTORE_FILE` and `WALLET_PASSWORD_FILE`. Nothing is copied: the signer reads the password from its own memory, without the newline a password file usually ends in | Placeholders in `clearinghouse/.env.example` |
+| The wallet's key file and its password file | The folder `WALLET_KEY_DIR` names, outside this checkout (the engine image copies the repository; [clearinghouse/README.md](clearinghouse/README.md#prerequisites)), mounted read-only into the signer; the two file names are `WALLET_KEYSTORE_FILE` and `WALLET_PASSWORD_FILE`. Nothing is copied: the signer reads the password from its own memory, without the newline a password file usually ends in | Placeholders in `clearinghouse/.env.example` |
 | The wallet's public address | `WALLET_ADDRESS` in `clearinghouse/.env`, for Batteries' on-chain listener | The zero address |
 | The RPC address | `clearinghouse/secrets/rpc-url` (mode 0600, no trailing newline). The signer and Batteries' on-chain listener read it | None |
 | The orchestrators' addresses | `clearinghouse/config/discovery.toml` | `config/discovery.example.toml`, which names `orchestrator.example` |
 | Batteries' credentials and the engine's two tokens | `clearinghouse/config/init-secrets.py` generates them into `secrets/` and `.env` | Placeholders |
 | The clearinghouse admin's key, and each tenant's id and admin key | The runbook saves them in `clearinghouse/secrets/` as they are issued, through `keep`: each is shown once, so a repeat of the command that issued one leaves the saved file as it is | None |
-| The tenant admin key, the tenant's id, the enterprise's `LPB_SECRET_KEY` | `enterprise/.env`: the first two are the answer to onboarding | Placeholders |
-| The published signer's address | `LPB_SIGNER_URL` in `enterprise/.env`: `http://signer:8937` on one host | That address |
+| The tenant admin key, the tenant's id, the enterprise's `LPB_SECRET_KEY` | `enterprise/engine.env`: the first two are the answer to onboarding | Placeholders in `enterprise/engine.env.example` |
+| The published signer's address | `LPB_SIGNER_URL` in `enterprise/engine.env`: `http://signer:8937` on one host | That address |
 | The key of each actor's allocation | The enterprise engine's own secret store, encrypted under its `LPB_SECRET_KEY`. Written by the engine when it allots or rotates | None |
 | The access keys the runbook issues (each admin's, and an actor's) | Files under each project's `secrets/`, written by the runbook's commands | None |
 
@@ -113,7 +116,7 @@ the clearinghouse admin's and each tenant admin's, reach no container at all.
 - One signer for the wallet, and only one signer may use a wallet at a time: stop any other stack that
   signs with the same key before this one starts.
 - Onboarding, grant top-ups and wallet funding are manual steps. Nothing here watches the wallet.
-- No availability promise, no backups, and SQLite on a named volume.
+- No availability promise, no backups, and the database (SQLite, or PostgreSQL with the override) on a named volume.
 - The enterprise's engine allots its own tenant's actors at its own route,
   `POST /v1/actors/{actor_id}/allocation`, with its admin key, or with `enterprise/allot.py` in its
   container, with no key (T41, closed 30 November 2026). The runbook below uses the script, so it needs
@@ -183,10 +186,9 @@ ch()  { docker compose -f "$D/clearinghouse/compose.yaml" "$@"; }   # the cleari
 ent() { docker compose -f "$D/enterprise/compose.yaml" "$@"; }      # the enterprise project
 CS=$D/clearinghouse/secrets ES=$D/enterprise/secrets
 ES2=$ES/two                           # the second enterprise's keys: git-ignored, as secrets/ is
-ent2() {  # the enterprise project again, as tenant two (step 3): another name, so its own volume
-  LPB_CLEARINGHOUSE_TOKEN=$(cat $CS/tenant-two-key 2>/dev/null) \
-  LPB_CLEARINGHOUSE_TENANT_ID=$(cat $CS/tenant-two-id 2>/dev/null) \
-  LPB_SECRET_KEY=$(cat $ES2/secret-key 2>/dev/null) ENTERPRISE_PORT=8281 \
+ent2() {  # the enterprise project again, as tenant two (step 3): another name, so its own volume,
+          # and an engine file of its own, which step 3 writes
+  ENGINE_ENV_FILE=$ES2/engine.env ENTERPRISE_PORT=8281 \
     docker compose -p lpb-enterprise-two -f "$D/enterprise/compose.yaml" "$@"
 }
 PUBLIC=http://127.0.0.1:8180 SIGNER=http://127.0.0.1:8137 WORK=http://127.0.0.1:8280 WORK2=http://127.0.0.1:8281
@@ -202,6 +204,26 @@ keep() {  # keep FILE: save the token on stdin as FILE. With no token, a key FIL
              echo "no token came back, and $1 holds none" >&2; return 1 ;;
   esac
   (umask 077; printf '%s\n' "$token" > "$1")
+}
+newkey() {  # newkey FILE: a new secret key in FILE, which only its owner reads. One FILE holds stays: an
+  # engine's stored keys are under it. The key is shown nowhere: not printed, and on no command line
+  [ -s "$1" ] || python3 -c '
+import base64, os, sys
+file = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(file, base64.urlsafe_b64encode(os.urandom(32)))
+os.close(file)' "$1"
+}
+setting() {  # setting FILE NAME < VALUE: the NAME= line of FILE becomes NAME=<the first line of its input>.
+  # The value comes in on the input, so it is on no command line, where sed would carry it, and is not shown
+  python3 -c '
+import sys
+path, name = sys.argv[1:]
+value = sys.stdin.readline().strip()
+lines = open(path).read().splitlines()
+if not value or sum(line.startswith(name + "=") for line in lines) != 1:
+    sys.exit(f"{path}: no value was given for {name}, or the file has no one {name}= line; nothing is written")
+lines = [f"{name}={value}" if line.startswith(name + "=") else line for line in lines]
+open(path, "w").write("\n".join(lines) + "\n")' "$1" "$2"
 }
 admin()   { private -H "Authorization: Bearer $(cat $CS/admin-key)" "$@"; }       # the clearinghouse admin
 tenant()  { curl -sS -H "Authorization: Bearer $(cat $CS/tenant-$1-key)" "${@:2}"; }   # tenant one|two ...
@@ -229,12 +251,13 @@ docker volume ls --format '{{.Name}}' | grep -E '^lpb-(clearinghouse|enterprise(
 
 Check: the last line prints `no volumes left`. The second line is for a project whose `.env` is gone,
 which `down` cannot read, and for the second enterprise, whose settings are files of an earlier run;
-it removes the same four volumes by name, and says nothing when they are already gone. If a volume is still listed, a container of an earlier run still holds it:
-`docker ps -a --filter name=lpb-` shows it, and `docker rm -f` removes it.
+it removes the same four volumes by name, and says nothing when they are already gone. If a volume is
+still listed, a container of an earlier run still holds it: `docker ps -a --filter name=lpb-` shows
+it, and `docker rm -f` removes it.
 
 Then the files `clearinghouse/` needs. If `clearinghouse/.env`, `clearinghouse/secrets/` and
 `clearinghouse/config/discovery.toml` are there from an earlier run, they still fit: keep them and skip
-this block. (`LPB_SECRET_KEY` in that `.env` is no longer read.)
+this block.
 
 ```sh
 (cd clearinghouse && python3 config/init-secrets.py)        # secrets/ and .env
@@ -329,16 +352,18 @@ stores no secret, and its record says the work engine keeps bob's key.
 
 ```sh
 cp enterprise/.env.example enterprise/.env
-sed -i "s|^LPB_CLEARINGHOUSE_TOKEN=.*|LPB_CLEARINGHOUSE_TOKEN=$(cat $CS/tenant-one-key)|" enterprise/.env
-sed -i "s|^LPB_CLEARINGHOUSE_TENANT_ID=.*|LPB_CLEARINGHOUSE_TENANT_ID=$ONE|" enterprise/.env
-sed -i "s|^LPB_SECRET_KEY=.*|LPB_SECRET_KEY=$(python3 -c 'import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())')|" enterprise/.env
+mkdir -p $ES
+newkey $ES/secret-key      # kept from an earlier start: the engine's stored keys are under it
+cp enterprise/engine.env.example enterprise/engine.env && chmod 600 enterprise/engine.env   # written anew
+setting enterprise/engine.env LPB_CLEARINGHOUSE_TOKEN < $CS/tenant-one-key
+setting enterprise/engine.env LPB_CLEARINGHOUSE_TENANT_ID < $CS/tenant-one-id
+setting enterprise/engine.env LPB_SECRET_KEY < $ES/secret-key
 ent up -d --build
 ent exec -T engine lpb payments check                       # role work; exit 0
 curl -s $WORK/readyz | jq '{role, ready}'                   # "work", true
 curl -s $WORK/v1/offerings | jq 'map({app, rate_low, rate_high, stale})'   # the clearinghouse's runner list
 curl -s -o /dev/null -w '%{http_code}\n' $WORK$OWN/grant                    # 404: no clearinghouse route
 
-mkdir -p $ES
 ent exec -T engine lpb bootstrap-admin | jq -r '.token // empty' | keep $ES/admin-key
 issue() {  # issue ACTOR: an access key for an actor of tenant one, at the enterprise's engine
   curl -sS -H "Authorization: Bearer $(cat $ES/admin-key)" -H 'Content-Type: application/json' \
@@ -365,14 +390,18 @@ Costs nothing. Check:
   says `work_engine`. The read of the allocation carries no key.
 
 **A second enterprise, as tenant two.** The same project runs once more under another name, with
-tenant two's key and id, a secret key of its own and another port: `ent2`, defined in step 0, which
-reads the three from files. Compose reads a variable set in the shell before the one in `.env`, so
-nothing of tenant one's project changes:
+tenant two's key and id, a secret key of its own and another port: `ent2`, defined in step 0. Its
+engine reads a file of its own, `$ES2/engine.env`, which `ENGINE_ENV_FILE` names: an engine setting
+set in the shell reaches no engine, so without that file the second project would run as tenant one.
+Nothing of tenant one's project changes:
 
 ```sh
 mkdir -p $ES2
-[ -s $ES2/secret-key ] ||   # a key from an earlier start stays: the engine's stored keys are under it
-  python3 -c 'import base64,os;print(base64.urlsafe_b64encode(os.urandom(32)).decode())' > $ES2/secret-key
+newkey $ES2/secret-key     # a key from an earlier start stays: the engine's stored keys are under it
+cp enterprise/engine.env.example $ES2/engine.env && chmod 600 $ES2/engine.env   # written anew each time
+setting $ES2/engine.env LPB_CLEARINGHOUSE_TOKEN < $CS/tenant-two-key
+setting $ES2/engine.env LPB_CLEARINGHOUSE_TENANT_ID < $CS/tenant-two-id
+setting $ES2/engine.env LPB_SECRET_KEY < $ES2/secret-key
 ent2 up -d
 ent2 exec -T engine lpb payments check                      # role work; exit 0; its tenant is tenant two's grant
 ent2 exec -T engine lpb bootstrap-admin | jq -r '.token // empty' | keep $ES2/admin-key
@@ -565,5 +594,5 @@ ch down
 
 `down` keeps the named volumes: the clearinghouse's ledger and both engines' records, which are the
 evidence. To remove them as well, once the evidence is written down: `ent2 down -v`, `ent down -v` and
-`ch down -v`, then delete each project's `.env` and `secrets/`. Start the stacks that were stopped in step 0 again
-only after the clearinghouse's signer is down.
+`ch down -v`, then delete each project's `.env` and `secrets/`. Start the stacks that were stopped in
+step 0 again only after the clearinghouse's signer is down.

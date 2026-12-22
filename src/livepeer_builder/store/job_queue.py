@@ -5,9 +5,9 @@ Every move is one conditional statement on the job's state, so two writers never
 (``queued`` to ``running``), a cancel or the queue's time limit (``queued`` to ``failed``), a requeue
 (``running`` to ``queued``) and the end of a job (``running`` to an ended state). The transaction that
 ends a job also writes its result and deletes its stored request, so a job is never ``succeeded``
-without its bytes and no request outlives its job. Each of those statements reports whether it changed
-a row: that is where a ``job.finished`` event will be written, in the same transaction, when the events
-feed is built (ISS-46).
+without its bytes and no request outlives its job. Each of those statements reports what it changed, and
+the same transaction then writes a ``job.finished`` event for each job that ended (ISS-46,
+``store/events.py``), as its last write.
 
 A claim has a number, the row's ``claims`` once it is made, and ``claim_job`` answers with it. A write
 that names a claim applies only while the job is ``running`` under that number (``held``): a worker
@@ -20,7 +20,7 @@ Neither the stored request nor the stored result is encrypted here: the database
 protect (docs/contracts/persistence.md).
 """
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -28,11 +28,12 @@ from uuid import UUID
 from sqlalchemy import and_, delete, exists, false, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from livepeer_builder.contracts import ActorContext, Failure, Job, JobRequest, JobState, ResultRef
+from livepeer_builder.contracts import ActorContext, Attempt, Failure, Job, JobRequest, JobState, ResultRef
 from livepeer_builder.errors import NoCapacity
+from livepeer_builder.store import events, usage_events
 from livepeer_builder.store import schema as t
-from livepeer_builder.store import usage_events
-from livepeer_builder.store.rows import load_jobs
+from livepeer_builder.store.payment_log import close_payments, lock_attempts
+from livepeer_builder.store.rows import chunks, load_jobs
 
 QUEUED, RUNNING = "queued", "running"
 # What is kept of the actor a queued job runs as: who it is and what it may do, never how it signed in
@@ -105,17 +106,23 @@ async def end_running(
     result: ResultRef | None,
     completed_at: datetime,
     claim: int | None = None,
+    attempts: Sequence[Attempt] = (),
 ) -> bool:
     """``running`` to an ended state, and the stored request deleted. ``False`` when it was not running,
-    or not under ``claim`` when one is named. A job that ends ``succeeded`` owes its ``delivered`` event,
-    in the same transaction (``store/usage_events.py``)."""
+    or not under ``claim`` when one is named. With it goes what its ``attempts`` paid
+    (``store/payment_log.py``): if they cannot be written, the job has not ended. A job that ends
+    ``succeeded`` owes its ``delivered`` event, in the same transaction (``store/usage_events.py``).
+    The caller writes the job's event, after its own last write."""
+    await lock_attempts(conn, job_id)
     which = t.jobs.c.id == str(job_id)
     if claim is not None:
         which = and_(which, t.jobs.c.claims == claim)
-    ended = await _end(conn, which, RUNNING, state, failure, result, completed_at) == 1
-    if ended and state == "succeeded":
+    if not await _end(conn, which, RUNNING, state, failure, result, completed_at):
+        return False
+    await close_payments(conn, attempts)
+    if state == "succeeded":
         await usage_events.owe_delivered(conn, job_id, completed_at)
-    return ended
+    return True
 
 
 async def _end(
@@ -126,21 +133,23 @@ async def _end(
     failure: Failure | None,
     result: ResultRef | None,
     completed_at: datetime,
-) -> int:
-    """Move the jobs ``which`` names out of ``from_state``, then delete the stored requests of the jobs
-    that are now in ``state``. The update is the guard and comes first, so the transaction starts as a
-    writer: a job this call did not move keeps its request, because it is still queued or running."""
+) -> list[str]:
+    """Move the jobs ``which`` names out of ``from_state``, then delete their stored requests. The update is
+    the guard and comes first, so the transaction starts as a writer: a job this call did not move keeps
+    its request, because it is still queued or running. Returns the jobs moved, oldest first."""
     values = {
         "state": state,
         "failure": failure.model_dump(mode="json") if failure else None,
         "result": result.model_dump(mode="json") if result else None,
         "completed_at": completed_at,
+        "cost_open": True,  # until its final cost is stored: "none" too, for a job that paid nobody (ISS-49)
     }
-    ended = await conn.execute(update(t.jobs).where(which, t.jobs.c.state == from_state).values(values))
-    if ended.rowcount:
-        now_ended = select(t.jobs.c.id).where(which, t.jobs.c.state == state)
-        await conn.execute(delete(t.job_requests).where(t.job_requests.c.job_id.in_(now_ended)))
-    return int(ended.rowcount)
+    move = update(t.jobs).where(which, t.jobs.c.state == from_state).values(values)
+    moved = sorted((await conn.execute(move.returning(t.jobs.c.created_at, t.jobs.c.id))).all())
+    ended = [job_id for _, job_id in moved]
+    for chunk in chunks(ended):
+        await conn.execute(delete(t.job_requests).where(t.job_requests.c.job_id.in_(chunk)))
+    return ended
 
 
 class SqlJobQueue:
@@ -197,12 +206,16 @@ class SqlJobQueue:
     async def cancel_queued(self, job_id: UUID, failure: Failure, completed_at: datetime) -> bool:
         async with self.engine.begin() as conn:
             which = t.jobs.c.id == str(job_id)
-            return await _end(conn, which, QUEUED, "failed", failure, None, completed_at) == 1
+            ended = await _end(conn, which, QUEUED, "failed", failure, None, completed_at)
+            await events.jobs_finished(conn, ended)
+        return bool(ended)
 
     async def expire_queued(self, created_before: datetime, failure: Failure, completed_at: datetime) -> int:
         async with self.engine.begin() as conn:
             which = t.jobs.c.created_at < created_before
-            return await _end(conn, which, QUEUED, "failed", failure, None, completed_at)
+            ended = await _end(conn, which, QUEUED, "failed", failure, None, completed_at)
+            await events.jobs_finished(conn, ended)
+        return len(ended)
 
     async def finish_job_with_result(
         self,
@@ -212,6 +225,7 @@ class SqlJobQueue:
         completed_at: datetime,
         *,
         claim: int | None = None,
+        attempts: Sequence[Attempt] = (),
     ) -> bool:
         kept = {
             "job_id": str(job_id),
@@ -222,9 +236,10 @@ class SqlJobQueue:
             "expires_at": result.expires_at,
         }
         async with self.engine.begin() as conn:  # all of it, or none of it
-            if not await end_running(conn, job_id, "succeeded", None, result, completed_at, claim):
+            if not await end_running(conn, job_id, "succeeded", None, result, completed_at, claim, attempts):
                 return False
             await conn.execute(insert(t.job_results).values(kept))
+            await events.jobs_finished(conn, [str(job_id)])
         return True
 
     async def read_result(self, job_id: UUID, now: datetime) -> bytes | None:

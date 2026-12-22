@@ -55,7 +55,15 @@ from livepeer_builder import EngineSettings, api, protocols
 from livepeer_builder.http import listeners
 from livepeer_builder.http.clearinghouse import mount_clearinghouse_routes
 from livepeer_builder.http.work import mount_work_routes
-from livepeer_builder.protocols import clearinghouse, conditional_writes, persistence, sessions, usage_events
+from livepeer_builder.protocols import (
+    clearinghouse,
+    conditional_writes,
+    event_log,
+    persistence,
+    served_tenants,
+    sessions,
+    usage_events,
+)
 from livepeer_builder.runtime import payment_defaults
 from livepeer_builder.services.costs import CostService, CostSyncWorker
 from livepeer_builder.services.dispatch import Dispatcher
@@ -74,18 +82,21 @@ WORK = {
     "services/async_jobs.py",  # the worker that runs queued jobs (ISS-26)
     "services/job_runners.py",  # who could run a job, and with which credential
     "services/cost_classes.py",  # the cost class of each attempt, a pure function
+    "services/cost_schedule.py",  # when usage is read
     "services/cost_window.py",
     "services/costs.py",
     "services/discovery.py",
     "services/dispatch.py",  # the paid call, which every way of running a job goes through (ISS-26)
+    "services/events.py",  # the events feed (ISS-46)
     "services/evidence.py",
     "services/failover.py",
     "services/failure_codes.py",
     "services/jobs.py",
     "services/operations.py",
     "services/reconciliation.py",
+    "services/results.py",  # what a job records of a result it does not keep
     "services/request_identity.py",
-    "services/reserved.py",  # events and sessions: the events feed belongs to the work half
+    "services/reserved.py",  # what stands in for the feed and the sessions of an engine without them
     "services/streams.py",
     "services/usage_intake.py",
     "services/usage_reports.py",
@@ -93,7 +104,7 @@ WORK = {
     "services/usage_events.py",  # the publisher of job events
     "http/job_handles.py",  # an async job's result and its cancel (ISS-26)
     "http/own_allocations.py",  # an enterprise engine's allotment of its own tenant's actors (T41)
-    "http/served_tenants.py",  # the tenants a work engine serves beside its own, and their actors (D89)
+    "http/served_tenants.py",  # the tenants a work engine serves beside its own, and their actors (D92)
     "http/mcp.py",  # mounts the MCP endpoint, the work half's journey over another transport (ISS-30)
     "http/sessions.py",  # persistent sessions and their proxy (ISS-27)
     "http/session_relay.py",  # how a relayed socket starts and ends (ISS-27)
@@ -110,7 +121,7 @@ CLEARINGHOUSE = {
     "services/grants.py",
     "services/payment_key_records.py",  # what a payment-key command's record notes, and its readers (#158)
     "services/own_allocations.py",  # PaymentsService.allot with the work engine's tenant fixed (T41)
-    "services/served_tenants.py",  # the tenant admin keys a work engine serves (D89, proposed)
+    "services/served_tenants.py",  # the tenant admin keys a work engine serves (D92, proposed)
     "services/payment_keys.py",
     "services/payments.py",
     "services/runner_list.py",  # the list a clearinghouse publishes: it reaches no work module
@@ -178,7 +189,7 @@ PORTS = SIGNING_INSIDE | {"CredentialResolver", "AllocationManager", "AllowanceR
 # allocation but the one the request names: at a clearinghouse, whose routes name an actor. The top-up
 # asks it of the manager it already holds, and it reaches nothing new.
 # ServedTenantKeys and ServedTenantRepo are where an engine in its work role keeps the admin keys of the
-# tenants it serves beside its own (D89, proposed): credentials, which the work half never reaches. The
+# tenants it serves beside its own (D92, proposed): credentials, which the work half never reaches. The
 # clearinghouse half's ServedTenants registers them, and the work routes reach it through ServedTenantsApi.
 BEHIND_THE_PORTS = {
     "ServedTenantKeys",
@@ -189,6 +200,7 @@ BEHIND_THE_PORTS = {
     "SecretRepo",
     "ActorRepo",
     "ActorCommandRepo",
+    "ActorByAllocation",  # the actor that holds an allocation, for the clearinghouse allowance read (A12)
     "AllocationsByActor",
     "OneKeyPerAllocation",
     "ReadyBeforeCommands",
@@ -205,6 +217,7 @@ NOT_PAYMENTS = {
     "SessionSocket",  # that socket as the session manager hands it out, with the session's ending
     "Clock",
     "Authenticator",
+    "HeaderCredentialAuthenticator",  # the headers an authenticator reads, kept from a session's app
     "AccessPolicy",
     "DiscoverySource",
     "DiscoveryDocumentSource",
@@ -219,8 +232,10 @@ NOT_PAYMENTS = {
     "CostSnapshot",
     "AllocationCostSnapshot",
     "PendingCostSnapshot",
+    "PurgedFeesSnapshot",
     "StoreMaintenance",
     "EventFeed",
+    "EventRepo",
     "SessionManager",
     "UsageEventRepo",  # the outbox of job events: what the engine tells a sink about the jobs it ran
     "UsageEventSink",
@@ -305,7 +320,16 @@ def protocol_names(relative: str) -> set[str]:
 def declared_protocols() -> set[str]:
     return {
         name
-        for module in (protocols, clearinghouse, conditional_writes, persistence, sessions, usage_events)
+        for module in (
+            protocols,
+            clearinghouse,
+            conditional_writes,
+            event_log,
+            persistence,
+            served_tenants,
+            sessions,
+            usage_events,
+        )
         for name, value in vars(module).items()
         if isinstance(value, type)
         and getattr(value, "_is_protocol", False)
@@ -440,14 +464,14 @@ def test_the_work_half_allots_only_its_own_tenants_actors() -> None:
 
 
 def test_the_work_half_serves_other_tenants_only_through_their_own_fixed_allotment() -> None:
-    """D89 (proposed): an engine in its work role may serve tenants beside its own. Their actors are
+    """D92 (proposed): an engine in its work role may serve tenants beside its own. Their actors are
     allotted through the T41 facade with the tenant fixed (``ServedTenantsApi.allocations``), so no
     allotment method takes a tenant, and the facade offers keys and that allotment, nothing more."""
     offered = typing.get_type_hints(api.WorkApi.served_tenants.fget)["return"]
     assert offered == api.ServedTenantsApi | None
     assert members(api.ServedTenantsApi) == {"register", "forget", "served", "allocations"}, (
         f"ServedTenantsApi offers {sorted(members(api.ServedTenantsApi))}. {FIVE} A work engine registers "
-        "the tenants it serves and allots their actors through OwnAllocationsApi (D89, proposed), and "
+        "the tenants it serves and allots their actors through OwnAllocationsApi (D92, proposed), and "
         "nothing more: any other allocation command is a clearinghouse command, on ClearinghouseApi."
     )
     assert typing.get_type_hints(api.ServedTenantsApi.allocations)["return"] is api.OwnAllocationsApi

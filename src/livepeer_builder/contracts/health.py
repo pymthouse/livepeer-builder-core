@@ -30,10 +30,13 @@ class EngineHealth(Contract):
     # cost sync of this process
     cost_sync_set_aside: int | None = None
     # Ended jobs whose cost has stayed pending past LPB_COST_PENDING_ALERT_S, and how long ago the oldest
-    # ended (ISS-28, D71 Q4): usage that has not arrived or matched. None until the first cost sync of this
+    # ended (ISS-28, D71 Q4): charges that have not arrived. None until the first cost sync of this
     # process, or with a store that cannot count them. Alert on a count that stays above zero.
     costs_pending_too_long: int | None = None
     oldest_pending_cost_s: float | None = None
+    # Payments signed since this process started that did not name their payment session: their charges cannot
+    # be told from others, so those jobs' cost is ``uncertain`` and not billed (ISS-49). Alert above zero.
+    payments_without_id: int = 0
     running_jobs: int
     # Async jobs waiting for a worker, and how long the oldest has waited (ISS-26). Alert on the age, not
     # on the depth: a deep queue that drains is healthy, and one old job means nothing is being claimed.
@@ -57,6 +60,7 @@ class PurgeReport(Contract):
     # The stored results of async jobs whose time had passed (ISS-26): their bytes, not their jobs. 0 from
     # a store that keeps none.
     results_deleted: int = 0
+    events_deleted: int = 0  # the oldest part of the event log (ISS-46)
 
 
 # What one probe of the payments check found. "ok": the answer the probe looks for. "refused": the other

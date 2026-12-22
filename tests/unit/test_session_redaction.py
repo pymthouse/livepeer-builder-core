@@ -6,12 +6,14 @@ credentials that read every actor's records (the admins and an auditor) do, to r
 session job to a caller is covered: the job reads, and the errors that carry the job into a problem body.
 """
 
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
 from livepeer_builder.contracts import ActorContext, Job, JobRequest, SessionRequest
 from livepeer_builder.errors import (
+    CursorExpired,
     JobFailed,
     JobNotFinished,
     JobNotQueued,
@@ -22,9 +24,10 @@ from livepeer_builder.problems import describe
 from livepeer_builder.runtime import BuilderEngine
 from livepeer_builder.services.redaction import HASHED, ManifestRedaction
 from livepeer_builder.services.sessions import SessionService
-from livepeer_builder.testing import FixedClock, ScriptedReservation
+from livepeer_builder.testing import FixedClock, ScriptedReservation, paid
 from tests.conftest import EngineFactory, allot
 from tests.store.conftest import make_attempt, make_job
+from tests.unit.livepeer_net import signed
 from tests.unit.test_sessions import ADMIN, ALICE, APP, session_engine
 
 AUDITOR = ActorContext(actor_id="books", credential_kind="auditor")
@@ -56,7 +59,7 @@ def _refused(control_url: str, raw: str) -> RunnerCallError:
                 "http",
                 f"reserve failed for {raw}",
                 payment_sent=True,
-                manifest_ids=(raw,),
+                payments=paid(raw),
                 status_code=400,
                 body=f"runner diagnostic for {raw}",
             ) from None
@@ -97,6 +100,33 @@ def _traceback_hides(error: BaseException, secret: str, control_url: str | None 
 async def opened(make_engine: EngineFactory, **settings: object) -> tuple[BuilderEngine, object]:
     engine, _ = await session_engine(make_engine, [ScriptedReservation()], **settings)
     return engine, await engine.sessions.open(ALICE, SessionRequest(app=APP, operation_ref="live"))
+
+
+@pytest.mark.parametrize("why", ["the floor", "the epoch"])
+async def test_an_expired_cursor_does_not_carry_the_page_it_was_refused_with(
+    make_engine: EngineFactory, clock: FixedClock, why: str
+) -> None:
+    """The store reads the page and the floor in one statement, so a refusal has read the events, as stored."""
+    engine, session = await opened(make_engine)
+    clock.advance(timedelta(days=2).total_seconds())
+    await engine.sessions.close(ALICE, session.id)  # type: ignore[union-attr, attr-defined]
+    if why == "the floor":
+        assert await engine.store.purge_events(clock.now() - timedelta(days=1)) == 1  # type: ignore[attr-defined]
+    page = await engine.store.events_after("default", "alice", 0, 10)  # type: ignore[attr-defined]
+    assert RAW in repr(page.events)  # what the refusal must not hold
+    reader = ALICE.model_copy(update={"permissions": ALICE.permissions | {"events.read"}})
+    with pytest.raises(CursorExpired) as expired:
+        await engine.events.after(reader, 0, epoch="another" if why == "the epoch" else None)
+    assert expired.value.__traceback__ is not None
+    frame = expired.value.__traceback__.tb_next
+    names = []
+    while frame is not None:
+        names.append(frame.tb_frame.f_code.co_name)
+        assert [name for name, value in frame.tb_frame.f_locals.items() if RAW in repr(value)] == []
+        frame = frame.tb_next
+    assert names == ["after"]
+    assert (expired.value.__context__, expired.value.__cause__) == (None, None)
+    assert RAW not in repr(vars(expired.value))
 
 
 async def test_the_owner_reads_a_keyed_hash_and_an_admin_or_an_auditor_the_manifest(
@@ -153,7 +183,7 @@ async def test_errors_that_carry_a_session_job_carry_it_redacted(make_engine: En
 
 
 async def test_a_session_that_fails_after_payment_raises_its_job_redacted(make_engine: EngineFactory) -> None:
-    refused = RunnerCallError("refused", "HTTP 503", payment_sent=True, manifest_ids=(RAW,), status_code=503)
+    refused = RunnerCallError("refused", "HTTP 503", payment_sent=True, payments=paid(RAW), status_code=503)
     engine, _ = await session_engine(make_engine, [refused])
     with pytest.raises(JobFailed) as failed:
         await engine.sessions.open(ALICE, SessionRequest(app=APP))
@@ -169,7 +199,7 @@ async def test_a_failed_reserve_exposes_only_structured_evidence_to_the_actor(
         "http",
         f"reserve failed for {raw}",
         payment_sent=True,
-        manifest_ids=(raw,),
+        payments=paid(raw),
         status_code=400,
         body=f"runner diagnostic for {raw}",
     )
@@ -189,8 +219,8 @@ async def test_a_failed_reserve_exposes_only_structured_evidence_to_the_actor(
 
     cause = failed.value.__cause__
     assert isinstance(cause, RunnerCallError)
-    assert cause.manifest_ids == (engine.sessions.redaction.hashed(raw),)
-    assert list(cause.manifest_ids) == manifests(job.attempts)
+    assert signed(cause) == (engine.sessions.redaction.hashed(raw),)
+    assert list(signed(cause)) == manifests(job.attempts)
     assert (cause.status_code, cause.payment_sent, cause.body) == (400, True, None)
     assert raw not in str(cause)
     assert failed.value.__context__ is None and cause.__context__ is None and cause.__cause__ is None
@@ -204,7 +234,7 @@ async def test_a_failed_reserve_exposes_only_structured_evidence_to_the_actor(
             f"runner diagnostic for {raw}",
         )
         assert manifests(evidence.attempts) == [raw]
-    assert refused.manifest_ids == (raw,)
+    assert signed(refused) == (raw,)
 
 
 @pytest.mark.parametrize(
@@ -242,7 +272,7 @@ async def test_an_admin_open_keeps_the_failure_text_and_drops_the_stop_address(
     assert stored is not None and stored.failure == job.failure
     cause = failed.value.__cause__
     assert isinstance(cause, RunnerCallError) and cause is not refused
-    assert cause.manifest_ids == (RAW,)
+    assert signed(cause) == (RAW,)
     assert (cause.status_code, cause.payment_sent, cause.body) == (400, True, None)
     assert failed.value.__context__ is None and cause.__context__ is None and cause.__cause__ is None
     assert control not in job.model_dump_json() and control not in str(cause)

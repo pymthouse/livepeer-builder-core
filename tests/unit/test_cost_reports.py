@@ -24,13 +24,19 @@ from livepeer_builder.errors import (
     InvalidRequest,
     JobFailed,
     NotFound,
-    NotImplementedInMilestone,
     ProviderUnavailable,
     RunnerCallError,
 )
 from livepeer_builder.http import create_app
 from livepeer_builder.runtime import BuilderEngine
-from livepeer_builder.testing import FakeUsageSource, FixedClock, ScriptedTransport, runner
+from livepeer_builder.testing import (
+    FakeUsageSource,
+    FixedClock,
+    ScriptedTransport,
+    paid,
+    payment_session_of,
+    runner,
+)
 from tests.conftest import EngineFactory
 
 APP = "example/echo"
@@ -77,7 +83,7 @@ async def test_a_refused_usage_report_leaves_the_job_and_its_usage_unchanged(
     await allot(engine, admin)
     transport.steps = [
         ScriptedTransport.ok(manifest_ids=("m-ok",)),
-        RunnerCallError("http", "bad input", payment_sent=True, manifest_ids=("m-bad",), status_code=400),
+        RunnerCallError("http", "bad input", payment_sent=True, payments=paid("m-bad"), status_code=400),
     ]
     succeeded = (await engine.jobs.run(alice, JobRequest(app=APP))).job
     with pytest.raises(JobFailed) as failed:
@@ -109,7 +115,7 @@ RUNNERS = (
 def charge(row_id: str, manifest: str, eth: str, allocation: str) -> UsageRow:
     return UsageRow(
         id=row_id, event_id=f"ev-{row_id}", status="applied", manifest_id=manifest, allocation_id=allocation,
-        payment_session_id=f"sess-{manifest}", request_id=None, pipeline="live", computed_fee_eth=Decimal(eth),
+        payment_session_id=payment_session_of(manifest), request_id=None, pipeline="live", computed_fee_eth=Decimal(eth),
         computed_fee_usd=None, currency="eth", created_at=FixedClock().now(),
     )  # fmt: skip
 
@@ -123,9 +129,9 @@ async def every_class(
     allocation = await allot(engine, admin, actor.actor_id)
     tag = actor.actor_id
     transport.steps = [
-        RunnerCallError("refused", "busy", payment_sent=True, manifest_ids=(f"{tag}-a",), status_code=503),
+        RunnerCallError("refused", "busy", payment_sent=True, payments=paid(f"{tag}-a"), status_code=503),
         ScriptedTransport.ok(manifest_ids=(f"{tag}-b",)),
-        RunnerCallError("timeout", "no answer", payment_sent=True, manifest_ids=(f"{tag}-u",)),
+        RunnerCallError("timeout", "no answer", payment_sent=True, payments=paid(f"{tag}-u")),
         ScriptedTransport.ok(manifest_ids=(f"{tag}-p",)),
     ]
     failed_over = (await engine.jobs.run(actor, JobRequest(app=APP, max_attempts=2))).job
@@ -271,34 +277,3 @@ async def test_rest_returns_by_app_and_the_schema_declares_it(
     }
     per_class = schema["properties"]["by_app"]["additionalProperties"]
     assert per_class["additionalProperties"] == {"$ref": "#/components/schemas/Fees"}
-
-
-async def test_the_events_feed_answers_501_naming_the_hold(
-    make_engine: EngineFactory, admin: ActorContext, alice: ActorContext
-) -> None:  # the feed stays held in M3 (decision of 21 October, item 4; D60)
-    engine = await make_engine()
-    reader = alice.model_copy(update={"permissions": alice.permissions | {"events.read"}})
-    with pytest.raises(NotImplementedInMilestone) as held:
-        await engine.events.after(reader, 0)
-    assert held.value.milestone == "held" and held.value.ticket == "ISS-18"
-    with pytest.raises(AccessDenied):  # the permission first (ISS-29): an actor key holds no events.read
-        await engine.events.after(alice, 0)
-    key = await engine.keys.issue(
-        admin,
-        kind="actor",
-        actor_id="alice",
-        operation_ref="issue-events",
-        permissions=frozenset({"events.read"}),
-    )
-    app = create_app(engine, manage_lifecycle=False)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://engine") as client:
-        answer = await client.get("/v1/events", headers={"Authorization": f"Bearer {key.token}"})
-    assert answer.status_code == 501
-    held = answer.json()
-    assert {name: held[name] for name in ("detail", "milestone", "ticket", "code")} == {
-        "code": "not_implemented",
-        "detail": "the engine events feed is defined but held by the M3 scope decision of 21 October 2026 "
-        "(item 4, D60); see ISS-18",
-        "milestone": "held",
-        "ticket": "ISS-18",
-    }

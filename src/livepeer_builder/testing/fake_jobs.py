@@ -19,20 +19,21 @@ from livepeer_builder.contracts import (
     Operation,
     ResourceRef,
     ResultRef,
-    SignedSession,
 )
 from livepeer_builder.contracts.http import response_content_type
+from livepeer_builder.contracts.paging import MOST_JOBS
 from livepeer_builder.errors import InvalidCursor, InvalidRequest, JobFailed, NotFound
 from livepeer_builder.services.discovery import job_runners, persistent_only
 from livepeer_builder.services.failover import attempt_verdict
 from livepeer_builder.services.operations import retry_of
 from livepeer_builder.services.ownership import check_owner, job_resource, sees_every_actor
-from livepeer_builder.services.paging import after_job
+from livepeer_builder.services.paging import after_job, page_limit
 from livepeer_builder.services.policy import DefaultPolicy
 from livepeer_builder.services.redaction import ManifestRedaction
 from livepeer_builder.services.request_identity import request_fingerprint
 from livepeer_builder.services.usage_reports import usage_to_store
 from livepeer_builder.testing.fake_async import RESULT_LOCATION, FakeQueue, scripted_failure
+from livepeer_builder.testing.fake_events import FakeEventLog
 from livepeer_builder.testing.fake_parts import FakeDiscovery
 from livepeer_builder.testing.fake_stream import FakeJobStream
 from livepeer_builder.testing.scripts import (
@@ -43,6 +44,7 @@ from livepeer_builder.testing.scripts import (
     Reply,
     attempt_outcome,
 )
+from livepeer_builder.testing.signing import signed_once
 
 RESULTS_KEPT = timedelta(days=7)  # the engine's default LPB_RETENTION_RESULTS_DAYS; the fake has no settings
 
@@ -77,6 +79,7 @@ class FakeJobs(FakeQueue):
         self.discovery = discovery
         self.redaction = ManifestRedaction()  # what a reader sees of a session job (ISS-27, P2)
         self.policy = DefaultPolicy()  # the engine's default policy and answer rule (D44)
+        self.log = FakeEventLog()  # what the events feed reads (ISS-46)
         self._jobs: dict[UUID, Job] = {}
         self._results: dict[UUID, Reply] = {}  # the stored results of async jobs (ISS-26)
         self._waiting: dict[UUID, tuple[ActorContext, JobRequest]] = {}  # queued, oldest first
@@ -152,7 +155,7 @@ class FakeJobs(FakeQueue):
             completed_at=None if state == "running" else now,
             started_at=None if queued is None else now,
         )
-        self._jobs[job.id] = job
+        self.keep(job)
         if request.operation_ref is not None:
             key = (actor.tenant_id, actor.actor_id, request.operation_ref)
             self._operations[key] = (request_fingerprint(request), job.id)
@@ -173,7 +176,7 @@ class FakeJobs(FakeQueue):
         used = job_runners(self.discovery.candidates(app))[:1] if dispatched else []
         outcome, status = _outcome(state, failure), _status(reply, failure)
         answered = failure is None or outcome == "succeeded"  # also an answer the engine did not keep
-        sessions = (SignedSession(manifest_id="manifest-1"),) if answered else ()
+        sessions = (signed_once("manifest-1"),) if answered else ()
         return tuple(
             Attempt(
                 job_id=job_id,
@@ -224,8 +227,7 @@ class FakeJobs(FakeQueue):
                 "completed_at": now,
             }
         )
-        self._jobs[job.id] = done
-        return done
+        return self.keep(done)
 
     def broke(self, job: Job, fails: Fails, stream_status: int) -> Job:
         """A stream that failed part-way. Payment was decided when it opened (the attempt is paid), so
@@ -267,7 +269,8 @@ class FakeJobs(FakeQueue):
         return self.redaction.job(actor, job)
 
     def keep(self, job: Job) -> Job:
-        """Store ``job`` as it is now (the FakeEngine's sessions keep their jobs here)."""
+        """Store ``job`` as it is now, with its events (ISS-46). Every job the fake stores comes here."""
+        self.log.stored(self._jobs.get(job.id), job)
         self._jobs[job.id] = job
         return job
 
@@ -298,6 +301,7 @@ class FakeJobs(FakeQueue):
             Operation.JOBS_READ,
             ResourceRef(kind="job", tenant_id=actor.tenant_id, owner_actor_id=target),
         )
+        page_limit(limit, MOST_JOBS)
         after = after_job(cursor)
         scope = self.in_scope(actor.tenant_id, target)
         mine = sorted(
@@ -331,7 +335,7 @@ class FakeJobs(FakeQueue):
         usage = usage_to_store(job, quantities, datetime.now(UTC))
         self.usage_reports.append((job_id, dict(quantities)))
         if usage is not None:
-            self._jobs[job_id] = job.model_copy(update={"usage": usage})
+            self.keep(job.model_copy(update={"usage": usage}))
         return self._jobs[job_id]
 
 

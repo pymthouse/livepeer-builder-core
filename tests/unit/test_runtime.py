@@ -6,6 +6,7 @@ import dataclasses
 import json
 import logging
 from datetime import datetime
+from decimal import Decimal
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from urllib.parse import unquote
@@ -24,12 +25,15 @@ from livepeer_builder import (
 )
 from livepeer_builder.adapters.batteries import BatteriesClient, BatteriesUsageSource
 from livepeer_builder.adapters.sdk import HttpDiscoverySource
+from livepeer_builder.contracts import ActorContext, AllotRequest, JobRequest, Money
 from livepeer_builder.http import create_app
 from livepeer_builder.runtime import engine as engine_module
 from livepeer_builder.runtime.assembly import assemble, default_parts
 from livepeer_builder.runtime.logging import JsonFormatter, configure_logging
+from livepeer_builder.services.costs import CostService
 from livepeer_builder.store import SqlStore, head_revision, upgrade
-from livepeer_builder.testing import FakeUsageSource, FixedClock
+from livepeer_builder.testing import FakeUsageSource, FixedClock, ScriptedStreamTransport, StreamScript
+from tests.conftest import EngineFactory
 from tests.unit.test_async_retention import until_purged
 
 MEMORY = "sqlite+aiosqlite:///:memory:"
@@ -348,12 +352,14 @@ def record_closes(monkeypatch: pytest.MonkeyPatch) -> list[SqlStore]:
     return closed
 
 
-async def database_at(path: Path, revision: str, stamp: str | None = None) -> str:
-    """A database file migrated to ``revision``; ``stamp`` then records a revision this package lacks."""
+async def database_at(path: Path, revision: str | None, stamp: str | None = None) -> str:
+    """A database file migrated to ``revision``, or with ``None`` one that is empty; ``stamp`` then records
+    a revision this package lacks."""
     url = f"sqlite+aiosqlite:///{path / 'engine.db'}"
     store = await SqlStore.connect(url, migrate=False)
     try:
-        await upgrade(store.engine, revision)
+        if revision is not None:
+            await upgrade(store.engine, revision)
         if stamp is not None:  # a newer release migrated it
             async with store.engine.begin() as conn:
                 await conn.execute(text("UPDATE lpb_alembic_version SET version_num = :v"), {"v": stamp})
@@ -370,11 +376,11 @@ def without_auto_migrate(url: str) -> EngineSettings:
 
 @pytest.mark.parametrize(
     ("revision", "stamp", "database"),
-    [("0010", None, "0010"), ("head", "9999", "9999")],
-    ids=["behind", "ahead"],
+    [(None, None, "none"), ("head", "9999", "9999"), ("head", "0027", "0027")],
+    ids=["empty", "a-newer-release's", "an-older-release's"],
 )
 async def test_without_auto_migrate_a_database_at_another_revision_stops_startup(
-    tmp_path: Path, revision: str, stamp: str | None, database: str
+    tmp_path: Path, revision: str | None, stamp: str | None, database: str
 ) -> None:
     """#112 C8: the engine would start ready, pay, then fail to record. It stops at start instead, and the
     message names both revisions and the command that fixes it."""
@@ -384,9 +390,9 @@ async def test_without_auto_migrate_a_database_at_another_revision_stops_startup
     message = str(refused.value)
     assert database in message and head_revision() in message
     assert str(tmp_path / "engine.db") in unquote(message)  # the database that was checked, by name
-    if revision == "head":  # ahead: this package cannot migrate it, so it does not say to
+    if stamp is not None:  # this package cannot migrate it, so it does not say to
         assert "another release" in message and "run `lpb migrate`" not in message
-    else:  # behind: migrate that database
+    else:  # migrate that database
         assert "run `lpb migrate`" in message and "LPB_DATABASE_URL" in message
     assert not engine.health().ready  # no discovery snapshot was taken
     with pytest.raises(RuntimeError, match="engine is stopped"):
@@ -453,7 +459,7 @@ async def test_without_auto_migrate_a_supplied_store_with_its_own_revisions_stil
 
 async def test_without_auto_migrate_a_decorated_sql_store_is_still_checked(tmp_path: Path) -> None:
     """A wrapper that keeps the SQL store's own housekeeping still runs on the packaged migrations."""
-    inner = await SqlStore.connect(await database_at(tmp_path, "0010"), migrate=False)
+    inner = await SqlStore.connect(await database_at(tmp_path, None), migrate=False)
     try:
         store = _OverSql(inner, inner.maintenance)
         engine = await BuilderEngine.create(
@@ -471,7 +477,7 @@ async def test_the_refusal_names_a_supplied_stores_own_database_not_the_configur
 ) -> None:
     """``lpb migrate`` migrates ``LPB_DATABASE_URL``. A supplied SQL store may be another database, so the
     message names the one that was checked (review of #129)."""
-    inner = await SqlStore.connect(await database_at(tmp_path, "0010"), migrate=False)
+    inner = await SqlStore.connect(await database_at(tmp_path, None), migrate=False)
     try:
         engine = await BuilderEngine.create(
             without_auto_migrate(MEMORY),
@@ -586,3 +592,40 @@ async def test_the_http_lifespan_on_a_running_engine_is_refused_and_leaves_it_ru
         assert keys.status_code == 200 and len(keys.json()) == 1
     await engine.stop()
     assert running_loops() == set()
+
+
+async def test_a_job_s_end_wakes_the_cost_schedule(
+    make_engine: EngineFactory, admin: ActorContext, alice: ActorContext, transport: ScriptedStreamTransport
+) -> None:
+    """Whichever way it ran: the end is written in one place (``Dispatcher.finish``)."""
+    engine = await make_engine()
+    request = AllotRequest(
+        operation_ref="a",
+        tenant_id="default",
+        actor_id="alice",
+        amount=Money(amount=Decimal(1), currency="USD"),
+    )
+    await engine.payments.allot(admin, request)
+    assert isinstance(engine.costs, CostService)
+    ended = 0
+    woken = engine.costs.schedule.job_ended
+
+    def counted() -> None:
+        nonlocal ended
+        ended += 1
+        woken()
+
+    engine.jobs._dispatcher.on_end = counted  # type: ignore[attr-defined]
+    transport.steps = [transport.ok(), transport.ok()]
+    await engine.jobs.run(alice, JobRequest(app="example/echo"))
+    assert ended == 1
+    transport.opens = [StreamScript(events=[b"one"])]
+    assert engine.jobs.streaming is not None
+    async with await engine.jobs.streaming.stream(alice, JobRequest(app="example/echo")) as stream:
+        assert ended == 1  # the response has begun, and the job may still pay
+        assert [chunk async for chunk in stream] == [b"one"]
+    assert ended == 2
+    await engine.jobs.submit(alice, JobRequest(app="example/echo", mode="async"))
+    assert ended == 2  # nothing is paid while it is queued
+    await engine.jobs.worker.run_once()
+    assert ended == 3

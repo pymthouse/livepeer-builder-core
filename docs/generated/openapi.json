@@ -811,6 +811,11 @@
             ],
             "title": "Oldest Queued S"
           },
+          "payments_without_id": {
+            "default": 0,
+            "title": "Payments Without Id",
+            "type": "integer"
+          },
           "queued_jobs": {
             "default": 0,
             "title": "Queued Jobs",
@@ -932,6 +937,17 @@
       "EventPage": {
         "additionalProperties": false,
         "properties": {
+          "epoch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Epoch"
+          },
           "events": {
             "items": {
               "$ref": "#/components/schemas/EngineEvent"
@@ -2246,7 +2262,7 @@
       },
       "Reconciliation": {
         "additionalProperties": false,
-        "description": "Batteries spent = delivered + failed_after_payment + uncertain + unattributed (per allocation).",
+        "description": "Batteries spent = delivered + failed_after_payment + uncertain + pending + unattributed + purged (per\nallocation).",
         "properties": {
           "actor_id": {
             "anyOf": [
@@ -2326,6 +2342,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/Money-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "purged": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Fees"
               },
               {
                 "type": "null"
@@ -2537,6 +2563,17 @@
               }
             ],
             "title": "Observed At"
+          },
+          "openapi_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openapi Url"
           },
           "orchestrator_url": {
             "anyOf": [
@@ -2836,10 +2873,87 @@
         "title": "SessionRequest",
         "type": "object"
       },
+      "SetAsideUsage": {
+        "additionalProperties": false,
+        "description": "A provider usage row the cost sync could not read or store, left out of every cost (#114, C13).\n\nKept so reconciliation can name what is missing. ``raw`` is the row as received, up to 2000 characters of\nwhich the store keeps with the record (ISS-35).",
+        "properties": {
+          "computed_fee_eth": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed Fee Eth"
+          },
+          "computed_fee_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed Fee Usd"
+          },
+          "id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "raw": {
+            "default": "",
+            "title": "Raw",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "missing_id",
+              "unknown_status",
+              "unreadable_created_at",
+              "unreadable_fee",
+              "unreadable_row",
+              "unstorable_id",
+              "unstorable_event_id",
+              "unstorable_manifest_id",
+              "unstorable_allocation_id",
+              "unstorable_payment_session_id",
+              "unstorable_request_id",
+              "unstorable_pipeline",
+              "unstorable_computed_fee_eth",
+              "unstorable_computed_fee_usd",
+              "unstorable_currency"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "reason"
+        ],
+        "title": "SetAsideUsage",
+        "type": "object"
+      },
       "SignedSession": {
         "additionalProperties": false,
-        "description": "One manifest an attempt asked the signer to sign, stored before the signer is asked (D54).\n\n``manifest_id`` is the orchestrator's label from the 402 challenge. Cost sync resolves it to\nthe Batteries ``payment_session_id`` on ``(allocation_id, manifest_id)``. ``match`` stays\n``unmatched`` until that resolution, becomes ``matched`` when exactly one Batteries session\nand one log entry share the key, and ``ambiguous`` when they do not.\n\n``payment_state`` is ``unknown`` until the signer answers: it may have charged. A validated\nreply makes it ``paid`` and a refusal ``unpaid``; unique usage also confirms an ``unknown`` one\nas ``paid``. ``paid`` is final, and an ``unpaid`` manifest is never matched to usage.",
+        "description": "One payment session of an attempt, stored before the signer is asked (D54).\n\n``manifest_id`` is the orchestrator's label from the 402 challenge. ``payment_session_id`` is the payment\nprovider's id of the session, from the signer's answer: every charge of the session carries it, and it is\nhow the job's charges are found (D88). ``match`` is ``matched`` once the id is known and ``unmatched``\nuntil then.\n\n``payment_state`` is ``unknown`` until the signer answers: it may have charged. A validated\nreply makes it ``paid``, which is final, and a refusal ``unpaid``, which has no charge.\n\n``answered`` and ``unanswered`` count its signings (``PaymentReport``), once its paying is over. ``None``\nis unknown and never 0: the engine stopped during the call, or the transport did not say.",
         "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered"
+          },
           "manifest_id": {
             "title": "Manifest Id",
             "type": "string"
@@ -2848,8 +2962,7 @@
             "default": "unmatched",
             "enum": [
               "unmatched",
-              "matched",
-              "ambiguous"
+              "matched"
             ],
             "title": "Match",
             "type": "string"
@@ -2874,6 +2987,32 @@
             ],
             "title": "Payment State",
             "type": "string"
+          },
+          "settled": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waited",
+                  "written_off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settled"
+          },
+          "unanswered": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unanswered"
           }
         },
         "required": [
@@ -3150,6 +3289,176 @@
           "quantities"
         ],
         "title": "UsageBody",
+        "type": "object"
+      },
+      "UsagePage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/UsageRow"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "default": "",
+            "title": "Next Cursor",
+            "type": "string"
+          },
+          "set_aside": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SetAsideUsage"
+            },
+            "title": "Set Aside",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "UsagePage",
+        "type": "object"
+      },
+      "UsageRow": {
+        "additionalProperties": false,
+        "description": "One Batteries ``GET /v1/usage`` item. Batteries remains the authority; this is a cached copy.",
+        "properties": {
+          "allocation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allocation Id"
+          },
+          "computed_fee_eth": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed Fee Eth"
+          },
+          "computed_fee_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed Fee Usd"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "event_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Event Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "manifest_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Id"
+          },
+          "payment_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Session Id"
+          },
+          "pipeline": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pipeline"
+          },
+          "request_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Id"
+          },
+          "status": {
+            "enum": [
+              "applied",
+              "quarantined",
+              "ignored",
+              "duplicate"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "event_id",
+          "status",
+          "manifest_id",
+          "allocation_id",
+          "payment_session_id",
+          "request_id",
+          "pipeline",
+          "computed_fee_eth",
+          "computed_fee_usd",
+          "currency",
+          "created_at"
+        ],
+        "title": "UsageRow",
         "type": "object"
       },
       "WalletReport": {
@@ -5443,6 +5752,174 @@
         ]
       }
     },
+    "/v1/clearinghouse/tenants/{tenant_id}/usage": {
+      "get": {
+        "description": "One page of the tenant's payment records, oldest first: the payment provider's usage rows\nfor the tenant's grant, and none of another tenant's. ``cursor`` is the last page's\n``next_cursor``, which is empty on the last page.",
+        "operationId": "tenant_usage_v1_clearinghouse_tenants__tenant_id__usage_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsagePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Tenant Usage",
+        "tags": [
+          "clearinghouse half",
+          "private listener"
+        ]
+      }
+    },
+    "/v1/clearinghouse/usage": {
+      "get": {
+        "description": "One page of the tenant's payment records, oldest first: the payment provider's usage rows\nfor the tenant's grant, and none of another tenant's. ``cursor`` is the last page's\n``next_cursor``, which is empty on the last page.",
+        "operationId": "tenant_usage_v1_clearinghouse_usage_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsagePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Tenant Usage",
+        "tags": [
+          "clearinghouse half",
+          "public listener"
+        ]
+      }
+    },
     "/v1/clearinghouse/wallet": {
       "get": {
         "description": "The wallet's deposit and reserve as the payment provider has confirmed them, the total of\nunspent grants for each currency, and whether the signer answers. Nothing is converted\nbetween currencies and no margin is computed.",
@@ -5823,6 +6300,7 @@
             "required": false,
             "schema": {
               "default": 0,
+              "minimum": 0,
               "title": "After",
               "type": "integer"
             }
@@ -5837,6 +6315,23 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "epoch",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Epoch"
             }
           }
         ],

@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from livepeer_builder.adapters.jwt_claims import JwtSettings, actor_from_claims
+from livepeer_builder.adapters import jwt_claims
 from livepeer_builder.config import EngineSettings
 
 
@@ -79,14 +79,8 @@ def test_the_actor_carries_the_kept_claims_that_are_text() -> None:
         ("surrogate", "surrogate"),
         ("missing", "nope"),
     )
-    config = JwtSettings(
-        issuer="https://issuer.example", audience="engine", tenant_id="t", attribute_claims=kept
-    )
-    actor = actor_from_claims(config, CLAIMS)
-    assert actor.actor_id == "user-1"
-    assert actor.attributes == {"client_id": "app_123", "billing_subject": "cust_9"}
+    assert jwt_claims.attributes(CLAIMS, kept) == {"client_id": "app_123", "billing_subject": "cust_9"}
 
 
 def test_no_attribute_is_kept_unless_one_is_named() -> None:
-    config = JwtSettings(issuer="https://issuer.example", audience="engine", tenant_id="t")
-    assert actor_from_claims(config, CLAIMS).attributes == {}
+    assert jwt_claims.attributes(CLAIMS, ()) == {}

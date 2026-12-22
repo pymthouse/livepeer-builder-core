@@ -1,13 +1,12 @@
 """The work half's routes: the catalog, runners, jobs and their costs, the allowance read, persistent
-sessions, the reserved events, and what an admin of the engine does there (its own access keys,
+sessions, the events feed, and what an admin of the engine does there (its own access keys,
 reconciliation and cost sync).
 
 One unit, mounted by itself or beside the clearinghouse set (D84). It is typed against ``WorkApi``, so it
 cannot call a clearinghouse command. Routes are thin: each authenticates, then makes one engine call, and
-authorization lives in the services' AccessPolicy checks. ``GET /v1/offerings`` is public. The reserved
-events feed answers 501. The result route and the cancel route of an async job are in
-``http/job_handles.py``, and the session routes and their proxy in ``http/sessions.py``, mounted here with
-the rest.
+authorization lives in the services' AccessPolicy checks. ``GET /v1/offerings`` is public. The result route
+and the cancel route of an async job are in ``http/job_handles.py``, and the session routes and their proxy
+in ``http/sessions.py``, mounted here with the rest.
 """
 
 from typing import Annotated
@@ -31,7 +30,7 @@ from livepeer_builder.contracts import (
     SyncReport,
 )
 from livepeer_builder.contracts.common import StoredText
-from livepeer_builder.contracts.paging import COSTS, job_cursor
+from livepeer_builder.contracts.paging import COSTS, MOST_COSTS, MOST_JOBS, job_cursor
 from livepeer_builder.errors import InvalidRequest
 from livepeer_builder.http.auth import actor_dependency
 from livepeer_builder.http.bodies import IssueKeyBody, JobRequest, RotateKeyBody, UsageBody
@@ -45,14 +44,14 @@ from livepeer_builder.http.streaming import stream_response
 
 
 async def run_or_stream(
-    engine: WorkApi, actor: ActorContext, body: JobRequest, *, streamed: bool
+    engine: WorkApi, actor: ActorContext, body: JobRequest, request: Request, *, streamed: bool
 ) -> Response:
     """Dispatch ``POST /v1/jobs``: a queued async job, a streamed response, or the runner's own reply.
     Lifted out of ``mount_work_routes`` so its branches do not weigh on that function's complexity."""
     if body.mode == "async":  # queued: the answer is the job, and its result is read back later
         if streamed:
             raise InvalidRequest("an async job is not streamed: read its result once it has ended")
-        return await submitted(engine, actor, body)
+        return await submitted(engine, actor, body, request)
     if streamed:
         streaming = engine.jobs.streaming
         if streaming is None:
@@ -105,14 +104,14 @@ def mount_work_routes(app: FastAPI, engine: WorkApi) -> None:
         stream: Annotated[bool, Query(description="stream the runner's response as it arrives")] = False,
     ) -> Response:
         streamed = stream or "text/event-stream" in request.headers.get("accept", "")
-        return await run_or_stream(engine, actor, body, streamed=streamed)
+        return await run_or_stream(engine, actor, body, request, streamed=streamed)
 
     @app.get("/v1/jobs", response_model=list[Job])
     async def list_jobs(
         actor: Actor,
         request: Request,
         response: Response,
-        limit: Annotated[int, Query(ge=1, le=500)] = 50,
+        limit: Annotated[int, Query(ge=1, le=MOST_JOBS)] = 50,
         before: QueryInstant = None,
         cursor: QueryCursor = None,
     ) -> list[Job]:
@@ -145,7 +144,7 @@ def mount_work_routes(app: FastAPI, engine: WorkApi) -> None:
         actor: Actor,
         request: Request,
         response: Response,
-        limit: Annotated[int, Query(ge=1, le=25)] = 25,
+        limit: Annotated[int, Query(ge=1, le=MOST_COSTS)] = MOST_COSTS,
         cursor: QueryCursor = None,
     ) -> list[JobCost]:
         """The newest jobs' costs first; a full page has a `Link: rel="next"` header (ISS-29)."""
@@ -183,9 +182,12 @@ def mount_work_routes(app: FastAPI, engine: WorkApi) -> None:
 
     @app.get("/v1/events", response_model=EventPage)
     async def events(
-        actor: Actor, after: int = 0, limit: Annotated[int, Query(ge=1, le=1000)] = 500
+        actor: Actor,
+        after: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=1000)] = 500,
+        epoch: QueryId = None,
     ) -> EventPage:
-        return await engine.events.after(actor, after, limit)
+        return await engine.events.after(actor, after, limit, epoch)
 
     add_session_routes(app, engine)  # persistent sessions and their proxy (ISS-27)
 

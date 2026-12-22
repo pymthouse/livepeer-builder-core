@@ -22,9 +22,10 @@ Both clients' tokens carry `discover`, `jobs.run`, `jobs.read` and `costs.read`,
 `builder` role may hold. The MCP host's client offers those as optional scopes, because Keycloak
 rejects an authorization request that names a default scope, and Claude Code asks for them by name.
 It also offers `offline_access`, which Claude Code asks for so it can refresh the token. A user
-holds that scope only with the realm role of the same name, which alice and bob have. The users are `alice` and `bob` (role `builder`, password `DEMO_PASSWORD`).
-Their engine actor is the token's `sub`: alice is `3c446b40-7123-45f1-bbdd-482f8025d1d5`, bob is
-`14a5c7ce-7de4-44a0-a1fd-b5855d63116f`. Every token's tenant is `LPB_JWT_TENANT_ID`.
+holds that scope only with the realm role of the same name, which alice and bob have. The users are
+`alice` and `bob` (role `builder`, password `DEMO_PASSWORD`). Their engine actor is the token's `sub`:
+alice is `3c446b40-7123-45f1-bbdd-482f8025d1d5`, bob is `14a5c7ce-7de4-44a0-a1fd-b5855d63116f`. Every
+token's tenant is `LPB_JWT_TENANT_ID`.
 
 ## Start
 
@@ -33,7 +34,7 @@ onboard a tenant with the clearinghouse admin key (`ADMIN`, `TENANT`). Then:
 
 ```sh
 cd deploy/dev-stack
-echo "LPB_JWT_TENANT_ID=$TENANT" >> .env
+echo "LPB_JWT_TENANT_ID=$TENANT" >> engine.env   # the engine's own file; without it the engine does not start
 cp keycloak/.env.example keycloak/.env && chmod 600 keycloak/.env   # set each empty value
 docker compose -f compose.yaml -f keycloak/compose.yaml up -d keycloak engine
 curl -s http://localhost:8080/.well-known/oauth-protected-resource/mcp   # names the issuer
@@ -93,6 +94,8 @@ curl -s -i -X POST -H "Authorization: Bearer $REST" -H 'Accept: application/json
   context, so Keycloak marks the session cookie `Secure`; a browser still sends it there.
 - **Access tokens live 300 seconds**, under the engine's `LPB_JWT_MAX_LIFETIME_S` (3600). Claude Code
   refreshes them.
+- **Nobody is an admin by token here.** The overlay leaves `LPB_JWT_ROLE_CLAIM` unset, so admin commands
+  take the engine's own admin key ([the role claim](../../../docs/contracts/access.md#the-role-claim)).
 - **The `claude-code` client is pre-registered and asks for no consent.** Keycloak publishes a
   registration endpoint, but its default Trusted Hosts policy refuses anonymous registration (403),
   so an MCP host cannot register itself. A deployment registers each MCP host with its identity

@@ -61,7 +61,7 @@ async def read_reply(
 ) -> ReplyBody:
     """The body of ``response``. With ``max_bytes``, at most that much of it is held at a time, beside
     the piece being read: a reply that grows past the bound is read to its end and none of it is kept.
-    ``observe`` is handed each piece as it arrives: a token-priced reply's funding is paced by it (D88)."""
+    ``observe`` is handed each piece as it arrives: a token-priced reply's funding is paced by it (D91)."""
     if max_bytes is None and observe is None:
         return ReplyBody(await response.read())
     digest, size = hashlib.sha256(), 0

@@ -1,8 +1,8 @@
-# One work engine for several tenants (D89, proposed)
+# One work engine for several tenants (D92, proposed)
 
 ## Status
 
-- **Owners:** John builds it. Mike decides; D89 is a proposal on `pymthouse/livepeer-builder-core`
+- **Owners:** John builds it. Mike decides; D92 is a proposal on `pymthouse/livepeer-builder-core`
   (`docs/proposed-d88-d89`), not an accepted decision.
 - **Ticket:** none yet. Needed by PymtHouse's hosted router, which serves one tenant per application owner.
 - **Branch:** `feat/multi-tenant-work` on `pymthouse/livepeer-builder-core`, in this order on `releases/m4`:
@@ -28,7 +28,7 @@ tenant served ([contract](../../contracts/payments.md#serving-several-tenants)).
 - [x] `OwnAllocationsApi` still takes no tenant: a served tenant's allotment is it, with the tenant fixed.
 - [x] With JWT bearer and `LPB_JWT_TENANT_CLAIM`, a token naming a served tenant runs its actor's job on that
   tenant's allocation, and a token naming an actor the tenant has not allotted pays nothing (402).
-- [ ] Mike's review of D89, and the decision row if he accepts it.
+- [ ] Mike's review of D92, and the decision row if he accepts it.
 
 ## Progress
 
@@ -45,10 +45,10 @@ tenant served ([contract](../../contracts/payments.md#serving-several-tenants)).
 ## Decision log
 
 - 2026-12-02 (John): tenant keys are registered by an admin route on the work engine and kept in its secret
-  store, not mounted as a file, so they can be rotated without a restart (D89 question (b)).
+  store, not mounted as a file, so they can be rotated without a restart (D92 question (b)).
 - 2026-12-02 (John): one cost-sync checkpoint holds every tenant's position, read one page of each tenant
   per call, so the worker and the store's checkpoint are unchanged. A cursor that moved tenant by tenant
   would park on the last one.
 - 2026-12-02 (John): a tenant whose key is refused is skipped by cost sync, not fatal, so one bad key does
-  not stop every tenant's costs (D89 question (c), for cost sync; jobs of that tenant fail at the
+  not stop every tenant's costs (D92 question (c), for cost sync; jobs of that tenant fail at the
   clearinghouse as before).

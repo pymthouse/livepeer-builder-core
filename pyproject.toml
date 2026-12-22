@@ -18,15 +18,16 @@ dependencies = [
     "alembic>=1.13",
     "aiosqlite>=0.20",
     "cryptography>=42",
-    "aiohttp>=3.9", # adapters/sdk.py; the SDK depends on it too, but the engine imports it directly
+    "aiohttp>=3.10", # adapters/sdk.py, and ConnectionTimeoutError (3.10) in adapters/signer_failures.py; the SDK allows 3.9
     "yarl>=1.9", # aiohttp's URL parser; adapters/discovery_inventory.py keeps a URL only as aiohttp reads it
     # livepeer-gateway 1.1.0 (11 December) is the first PyPI release that carries what the engine
     # needs: Enforce TLS (#76), streamable runner bodies (#80), on_payment_session reporting
     # manifest_id (#81), the runner-side session stop (#83; unused here) and the challenge probe
     # before a streamed upload (#90; unused here: the engine sends a buffered body). It was pinned by
     # git SHA (7dc2a07) until the release (tech debt T1, closed); the direct reference blocked the
-    # PyPI upload.
-    "livepeer-gateway>=1.1.0",
+    # PyPI upload. The upper limit is the tested minor version: the engine reads the charge's id from
+    # the SDK's private LivePaymentSession._state (D88), so a later minor is tested before it is let in.
+    "livepeer-gateway>=1.1.0,<1.2",
     "pyjwt[crypto]>=2.13",
 ]
 
@@ -49,12 +50,7 @@ dev = [
     "pytest-asyncio>=0.24",
     "mypy>=1.11",
     "ruff>=0.6",
-    "fastapi>=0.115",
-    "uvicorn>=0.30",
-    "websockets>=13",
-    "asyncpg>=0.29",
-    "mcp==2.3.0",
-    "mcp-types==2.3.0",
+    "livepeer-builder[server,postgres,mcp]",  # the extras, so tests import every part
     "pytest-xdist>=3.6",
 ]
 
@@ -93,9 +89,15 @@ ignore = ["S101"]  # assert is how pytest checks
 [tool.mypy]
 strict = true
 mypy_path = "src"
-# The package, the test that proves the engine and FakeEngine satisfy the facade Protocols, and the live
-# probe (ISS-23), which talks to a real stack and runs outside the test suite.
-files = ["src/livepeer_builder", "tests/structure/test_conformance.py", "scripts/live_probe.py"]
+# The package, the test that proves the engine and FakeEngine satisfy the facade Protocols, and the two
+# scripts that talk to a real stack and run outside the test suite: the live probe (ISS-23) and the
+# evidence collector (ISS-36).
+files = [
+    "src/livepeer_builder",
+    "tests/structure/test_conformance.py",
+    "scripts/live_probe.py",
+    "scripts/collect_evidence.py",
+]
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]

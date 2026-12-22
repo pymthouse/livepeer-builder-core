@@ -5,8 +5,8 @@
 - **Owners:** John builds it. Mike decides and reviews before it goes upstream.
 - **Ticket:** none yet. This is Part 2 of the PymtHouse plan "M4 usage export to OpenMeter". It is
   built on `pymthouse/livepeer-builder-core` first, as an optional feature that can go upstream.
-- **Decisions:** none locked. Part 1 of the same plan, the clearinghouse usage feed, is proposed as D88,
-  and the work engine for several tenants as D89, in [m4-decisions.md](../../design-docs/m4-decisions.md).
+- **Decisions:** none locked. Part 1 of the same plan, the clearinghouse usage feed, is proposed as D93,
+  and the work engine for several tenants as D92, in [m4-decisions.md](../../design-docs/m4-decisions.md).
   This plan amends no accepted decision.
 - **Branch:** `feat/usage-events`, based on `releases/m4`.
 - **Progress:** built and tested on SQLite and PostgreSQL. Not yet reviewed.
@@ -64,4 +64,4 @@ system ([contract](../../contracts/engine.md#job-events)).
   the correction, from the figures the earlier events recorded, so a cost event's money is fixed when it
   is owed and not read again when it is sent.
 - 2026-12-01 (John): the delivered event carries the job's measured usage when it was reported. The
-  signer's `billable_secs` and `pixels` arrive with Part 1, the clearinghouse usage feed (proposed D88).
+  signer's `billable_secs` and `pixels` arrive with Part 1, the clearinghouse usage feed (proposed D93).

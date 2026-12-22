@@ -39,6 +39,7 @@ from livepeer_builder.contracts.discovery import (
     Runner,
     RunnerGPU,
 )
+from livepeer_builder.contracts.events import EngineEvent, EventPage, EventType
 from livepeer_builder.contracts.health import (
     EngineHealth,
     PaymentCheck,
@@ -64,6 +65,7 @@ from livepeer_builder.contracts.jobs import (
     JobState,
     MeasuredUsage,
     PaymentReason,
+    PaymentReport,
     PaymentState,
     Recovery,
     ResultRef,
@@ -111,7 +113,7 @@ from livepeer_builder.contracts.payments import (
     WalletReport,
 )
 from livepeer_builder.contracts.problems import ProblemBody
-from livepeer_builder.contracts.reserved import EngineEvent, EventPage
+from livepeer_builder.contracts.replay import CostDifference, CostVerification, SetAsideRecord
 from livepeer_builder.contracts.sessions import (
     ProxiedRequest,
     Session,
@@ -120,6 +122,7 @@ from livepeer_builder.contracts.sessions import (
     SessionRequest,
     SessionState,
 )
+from livepeer_builder.contracts.settlement import OpenPayment, OpenPayments, PaymentAnswer, Settlement
 from livepeer_builder.contracts.usage_events import (
     USAGE_EVENT_TYPES,
     CostFigures,
@@ -155,9 +158,11 @@ __all__ = [
     "CallTimings",
     "Contract",
     "CostClass",
+    "CostDifference",
     "CostFigures",
     "CostStatus",
     "CostSummary",
+    "CostVerification",
     "CredentialCustody",
     "CredentialKind",
     "Currency",
@@ -168,6 +173,7 @@ __all__ = [
     "EngineHealth",
     "EscrowAccount",
     "EventPage",
+    "EventType",
     "ExecutionMode",
     "Failure",
     "FailureCategory",
@@ -193,16 +199,20 @@ __all__ = [
     "ObservedRate",
     "Offering",
     "OnboardedTenant",
+    "OpenPayment",
+    "OpenPayments",
     "Operation",
     "OperationCommand",
     "OperationRecord",
     "OperationRef",
     "OperationState",
+    "PaymentAnswer",
     "PaymentCheck",
     "PaymentConfiguration",
     "PaymentKey",
     "PaymentProbe",
     "PaymentReason",
+    "PaymentReport",
     "PaymentState",
     "PendingTooLong",
     "PriceInfo",
@@ -228,7 +238,9 @@ __all__ = [
     "SessionRequest",
     "SessionState",
     "SetAsideReason",
+    "SetAsideRecord",
     "SetAsideUsage",
+    "Settlement",
     "SignedSession",
     "SignerNotReady",
     "SignerReadiness",

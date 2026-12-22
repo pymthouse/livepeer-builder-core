@@ -1,9 +1,9 @@
 """The store's protocols: every engine-owned record, behind one interface (docs/contracts/persistence.md).
 
 ``EngineStore`` is what the engine is given; a service asks for the narrow repo it needs. The optional
-store protocols, which the engine asks for with ``isinstance``, are in ``conditional_writes`` and
-``clearinghouse``. All of them are re-exported from ``livepeer_builder.protocols``: they live here
-because that module is at its size limit.
+store protocols, which the engine asks for with ``isinstance``, are in ``conditional_writes``,
+``event_log`` and ``clearinghouse``. All of them are re-exported from ``livepeer_builder.protocols``: they
+live here because that module is at its size limit.
 """
 
 from collections.abc import Collection, Sequence
@@ -18,6 +18,7 @@ from livepeer_builder.contracts import (
     ActorContext,
     Attempt,
     Failure,
+    Fees,
     Job,
     JobCost,
     JobRequest,
@@ -47,6 +48,16 @@ class ActorRepo(Protocol):
     async def get_sighting(self, tenant_id: str, actor_id: str) -> SeenActor | None: ...
 
     async def list_sightings(self, tenant_id: str | None = None) -> list[SeenActor]: ...
+
+
+@runtime_checkable
+class ActorByAllocation(Protocol):
+    """Optional for a store: the actor of a tenant that holds one allocation (A12). The packaged SQL store
+    has it, from the allocation id's unique index. An engine that uses a payment clearinghouse reads an
+    allowance through the actor that holds it; with a supplied store without it, the engine finds that
+    actor among every actor of the tenant (``ActorRepo.list_actors``), as before."""
+
+    async def actor_by_allocation(self, tenant_id: str, allocation_id: str) -> ActorAllocation | None: ...
 
 
 class KeyRepo(Protocol):
@@ -127,7 +138,7 @@ class JobRepo(Protocol):
         """Store the attempt's payment evidence while the call is still going (D42, D54): add sessions not
         stored yet, move a stored session's ``payment_state`` on unless it is ``paid`` (final), and mark
         the attempt paid when ``payment_sent`` is set, never unpaid. An ``unknown`` session stored before
-        signing is not a payment. Leaves outcome, status, timing and the match columns alone, so a late
+        signing is not a payment. Leaves outcome, status and timing alone, so a late
         report never reopens the attempt."""
         ...
 
@@ -135,8 +146,8 @@ class JobRepo(Protocol):
         """Update the attempt after the call. May run more than once (a stream writes at open and end).
 
         Sessions are stored as in ``record_payment_evidence``: add the manifests not stored yet and move
-        a stored session's ``payment_state`` on unless it is ``paid``. Never clear ``payment_sent``, and
-        never write the match columns, which cost sync owns (D39, D54).
+        a stored session's ``payment_state`` on unless it is ``paid`` (D54). Never clear ``payment_sent``, the
+        provider's id of a session or its counts, once they are there (ISS-49).
         """
 
     async def finish_job(
@@ -148,11 +159,16 @@ class JobRepo(Protocol):
         completed_at: datetime,
         *,
         claim: int | None = None,
+        attempts: Sequence[Attempt] = (),
     ) -> bool:
         """End a ``running`` job, and only a running one (ISS-26): ``False``, and nothing written, for a
         job that already ended or is still queued, so a late writer never reopens a job. With ``claim``,
         an async job's, also only while that claim holds the job. The same transaction deletes the
-        request stored for an async job."""
+        request stored for an async job.
+
+        It also stores the sessions of ``attempts`` with their final counts, as ``record_payment_evidence``
+        stores them (ISS-49). If those cannot be written, the job has not ended: no delivered job is left
+        with unknown counts."""
         ...
 
     async def set_usage(self, job_id: UUID, usage: MeasuredUsage) -> None: ...
@@ -236,6 +252,7 @@ class JobRepo(Protocol):
         completed_at: datetime,
         *,
         claim: int | None = None,
+        attempts: Sequence[Attempt] = (),
     ) -> bool:
         """End a ``running`` job ``succeeded`` and keep its result, in one transaction: the state and the
         ``ResultRef``, the bytes (until ``result.expires_at``), and the deletion of the stored request.
@@ -322,11 +339,9 @@ class PendingCostReads(Protocol):
         limit: int = 100,
     ) -> tuple[int, list[tuple[UUID, datetime]]]:
         """How many jobs ended before ``ended_before`` with a cost still pending, and the oldest ``limit`` of
-        them with when each ended. Pending is what cost classification says: a manifest that is not
-        ``unpaid`` and is ``unmatched``, or ``matched`` with no applied usage row yet, unless a projection
-        stored after the job ended, from its current evidence, says otherwise (usage retention deletes rows
-        and leaves projections). Every tenant's when ``tenant_id`` is ``None``; one actor's when
-        ``actor_id`` is given."""
+        them with when each ended. Pending is what cost classification says (``cost_classes.waits``), unless
+        a projection stored after the job ended, from its current evidence, says otherwise. Every tenant's
+        when ``tenant_id`` is ``None``; one actor's when ``actor_id`` is given."""
         ...
 
 
@@ -348,9 +363,23 @@ class CostRepo(Protocol):
 
     async def apply_usage(self, rows: Sequence[UsageRow], checkpoint: SyncCheckpoint) -> list[UsageRow]: ...
 
-    async def match_sessions(self, rows: Sequence[UsageRow]) -> set[UUID]: ...
+    async def settle_waited(self, read_began: datetime) -> int:
+        """Called after a read of usage that began at ``read_began`` and succeeded. Of each job that ended at
+        least five minutes before it, a payment session whose every ``answered`` signing has its charge waits
+        no longer for its ``unanswered`` ones: it becomes ``settled`` ``waited``, and its job's evidence
+        version goes up in the same transaction. Returns how many jobs that changed."""
+        ...
 
-    async def jobs_for_projection(self, job_ids: Sequence[UUID]) -> list[Job]: ...
+    async def first_open_cost(self, ended_after: datetime) -> datetime | None:
+        """When the first job that ended after ``ended_after`` ended, of those whose final cost is not stored
+        yet; ``None`` when there is none. Asked often: it must not read the whole history."""
+        ...
+
+    async def jobs_for_projection(self) -> list[UUID]:
+        """The ended jobs whose cost has to be worked out: there is none stored from the job's current
+        evidence. The evidence changes, and its version with it, when a charge of one of the job's payment
+        sessions is stored, when a payment is reported late and when a decision about one is stored."""
+        ...
 
     async def job_for_projection(self, job_id: UUID) -> tuple[Job, int] | None:
         """The job and its evidence version, the version read first (pass it to ``save_projection``)."""
@@ -367,9 +396,16 @@ class CostRepo(Protocol):
         queries can never make it count a row twice or nowhere."""
         ...
 
-    async def save_projection(self, cost: JobCost, *, evidence_version: int) -> None:
+    async def save_projection(self, cost: JobCost, *, evidence_version: int) -> JobCost:
         """Store a cost computed from the job at ``evidence_version``; never over one from newer evidence.
-        Two syncs may save a job's first projection at once: neither save fails, and one is kept."""
+        Two syncs may save a job's first projection at once: neither save fails, and one is kept.
+
+        Returns the cost now stored. The store gives a final cost its label (ISS-46, D75 point 8):
+        ``observed`` the first time, ``corrected`` once its content (the job's fees, each attempt's class and
+        fees) differs from what it was last said to be, and the label it had when nothing changed.
+
+        When the job was purged meanwhile nothing is stored, and the cost given is returned as it was.
+        """
         ...
 
 
@@ -424,6 +460,18 @@ class AllocationCostSnapshot(CostSnapshot, Protocol):
         ...
 
 
+@runtime_checkable
+class PurgedFeesSnapshot(CostSnapshot, Protocol):
+    """Optional for a cost snapshot: the fees retention removed from the books (ISS-35, D79). The packaged
+    SQL store has it. Without it a reconciliation's ``purged`` is ``null``, and an allocation whose jobs
+    and rows the store purged no longer balances."""
+
+    async def purged_fees(self, allocation_id: str) -> Fees:
+        """The allocation's fees of jobs a purge deleted and of usage rows a purge deleted, each row
+        counted once, and none of them in ``unattributed_usage``."""
+        ...
+
+
 class SecretRepo(Protocol):
     async def put_secret(self, ref: str, ciphertext: str, created_at: datetime) -> None: ...
 
@@ -450,20 +498,3 @@ class EngineStore(ActorRepo, KeyRepo, JobRepo, OperationRepo, CostRepo, SecretRe
         ...
 
     async def close(self) -> None: ...
-
-
-@runtime_checkable
-class ServedTenantRepo(Protocol):
-    """Optional store protocol: where an engine in its ``work`` role keeps the secret-store reference of
-    each tenant admin key it serves beside its own (D89, proposed). The packaged SQL store has it.
-
-    ``save_served_tenant`` replaces the tenant's reference and returns the one it replaced, which the
-    caller deletes from the secret store; ``forget_served_tenant`` returns the one it removed."""
-
-    async def served_tenant_ref(self, tenant_id: str) -> SecretRef | None: ...
-
-    async def save_served_tenant(self, tenant_id: str, ref: SecretRef, at: datetime) -> SecretRef | None: ...
-
-    async def forget_served_tenant(self, tenant_id: str) -> SecretRef | None: ...
-
-    async def served_tenants(self) -> list[tuple[str, datetime]]: ...

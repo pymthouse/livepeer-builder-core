@@ -19,24 +19,79 @@ import json
 import logging
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 import jwt
 
+from livepeer_builder.adapters import jwt_claims
 from livepeer_builder.adapters.auth import bearer_token
-from livepeer_builder.adapters.jwt_claims import JwtSettings, actor_from_claims
 from livepeer_builder.config import EngineSettings
-from livepeer_builder.contracts import ActorContext, AuthRequest
+from livepeer_builder.contracts import ActorContext, AuthProvenance, AuthRequest, Operation
+from livepeer_builder.contracts.access import role_claim_refusal
 from livepeer_builder.errors import IdentityUnavailable, NotAuthenticated
 
 _LOG = logging.getLogger(__name__)
 
+# What a token's scopes may grant. Admin is a credential kind (LPB_JWT_ROLE_CLAIM), never a scope string,
+# and actors.assert belongs to the trusted-backend credential alone (D14).
+GRANTABLE = frozenset(
+    {Operation.DISCOVER, Operation.JOBS_RUN, Operation.JOBS_READ, Operation.COSTS_READ, Operation.EVENTS_READ}
+)
+
+
+@dataclass(frozen=True)
+class JwtSettings:
+    issuer: str
+    audience: tuple[str, ...]  # REST's: a token for any of them (D73 point 2)
+    mcp_resource: str | None = None  # the MCP endpoint takes only this audience, REST the others (Q2)
+    algorithms: tuple[str, ...] = ("RS256", "ES256")
+    actor_claim: str = "sub"
+    tenant_claim: str | None = None  # exactly one of these (#163 review): the claim naming the tenant,
+    tenant_id: str | None = None  # or the one tenant of every token, at most 200 characters like a claim
+    scope_claim: str = "scope"
+    scope_prefix: str = ""
+    _: KW_ONLY  # the next stood for an admin scope once: by position, an old call would pass (#296 review)
+    role_claim: str | None = None  # the claim naming an admin kind (D77); None: no token is an admin's
+    leeway_s: float = 30.0
+    realm: str = "livepeer-builder"
+    token_types: tuple[str, ...] = ("at+jwt", "application/at+jwt")  # lower case; "jwt" is the opt-out
+    max_lifetime_s: float = 3600.0  # exp - iat
+    name_claim: str | None = "preferred_username"  # the display name for the operator's actor list (D48)
+    # attribute name -> claim: what a job keeps of the token (LPB_JWT_ATTRIBUTE_CLAIMS), never an identity
+    attribute_claims: tuple[tuple[str, str], ...] = ()
+
+    def __post_init__(self) -> None:
+        if (self.tenant_claim is None) == (self.tenant_id is None):  # neither has a default
+            raise ValueError("set exactly one of tenant_claim and tenant_id: where each token's tenant is")
+        if self.tenant_id is not None and len(self.tenant_id) > 200:  # every record stores 200 (schema.ID)
+            raise ValueError("the JWT tenant id is longer than 200 characters")
+        if self.mcp_resource is not None and self.mcp_resource in self.audience:  # as EngineSettings refuses
+            raise ValueError("mcp_resource is one of the REST audiences: REST would take MCP's tokens")
+        others = (self.scope_claim, self.actor_claim, self.tenant_claim, self.name_claim)
+        if why := role_claim_refusal(self.role_claim, others):  # as EngineSettings refuses (#296 review)
+            raise ValueError(why)
+
+    def tenant(self, claims: dict[str, Any]) -> str:
+        """The token's tenant: its claim's value, or the one tenant every token is in."""
+        if self.tenant_claim is not None:
+            return jwt_claims.identity(claims, self.tenant_claim)
+        assert self.tenant_id is not None  # __post_init__: exactly one is set
+        return self.tenant_id
+
+    @property
+    def strict(self) -> bool:
+        """RFC 9068 only: a plain JWT is refused, and client_id and jti are required."""
+        return "jwt" not in self.token_types
+
+
 UNAVAILABLE = "the identity provider's signing keys cannot be read"  # the 503 body: no URL, no client error
 MAX_DOCUMENT_BYTES = 1024 * 1024  # a discovery document or key set larger than this is refused
 SIGNATURE_KEY_TYPES = frozenset({"RSA", "EC", "OKP"})  # never "oct": a shared secret is not a published key
+# The key type each algorithm family verifies with (RFC 7518 3, RFC 8037). A key published without "alg" lets
+# the token's header choose, and PyJWT raises TypeError for a family the key cannot serve (#50 review).
 KEY_TYPE_FOR_ALGORITHM = {"RS": "RSA", "PS": "RSA", "ES": "EC", "Ed": "OKP"}
 
 
@@ -284,7 +339,7 @@ class JwtBearerAuthenticator:
         on_mcp = resource is not None and request.endpoint == "mcp"
         audience = [resource] if resource is not None and on_mcp else self._settings.audience
         claims = await self._verified(token, header, audience)
-        return actor_from_claims(self._settings, claims)
+        return self._actor(claims)
 
     def challenge(self) -> str | None:
         return f'Bearer realm="{self._settings.realm}"'
@@ -361,13 +416,36 @@ class JwtBearerAuthenticator:
             )
         return signing
 
+    def _actor(self, claims: dict[str, Any]) -> ActorContext:
+        settings = self._settings
+        actor_id = jwt_claims.identity(claims, settings.actor_claim)
+        tenant_id = settings.tenant(claims)
+        scopes = jwt_claims.scopes(claims.get(settings.scope_claim))
+        named = {
+            scope.removeprefix(settings.scope_prefix)
+            for scope in scopes
+            if scope.startswith(settings.scope_prefix)
+        }
+        jti = claims.get("jti")
+        name = claims.get(settings.name_claim) if settings.name_claim else None
+        return ActorContext(
+            actor_id=actor_id,
+            tenant_id=tenant_id,
+            permissions=frozenset(operation.value for operation in GRANTABLE if operation.value in named),
+            credential_kind=jwt_claims.role(claims, settings.role_claim) if settings.role_claim else "actor",
+            auth=AuthProvenance(
+                method="jwt", issuer=settings.issuer, credential_id=jti if isinstance(jti, str) else None
+            ),
+            display_name=name[:200] if isinstance(name, str) and name else None,
+            attributes=jwt_claims.attributes(claims, settings.attribute_claims),
+        )
+
 
 def jwt_authenticator(settings: EngineSettings, *, timeout_s: float = 3.0) -> JwtBearerAuthenticator:
     """The authenticator ``LPB_AUTH=jwt`` builds from ``LPB_JWT_*``; the caller closes it (``aclose``)."""
     if settings.jwt_issuer is None or not settings.jwt_audience:  # the settings check it first
         raise ValueError("LPB_JWT_ISSUER and LPB_JWT_AUDIENCE are required for jwt")
     config = JwtSettings(
-        attribute_claims=tuple(settings.jwt_attribute_claims.items()),
         issuer=settings.jwt_issuer,
         audience=settings.jwt_audience,
         mcp_resource=settings.mcp_resource or None,
@@ -377,12 +455,12 @@ def jwt_authenticator(settings: EngineSettings, *, timeout_s: float = 3.0) -> Jw
         tenant_id=settings.jwt_tenant_id,
         scope_claim=settings.jwt_scope_claim,
         scope_prefix=settings.jwt_scope_prefix,
-        admin_scope=settings.jwt_admin_scope,
-        admin_read_scope=settings.jwt_admin_read_scope,
+        role_claim=settings.jwt_role_claim,
         leeway_s=settings.jwt_leeway_s,
         token_types=settings.jwt_token_types,
         max_lifetime_s=settings.jwt_max_lifetime_s,
         name_claim=settings.jwt_name_claim,
+        attribute_claims=tuple(settings.jwt_attribute_claims.items()),
     )
     client = httpx.AsyncClient(timeout=timeout_s, follow_redirects=False)
     keys = JwksCache(

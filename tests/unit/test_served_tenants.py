@@ -1,4 +1,4 @@
-"""D89 (proposed): one engine in its ``work`` role serves several tenants of its payment clearinghouse.
+"""D92 (proposed): one engine in its ``work`` role serves several tenants of its payment clearinghouse.
 
 The arrangement is ``test_work_through_a_clearinghouse.py``'s: a real clearinghouse engine with tenants one
 and two, behind a loopback socket, and tenant one's engine in its ``work`` role. Here that engine's admin

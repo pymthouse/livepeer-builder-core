@@ -9,6 +9,7 @@ from livepeer_builder.contracts import (
     Job,
     OperationRecord,
     PaymentReason,
+    PaymentReport,
 )
 
 
@@ -35,6 +36,19 @@ class InvalidRequest(EngineError):
 class InvalidCursor(InvalidRequest):
     """A paging cursor the engine did not write, written for another list, or naming an item that is not
     in the caller's list (400, ``invalid_cursor``; ISS-29). List again from the first page."""
+
+
+class CursorExpired(EngineError):
+    """The events feed cannot go on from this cursor (410, ``cursor_expired``; ISS-46): the events after it
+    were deleted by retention, or the database was restored. Rebuild what you hold from the jobs and their
+    costs, and from the events after ``floor`` for jobs no longer listed, then read on from ``resume_after``
+    with ``epoch`` (docs/contracts/events.md#resync)."""
+
+    def __init__(self, message: str, *, floor: int, resume_after: int, epoch: str) -> None:
+        super().__init__(message)
+        self.floor = floor
+        self.resume_after = resume_after
+        self.epoch = epoch
 
 
 class OperationExists(EngineError):
@@ -69,7 +83,8 @@ class OperationConflict(EngineError):
 
     Also the answer to an allotment or a payment key rotation that would resume a run the other kind of
     command began (docs/contracts/payments.md, "Payment keys"): ``message`` then says which command began
-    it."""
+    it. And to a top-up whose unfinished record notes no actor, which is never resumed (#106 review):
+    ``message`` says how it is settled."""
 
     def __init__(self, holder: Job | OperationRecord, message: str | None = None) -> None:
         super().__init__(
@@ -201,10 +216,22 @@ class CursorMismatch(EngineError):
 
 class NotImplementedInMilestone(EngineError):
     """A contract defined in M2 whose implementation belongs to a later milestone (501). A feature held
-    by a decision, with no milestone yet, has ``milestone`` ``"held"`` and names the decision."""
+    by a decision, with no milestone yet, has ``milestone`` ``"held"`` and names the decision. A feature
+    built in ``milestone`` that this engine's parts cannot run says why in ``unavailable``: it was
+    answered as one not implemented yet (the sweep of #106)."""
 
-    def __init__(self, feature: str, milestone: str, ticket: str, *, held_by: str | None = None) -> None:
-        if held_by is None:
+    def __init__(
+        self,
+        feature: str,
+        milestone: str,
+        ticket: str,
+        *,
+        held_by: str | None = None,
+        unavailable: str | None = None,
+    ) -> None:
+        if unavailable is not None:
+            super().__init__(f"this engine does not offer {feature}: {unavailable} ({ticket})")
+        elif held_by is None:
             super().__init__(f"{feature} is defined but not implemented until {milestone} ({ticket})")
         else:
             super().__init__(f"{feature} is defined but held by {held_by}; see {ticket}")
@@ -223,8 +250,8 @@ class RunnerCallError(EngineError):
     ``payment_sent`` is True once the signer's payment for the call was validated, before the paid
     request goes out (D41, D53): the allocation is charged, whatever happens next. The job may then
     fail over only to another orchestrator, and only when the failure did not run the work (D52).
-    ``manifest_ids`` lists the orchestrator sessions the signer signed, one per session in signing
-    order; with the Live Runner transport, a non-empty list means ``payment_sent``.
+    ``payments`` reports each payment session the signer was asked for, in order, with its id and its final
+    counts of signings (``PaymentReport``).
     ``payment_unknown`` is True when the signer was asked and gave no validated answer (a lost or
     malformed reply, a 5xx, a cancel): it may have charged, so the job must not pay anyone else.
     ``reason`` says why a payment failed, for the builder (D58); it becomes ``Failure.reason``.
@@ -236,7 +263,7 @@ class RunnerCallError(EngineError):
         message: str,
         *,
         payment_sent: bool,
-        manifest_ids: tuple[str, ...] = (),
+        payments: tuple[PaymentReport, ...] = (),
         status_code: int | None = None,
         body: str | None = None,
         payment_unknown: bool = False,
@@ -246,7 +273,7 @@ class RunnerCallError(EngineError):
         super().__init__(message)
         self.kind = kind
         self.payment_sent = payment_sent
-        self.manifest_ids = manifest_ids
+        self.payments = payments
         self.status_code = status_code
         self.body = body
         self.payment_unknown = payment_unknown

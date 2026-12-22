@@ -1,4 +1,4 @@
-"""A token-priced call's request and reply format (D88 (8)). The runner is always asked to stream with usage
+"""A token-priced call's request and reply format (D91 (8)). The runner is always asked to stream with usage
 on every chunk. A caller that did not ask to stream gets one completion assembled from the chunks, tool calls
 included; one that did gets the chunks as they arrive (``TokenStream``), with only the usage it asked for."""
 
@@ -143,7 +143,7 @@ def _measured(reply: "_Reply", job: TokenJob) -> tuple[MeasuredUsage, dict[str, 
 
 
 class TokenStream:
-    """A token-priced reply on its way to a caller that asked to stream, as it arrives (D88 (8)).
+    """A token-priced reply on its way to a caller that asked to stream, as it arrives (D91 (8)).
 
     ``feed`` takes the runner's bytes as they come (an event or a UTF-8 character may be split anywhere)
     and returns the whole events it completed, for the caller. Each is the runner's own, except the usage

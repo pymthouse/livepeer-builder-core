@@ -33,9 +33,9 @@ from livepeer_builder.contracts import (
     OperationRecord,
     TopUpRequest,
 )
-from livepeer_builder.errors import NotFound, ProviderUnavailable
+from livepeer_builder.errors import NotFound, OperationConflict, ProviderUnavailable
 from livepeer_builder.services import ledger, payments
-from livepeer_builder.services.actor_writes import ActorWrites
+from livepeer_builder.services.actor_writes import ActorWrites, begins_as
 from livepeer_builder.store import SqlStore
 from livepeer_builder.testing import FakeAllocationManager, FixedClock
 from tests.conftest import EngineFactory
@@ -235,11 +235,11 @@ async def test_a_top_up_of_an_actor_whose_row_is_gone_answers_for_the_allocation
     assert await writes.topped_up(never_stored) == revoked(never_stored, clock.now())
 
 
-# -- a record with no note --------------------------------------------------------------------------------
+# -- a top-up that has not finished ------------------------------------------------------------------------
 
 
-def left_started(clock: FixedClock) -> OperationRecord:
-    """The record of a top-up as a release before #158 left it: begun, with nothing noted."""
+def left_started(clock: FixedClock, actor: ActorAllocation) -> OperationRecord:
+    """The record of a top-up that died after it began, with what it notes then."""
     return OperationRecord(
         tenant_id="default",
         actor_id="operator",
@@ -247,54 +247,33 @@ def left_started(clock: FixedClock) -> OperationRecord:
         command="top_up",
         fingerprint=FINGERPRINT,
         state="started",
+        context=begins_as(actor),
         started_at=clock.now(),
     )
 
 
-async def test_a_top_up_whose_record_notes_no_actor_resumes_on_the_allocation_the_actor_holds_now(
-    desk: Desk,
-    store: SqlStore,
-    manager: FakeAllocationManager,
-    clock: FixedClock,
-    sent: list[tuple[str, str]],
+async def test_a_top_up_under_a_new_reference_is_sent_beside_such_a_record(
+    desk: Desk, store: SqlStore, clock: FixedClock, sent: list[tuple[str, str]]
 ) -> None:
-    """As before #158: such a record does not say which allocation it began on."""
-    await desk.payments.allot(desk.admin, allot_request("0"))
-    await store.begin_operation(left_started(clock))
-    second = await allotted_again(desk)
-    clock.advance(120)
-    funded = await top_up(desk)
-
-    assert funded == second == await stored(desk)  # ``active`` already: the top-up wrote nothing
-    assert [allocation for allocation, _ in sent] == ["alloc_2"] and sent[0][1] != KEY
-    assert manager.allocations["alloc_2"].granted == Decimal(6)
+    """The record holds its reference and nothing else: the actor is topped up under another one."""
+    alice = await desk.payments.allot(desk.admin, allot_request("0"))
+    await store.begin_operation(left_started(clock, alice))
+    request = TopUpRequest(amount=usd("1"), operation_ref="fund-again")
+    funded = await desk.payments.top_up(desk.admin, "default", "alice", request)
+    assert funded == await stored(desk)
+    assert [allocation for allocation, _ in sent] == ["alloc_1"] and sent[0][1] != KEY
 
 
-async def test_such_a_record_notes_the_actor_its_resume_finds_and_begins_there(
-    desk: Desk,
-    store: SqlStore,
-    manager: FakeAllocationManager,
-    clock: FixedClock,
-    sent: list[tuple[str, str]],
+async def test_a_record_of_another_request_under_the_reference_is_a_conflict_as_before(
+    desk: Desk, store: SqlStore, clock: FixedClock, sent: list[tuple[str, str]]
 ) -> None:
-    """The resume notes the actor before its provider call, so a later resume, after another revoke and
-    allotment, sends nothing for the third allocation."""
-    await desk.payments.allot(desk.admin, allot_request("0"))
-    await store.begin_operation(left_started(clock))
-    second = await allotted_again(desk)
-    clock.advance(120)
-    manager.fail_once("top_up_allocation", ProviderUnavailable(TIMED_OUT))
-    with pytest.raises(ProviderUnavailable):
+    alice = await desk.payments.allot(desk.admin, allot_request("0"))
+    other = left_started(clock, alice).model_copy(update={"fingerprint": "0" * 64})
+    await store.begin_operation(other)
+    with pytest.raises(OperationConflict):
         await top_up(desk)
-    assert (await record(store)).context == {"began_as": second.model_dump_json()}
-    third = await allotted_again(desk, "allot-third")
-    clock.advance(120)
-    answer = await top_up(desk)
-
-    assert answer == revoked(second, clock.now())
-    assert [allocation for allocation, _ in sent] == ["alloc_2"]  # the failed call: nothing after it
-    assert await stored(desk) == third and manager.allocations["alloc_3"].granted == Decimal(5)
-    assert await record(store) == finished(second, answer, clock.now(), runs=3)
+    assert sent == []
+    assert await record(store) == other
 
 
 # -- the same allocation: as before ------------------------------------------------------------------------

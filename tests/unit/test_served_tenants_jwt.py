@@ -1,4 +1,4 @@
-"""D89 (proposed) with JWT bearer: the router picks a served tenant from the caller's token.
+"""D92 (proposed) with JWT bearer: the router picks a served tenant from the caller's token.
 
 ``test_served_tenants.py``'s arrangement, with tenant one's engine also taking an identity provider's
 tokens whose ``tenant_id`` claim names the tenant (LPB_JWT_TENANT_CLAIM), as PymtHouse's router tokens do.

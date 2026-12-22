@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from livepeer_builder import BuilderEngine, EngineSettings, cli, generate_secret_key
 from livepeer_builder.contracts import Job
-from livepeer_builder.store import SqlStore, create_engine, upgrade
+from livepeer_builder.store import SqlStore
 from livepeer_builder.testing import FixedClock
 
 
@@ -45,20 +45,31 @@ def test_release_usage_events_makes_the_parked_ones_due_again(
 
 def test_migrate_and_revision(db: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert run("migrate") == 0
-    assert output(capsys) == {"revision": "0024"}
+    assert output(capsys) == {"revision": "0102"}
     assert run("revision") == 0
     assert output(capsys)["up_to_date"] is True
 
 
-def test_revision_reports_a_database_that_is_behind(db: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    async def at_first_revision() -> None:
-        engine = create_engine(f"sqlite+aiosqlite:///{db}")
-        await upgrade(engine, "0001")
-        await engine.dispose()
-
-    asyncio.run(at_first_revision())
+def test_revision_reports_a_database_that_is_empty(db: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert run("revision") == 2
-    assert output(capsys) == {"database": "0001", "package_head": "0024", "up_to_date": False}
+    assert output(capsys) == {"database": None, "package_head": "0102", "up_to_date": False}
+
+
+def test_a_database_another_release_made_is_refused_and_left_as_it_is(
+    db: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run("migrate") == 0
+    with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE lpb_alembic_version SET version_num = '0027'")
+    capsys.readouterr()
+    held = db.read_bytes()
+    assert run("revision") == 2
+    assert output(capsys) == {"database": "0027", "package_head": "0102", "up_to_date": False}
+    assert run("migrate") == 1
+    refused = json.loads(capsys.readouterr().err)  # one JSON error, and no traceback
+    assert refused["type"] == "InvalidRequest"
+    assert "Point LPB_DATABASE_URL at an empty database" in refused["error"]
+    assert db.read_bytes() == held
 
 
 def test_backup_verify_and_restore(db: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -93,9 +104,14 @@ def test_gen_secret_key_smoke_and_purge(db: Path, capsys: pytest.CaptureFixture[
     assert len(generated.out.strip()) == 44  # a Fernet key
     assert run("smoke") == 0
     smoke = output(capsys)
-    assert smoke["ok"] is True and smoke["schema_revision"] == "0024"
+    assert smoke["ok"] is True and smoke["schema_revision"] == "0102"
     assert run("purge") == 0
-    assert output(capsys) == {"jobs_deleted": 0, "usage_rows_deleted": 0, "results_deleted": 0}  # ISS-26
+    assert output(capsys) == {
+        "jobs_deleted": 0,
+        "usage_rows_deleted": 0,
+        "results_deleted": 0,
+        "events_deleted": 0,
+    }  # ISS-26, ISS-46
 
 
 async def _running_job(db: Path) -> Job:
@@ -294,3 +310,17 @@ def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
         run("--version")
     assert exited.value.code == 0
     assert capsys.readouterr().out.strip()
+
+
+def test_a_new_epoch_is_written_after_pg_restore(db: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``lpb restore`` does it itself; PostgreSQL's restore is not the engine's (ISS-46)."""
+
+    def stored() -> str:
+        with sqlite3.connect(db) as conn:
+            return str(conn.execute("SELECT epoch FROM lpb_event_log").fetchone()[0])
+
+    assert run("migrate") == 0
+    before = stored()
+    capsys.readouterr()
+    assert run("events", "new-epoch") == 0
+    assert output(capsys) == {"epoch": stored()} and stored() != before

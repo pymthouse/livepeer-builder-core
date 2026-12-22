@@ -1,9 +1,9 @@
 """Providers layer: the extension protocols. Integrators swap an implementation here, never core source.
 
 Imports only ``contracts`` and ``errors``. See ARCHITECTURE.md#providers. The store's protocols are in
-``persistence`` and ``conditional_writes``, what only the clearinghouse half needs in ``clearinghouse``,
-and job events in ``usage_events``; every one is re-exported here, and this is where they are
-imported from.
+``persistence``, ``conditional_writes`` and ``event_log``, what only the clearinghouse half needs in
+``clearinghouse``, and job events in ``usage_events``; every one is re-exported here, and this is where
+they are imported from.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -23,6 +23,7 @@ from livepeer_builder.contracts import (
     NewAllocationKey,
     Operation,
     PaymentKey,
+    PaymentReport,
     ProxiedRequest,
     ResourceRef,
     Runner,
@@ -40,6 +41,9 @@ from livepeer_builder.protocols.clearinghouse import SignerProbe as SignerProbe
 from livepeer_builder.protocols.clearinghouse import TenantUsageSource as TenantUsageSource
 from livepeer_builder.protocols.conditional_writes import ActorCommandRepo as ActorCommandRepo
 from livepeer_builder.protocols.conditional_writes import UsageOnceRepo as UsageOnceRepo
+from livepeer_builder.protocols.event_log import EventRepo as EventRepo
+from livepeer_builder.protocols.event_log import LoggedEvents as LoggedEvents
+from livepeer_builder.protocols.persistence import ActorByAllocation as ActorByAllocation
 from livepeer_builder.protocols.persistence import ActorRepo as ActorRepo
 from livepeer_builder.protocols.persistence import AllocationCostSnapshot as AllocationCostSnapshot
 from livepeer_builder.protocols.persistence import CostRepo as CostRepo
@@ -50,11 +54,12 @@ from livepeer_builder.protocols.persistence import KeyRepo as KeyRepo
 from livepeer_builder.protocols.persistence import OperationRepo as OperationRepo
 from livepeer_builder.protocols.persistence import PendingCostReads as PendingCostReads
 from livepeer_builder.protocols.persistence import PendingCostSnapshot as PendingCostSnapshot
+from livepeer_builder.protocols.persistence import PurgedFeesSnapshot as PurgedFeesSnapshot
 from livepeer_builder.protocols.persistence import SecretRepo as SecretRepo
-from livepeer_builder.protocols.persistence import ServedTenantRepo as ServedTenantRepo
 from livepeer_builder.protocols.persistence import SessionRepo as SessionRepo
 from livepeer_builder.protocols.persistence import StoreMaintenance as StoreMaintenance
 from livepeer_builder.protocols.persistence import UsageSetAsideRepo as UsageSetAsideRepo
+from livepeer_builder.protocols.served_tenants import ServedTenantRepo as ServedTenantRepo
 from livepeer_builder.protocols.sessions import AppSocket as AppSocket
 from livepeer_builder.protocols.sessions import FundingEnd as FundingEnd
 from livepeer_builder.protocols.sessions import ProxiedReply as ProxiedReply
@@ -87,6 +92,18 @@ class Authenticator(Protocol):
     async def authenticate(self, request: AuthRequest) -> ActorContext | None: ...
 
     def challenge(self) -> str | None: ...  # a WWW-Authenticate value, or None
+
+
+@runtime_checkable
+class HeaderCredentialAuthenticator(Authenticator, Protocol):
+    """An authenticator that reads its credential from headers of its own, such as a signed SSO proxy's,
+    and names them. Optional: the session proxy sends none of them to a session's app, which runs on a
+    runner the engine does not control (P2, review of #106). ``Authorization``, ``Cookie`` and the API-key
+    headers never reach the app, so an authenticator that reads only those need not be one. One that leaves
+    it out has its headers sent on, and a wrapper around one must pass its inner one's names on."""
+
+    @property
+    def credential_headers(self) -> frozenset[str]: ...  # header names, in any case
 
 
 class AccessPolicy(Protocol):
@@ -141,18 +158,24 @@ class SelectionPolicy(Protocol):
     def order(self, candidates: Sequence[Runner], request: JobRequest) -> Sequence[Runner]: ...
 
 
-OnSigned = Callable[[str], Awaitable[None]]
-"""Called with each signed session's ``manifest_id`` (``""`` when the challenge has none)."""
+OnSigned = Callable[[PaymentReport], Awaitable[None]]
+"""Called with each payment session the signer signed, once its first payment is signed."""
 
 
 class RunnerTransport(Protocol):
-    """One runner call. Raises RunnerCallError, carrying ``payment_sent`` and ``manifest_ids``.
+    """One runner call. Raises RunnerCallError, carrying ``payment_sent`` and ``payments``.
 
-    A paying transport awaits ``on_signed(manifest_id)`` for each session the signer signs, before the
+    A paying transport awaits ``on_signed(payment)`` for each session the signer signs, before the
     paid request goes out (D42): the engine stores that evidence there, so a cancel or a crash during
     the paid request keeps the charge attributed to its job. The engine's recorder also has
-    ``remember(manifest_id)``, which a transport awaits before asking the signer and signs nothing if it
-    raises, and ``refused(manifest_id)`` for a refusal (D54; ``adapters/runner_call.py``).
+    ``remember(payment)``, which a transport awaits before asking the signer and signs nothing if it
+    raises, ``refused(payment)`` for a refusal (D54; ``adapters/runner_call.py``), and ``ended(payments)``,
+    not a coroutine, which it calls once nothing more will be signed, however the call ended.
+
+    Each ``PaymentReport`` names the session by the payment provider's own id, which is how its charges are
+    found, and its place in the call. ``payments``, on the reply or the error, has the final count of every
+    session's signings (ISS-49). A transport that leaves the id out is paid and its jobs' cost is
+    ``uncertain``: the engine cannot tell which charges are theirs.
 
     A transport may also have ``pays: bool``, false when a credential never pays a runner (no signer). The
     engine then keeps the selection policy's order on every job; a transport without it is taken to pay.
@@ -166,9 +189,10 @@ class RunnerTransport(Protocol):
 class RunnerStream(Protocol):
     """A runner's response as it arrives (docs/contracts/engine.md#streaming).
 
-    ``payment_sent`` and ``manifest_ids`` are known once ``open`` returned, because the signer pays the
-    402 challenge before any byte flows. Iteration raises RunnerCallError when the runner fails
-    mid-stream. ``aclose`` releases the connection and stops any ongoing funding.
+    ``payment_sent`` is known once ``open`` returned, because the signer pays the 402 challenge before any
+    byte flows. ``payments`` goes on counting renewals, and is final once ``aclose`` returned. Iteration
+    raises RunnerCallError when the runner fails mid-stream. ``aclose`` releases the connection and stops
+    any ongoing funding.
     """
 
     @property
@@ -181,7 +205,7 @@ class RunnerStream(Protocol):
     def content_type(self) -> str: ...
 
     @property
-    def manifest_ids(self) -> tuple[str, ...]: ...
+    def payments(self) -> tuple[PaymentReport, ...]: ...
 
     @property
     def payment_sent(self) -> bool: ...
@@ -373,7 +397,7 @@ class ReadyBeforeCommands(Protocol):
     the clearinghouse once in a process. ``BatteriesClient`` does not, and nothing is awaited for it or
     for a supplied manager without it. A manager is never relied on to have been asked: one whose
     command arrives unready must still be safe by itself. ``tenant_id`` is the tenant the command is
-    for: an engine that serves several tenants (D89, proposed) learns each one's key on its own."""
+    for: an engine that serves several tenants (D92, proposed) learns each one's key on its own."""
 
     async def ready_for_commands(self, tenant_id: str) -> None: ...
 
@@ -396,9 +420,12 @@ class AllowanceReader(Protocol):
 
 
 class EventFeed(Protocol):
-    """Versioned events after a cursor (M3). An expired cursor raises an error mapped to 410."""
+    """Versioned events after a cursor (ISS-46, docs/contracts/events.md). ``epoch`` is the last page's. A
+    cursor the feed cannot continue from raises ``CursorExpired`` (410)."""
 
-    async def after(self, actor: ActorContext, cursor: int, limit: int = 500) -> EventPage: ...
+    async def after(
+        self, actor: ActorContext, cursor: int, limit: int = 500, epoch: str | None = None
+    ) -> EventPage: ...
 
 
 class SessionManager(Protocol):
@@ -419,12 +446,13 @@ class SessionManager(Protocol):
 
     async def forward(self, actor: ActorContext, session_id: UUID, request: ProxiedRequest) -> "ProxiedReply":
         """One request to an open session's app, its answer streamed back. The traffic restarts the idle
-        timer, and a session that is not open is ``NotFound``."""
+        timer, and a session that is not open is ``NotFound``, as it is to anybody but its own actor."""
         ...
 
     async def connect(
         self, actor: ActorContext, session_id: UUID, request: ProxiedRequest
     ) -> "SessionSocket":
         """A WebSocket to an open session's app, at ``request``'s path and query with its headers (its
-        method and body are not used). No idle ending while it is open; it closes when the session ends."""
+        method and body are not used). No idle ending while it is open; it closes when the session ends.
+        For the session's own actor only, as ``forward`` is."""
         ...

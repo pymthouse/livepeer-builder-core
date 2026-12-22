@@ -55,10 +55,12 @@ from livepeer_builder.contracts import (
 )
 from livepeer_builder.runtime.session_parts import StoredSessionAddresses
 from livepeer_builder.services.discovery import MostCapacityFirst
+from livepeer_builder.services.events import StoreEventFeed
 from livepeer_builder.services.payments import PaymentsService
 from livepeer_builder.services.policy import DefaultPolicy
 from livepeer_builder.services.reserved import ReservedEventFeed, ReservedSessions
 from livepeer_builder.services.session_live import RelayedSocket
+from livepeer_builder.services.sessions import SessionService
 from livepeer_builder.store import SqlStore
 from livepeer_builder.store.cost_reads import SqlCostSnapshot
 from livepeer_builder.store.maintenance import SqlMaintenance
@@ -66,6 +68,7 @@ from livepeer_builder.store.maintenance import SqlMaintenance
 # Extension protocols shown in the diagram, with their default implementations.
 DEFAULTS: dict[str, tuple[type, ...]] = {
     "Authenticator": (ApiKeyAuthenticator, AuthenticatorChain, JwtBearerAuthenticator),
+    "HeaderCredentialAuthenticator": (AuthenticatorChain,),
     "AccessPolicy": (DefaultPolicy,),
     "SecretStore": (RoutingSecretStore, EncryptedDbSecretStore),
     "WritableSecretStore": (RoutingSecretStore,),
@@ -97,7 +100,9 @@ DEFAULTS: dict[str, tuple[type, ...]] = {
     "ServedTenantRepo": (SqlStore,),
     "UsageEventSink": (CloudEventsSink,),
     "PendingCostReads": (SqlStore,),
+    "ActorByAllocation": (SqlStore,),
     "SessionRepo": (SqlStore,),
+    "EventRepo": (SqlStore,),
     "SessionAddresses": (StoredSessionAddresses,),
     "ReservationTransport": (SdkRunnerTransport,),
     "Reservation": (SdkReservation,),
@@ -107,9 +112,10 @@ DEFAULTS: dict[str, tuple[type, ...]] = {
     "CostSnapshot": (SqlCostSnapshot,),
     "AllocationCostSnapshot": (SqlCostSnapshot,),
     "PendingCostSnapshot": (SqlCostSnapshot,),
+    "PurgedFeesSnapshot": (SqlCostSnapshot,),
     "Clock": (SystemClock,),
-    "EventFeed": (ReservedEventFeed,),
-    "SessionManager": (ReservedSessions,),
+    "EventFeed": (StoreEventFeed, ReservedEventFeed),
+    "SessionManager": (SessionService, ReservedSessions),
 }
 # Persistence sub-interfaces: implemented through EngineStore, listed in a table instead of the diagram.
 REPOS = ("ActorRepo", "KeyRepo", "JobRepo", "OperationRepo", "CostRepo", "SecretRepo")

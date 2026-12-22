@@ -48,7 +48,7 @@ class AllotBody(Body):
     operation_ref: OperationRef  # required (D57, Q4)
 
 
-# A tenant admin key, which the engine keeps in its secret store (D89, proposed). Never echoed: a 422 says
+# A tenant admin key, which the engine keeps in its secret store (D92, proposed). Never echoed: a 422 says
 # the field is wrong without its value.
 class ServedTenantKeyBody(Body):
     key: Annotated[SecretStr, Field(min_length=1, max_length=16_384)]

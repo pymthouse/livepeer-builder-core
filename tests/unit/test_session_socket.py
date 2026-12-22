@@ -8,12 +8,16 @@ is answered with its problem, as HTTP would answer it.
 """
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from typing import Literal
 
 import aiohttp
 import pytest
 import uvicorn
+from fastapi import FastAPI
+from yarl import URL
 
 from livepeer_builder import EngineSupply
 from livepeer_builder.contracts import ActorContext, ProxiedRequest, SessionRequest
@@ -54,21 +58,26 @@ async def served(make_engine: EngineFactory) -> AsyncIterator[Served]:
     assert engine.keys is not None
     alice = await engine.keys.issue(OPERATOR, kind="actor", actor_id="alice", operation_ref="key-alice")
     bob = await engine.keys.issue(OPERATOR, kind="actor", actor_id="bob", operation_ref="key-bob")
-    app = create_app(engine, manage_lifecycle=False)
+    async with serving(create_app(engine, manage_lifecycle=False)) as base:
+        yield Served(
+            base, engine, held,
+            {"Authorization": f"Bearer {alice.token}"}, {"Authorization": f"Bearer {bob.token}"},
+        )  # fmt: skip
+
+
+@contextlib.asynccontextmanager
+async def serving(app: FastAPI) -> AsyncIterator[str]:
+    """``app`` served by uvicorn on loopback; yields its ``host:port``."""
     # ws "auto", as lpb serve has it: the websockets library the [server] extra installs
     config = uvicorn.Config(app, host="127.0.0.1", port=0, lifespan="off", log_level="warning")
     server = uvicorn.Server(config)
-    serving = asyncio.create_task(server.serve())
+    task = asyncio.create_task(server.serve())
     await started([server])
-    port = server.servers[0].sockets[0].getsockname()[1]
     try:
-        yield Served(
-            f"127.0.0.1:{port}", engine, held,
-            {"Authorization": f"Bearer {alice.token}"}, {"Authorization": f"Bearer {bob.token}"},
-        )  # fmt: skip
+        yield f"127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
     finally:
         server.should_exit = True
-        await serving
+        await task
 
 
 async def opened(served: Served, relay: str = "frames") -> dict[str, str]:
@@ -108,6 +117,32 @@ async def test_frames_pass_both_ways_between_the_engines_start_and_end(served: S
     assert app_side.received == ["hello", b"\x00\x01"]
 
 
+async def test_a_socket_s_path_is_the_app_s_whatever_escapes_come_before_it(served: Served) -> None:
+    """Review of #106: with a letter of ``/app`` written as an escape, the app was connected at ``/``."""
+    session = await opened(served, relay="verbatim")
+    written = f"/v1/sessions/{session['id']}/%61pp/stream/a%20b?lang=en"
+    url = URL(f"ws://{served.base}{written}", encoded=True)  # as written: yarl would decode the ``%61``
+    async with aiohttp.ClientSession() as client, client.ws_connect(url, headers=served.alice) as socket:
+        await socket.send_str("hello")
+        assert await socket.receive_str() == "hello"
+    asked = served.held[0].connected[0].request
+    assert asked is not None and (asked.path, asked.query) == ("/stream/a%20b", "lang=en")
+
+
+@pytest.mark.parametrize("after_app", ["%2Fa%2Fb", "%2Fa/b"])
+async def test_a_socket_with_the_slash_before_the_app_s_path_escaped_is_refused(
+    served: Served, after_app: str
+) -> None:
+    """Review of #347: as over HTTP, the upgrade is answered 400 and the app is not connected."""
+    session = await opened(served, relay="verbatim")
+    url = URL(f"ws://{served.base}/v1/sessions/{session['id']}/app{after_app}", encoded=True)
+    async with aiohttp.ClientSession() as client:
+        with pytest.raises(aiohttp.WSServerHandshakeError) as refused:
+            await client.ws_connect(url, headers=served.alice)
+    assert refused.value.status == 400
+    assert served.held[0].connected == []
+
+
 async def test_a_session_that_ends_closes_its_socket_with_its_ending(served: Served) -> None:
     session = await opened(served)
     url = f"ws://{served.base}{session['proxy_path']}/stream"
@@ -133,6 +168,55 @@ async def test_a_refused_upgrade_is_answered_with_its_problem(served: Served) ->
                 await client.ws_connect(url, headers=headers)
             assert refused.value.status == status
     assert served.held[0].connected == []  # nothing reached the app
+
+
+async def test_the_public_listener_refuses_a_clearinghouse_admin_key_at_the_upgrade(served: Served) -> None:
+    """The socket authenticates as every route does, then asks the listener (#167): a public listener
+    takes no clearinghouse admin credential, and the upgrade is refused 403 before the app is asked (A15)."""
+    session = await opened(served)
+    assert served.engine.keys is not None
+    admin = await served.engine.keys.issue(
+        OPERATOR, kind="clearinghouse_admin", actor_id="operator", operation_ref="key-operator"
+    )
+    headers = {"Authorization": f"Bearer {admin.token}"}
+    public = create_app(served.engine, manage_lifecycle=False, listener="public")
+    async with serving(public) as base, aiohttp.ClientSession() as client:
+        with pytest.raises(aiohttp.WSServerHandshakeError) as refused:
+            await client.ws_connect(f"ws://{base}{session['proxy_path']}/stream", headers=headers)
+        assert refused.value.status == 403
+        # The same upgrade read as HTTP, for its problem: the listener's refusal, not the policy's.
+        upgrade = {
+            "Upgrade": "websocket",
+            "Connection": "Upgrade",
+            "Sec-WebSocket-Version": "13",
+            "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        }
+        url = f"http://{base}{session['proxy_path']}/stream"
+        async with client.get(url, headers={**headers, **upgrade}) as answer:
+            assert answer.status == 403
+            assert "public listener" in (await answer.json(content_type=None))["detail"]
+    assert served.held[0].connected == []  # nothing reached the app
+
+
+@pytest.mark.parametrize("kind", ["clearinghouse_admin", "tenant_admin"])
+async def test_an_admins_key_uses_nobodys_session_over_rest(
+    served: Served, kind: Literal["clearinghouse_admin", "tenant_admin"]
+) -> None:
+    """404 on the socket and on the HTTP proxy, as for any other actor; reading the session is 200."""
+    session = await opened(served)
+    assert served.engine.keys is not None
+    key = await served.engine.keys.issue(OPERATOR, kind=kind, actor_id="boss", operation_ref="key-boss")
+    headers = {"Authorization": f"Bearer {key.token}"}
+    app = f"{served.base}{session['proxy_path']}"
+    async with aiohttp.ClientSession() as client:
+        with pytest.raises(aiohttp.WSServerHandshakeError) as refused:
+            await client.ws_connect(f"ws://{app}/stream", headers=headers)
+        assert refused.value.status == 404
+        async with client.post(f"http://{app}/say", data=b"hi", headers=headers) as answer:
+            assert answer.status == 404
+        async with client.get(f"http://{served.base}/v1/sessions/{session['id']}", headers=headers) as read:
+            assert read.status == 200
+    assert (served.held[0].connected, served.held[0].forwarded) == ([], [])  # nothing reached the app
 
 
 async def test_no_idle_ending_while_a_socket_is_open(
