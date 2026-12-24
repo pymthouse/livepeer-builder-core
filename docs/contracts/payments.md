@@ -38,8 +38,9 @@ network-accounting ledger. The engine projects cost per job and never keeps a se
 
 A payment refusal is decided by Batteries, passed on by the signer, and reported by the engine as
 `Failure.reason` (D58; [engine.md](engine.md#failures)). Read again on 16 December 2026 at the pins,
-livepeer/node `7fafb26` (v1.0.13) and Batteries `3ce0471`, whose refusals since v0.0.3 are the fourth and
-fifth rows (T28).
+livepeer/node `7fafb26` (v1.0.13) and Batteries `3ce0471`, and rechecked on 23 December 2026 at
+livepeer/node `9edd18d2` (v1.0.14) and Batteries `c2a5aaab` (v0.0.4): neither range changes a refusal
+below. The refusals since v0.0.3 are the fourth and fifth rows (T28).
 
 | Batteries decides (`internal/store/auth.go`) | The signer answers (`signer/auth.go`) | The engine reports | REST |
 | --- | --- | --- | --- |
@@ -1415,7 +1416,7 @@ Settlement (winning-ticket redemption) is a separate operator-level figure and n
 ### Job cost status
 
 `none` (the job ended and no attempt recorded a session), `pending` (the job is still running, or a
-recorded session has a charge to come, or may have), `observed`, `corrected` (the total changed after it was
+recorded session has a charge to come, or may have), `observed`, `corrected` (its fees, or an attempt's class or fees, changed after it was
 first observed, for example by a charge that came after it was waited for).
 
 A cost that stays `pending` after its job ended waits for a charge that has not arrived. That
