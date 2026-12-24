@@ -1,7 +1,7 @@
 # M5 decisions
 
 Accepted decisions for M5, independent installation and release
-([m4-decisions](m4-decisions.md) holds D64–D92). Each row was locked by Mike in a review of one question at a
+([m4-decisions](m4-decisions.md) holds D64–D89, plus the fork's D94–D96). Each row was locked by Mike in a review of one question at a
 time. A row names the earlier decision it amends.
 
 | # | Decision | Why |

@@ -591,7 +591,7 @@ TOKEN_STREAM = (
 
 
 async def test_a_token_priced_call_streams_signs_token_counts_and_answers_one_completion(net: Net) -> None:
-    """D91 end to end: the runner is asked to stream with usage, the signer is sent a tokens payment with
+    """D94 end to end: the runner is asked to stream with usage, the signer is sent a tokens payment with
     the exact pair ceiling, and a caller that did not stream gets one chat completion and its usage."""
     runner = net.runner().model_copy(
         update={
@@ -628,7 +628,7 @@ def _token_runner(net: Net):  # type: ignore[no-untyped-def]
 
 
 async def test_a_token_priced_stream_relays_the_events_and_measures_the_call(net: Net) -> None:
-    """D91 (8): a caller that streams gets the runner's events as they come, without the usage the engine
+    """D94 (8): a caller that streams gets the runner's events as they come, without the usage the engine
     asked for, and the stream measures the call's usage once it ended."""
     net.replies = [Reply(chunks=(TOKEN_STREAM[:50], TOKEN_STREAM[50:]), content_type="text/event-stream")]
     body = b'{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":8,"stream":true}'

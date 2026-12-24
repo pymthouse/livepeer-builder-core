@@ -3,7 +3,7 @@
 ## Status
 
 - **Owners:** Mike decides the money parameters and reviews; the engine change is on `feat/token-payments`.
-- **Ticket:** extends D62 (the ceiling) and D53 (the engine-owned runner call). Recorded as D91.
+- **Ticket:** extends D62 (the ceiling) and D53 (the engine-owned runner call). Recorded as D94.
 - **Node fork:** `feat/token-pricing` in the livepeer/node worktree. The orchestrator is the meter.
 - **Progress:** the engine can read a token rate, sign a chunk, and reassemble a streamed completion. The eliteprd4 rollout has not run.
 
@@ -39,7 +39,7 @@ debited, and a missing meter figure is never reported as a cost of zero.
 
 ## Decision log
 
-- **4 December 2026, D91.** The orchestrator meters token usage and the engine funds one session in
+- **4 December 2026, D94.** The orchestrator meters token usage and the engine funds one session in
   chunks. The pair is frozen on the session and bound into the ticket HMAC only when it is non-zero.
   Source: the token-priced payments plan, extending D62 and D53. The chunk size, the pause, and the
   signer ceilings still need Mike's sign-off before real funds move.

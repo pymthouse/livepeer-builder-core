@@ -101,7 +101,7 @@ class TenantGrant(Contract):
 
 
 class ServedTenant(Contract):
-    """A tenant an engine in its ``work`` role serves at its payment clearinghouse (D92, proposed): its
+    """A tenant an engine in its ``work`` role serves at its payment clearinghouse (D95, proposed): its
     own (``LPB_CLEARINGHOUSE_TENANT_ID``, ``home``), or one whose tenant admin key its admin registered.
     The key is in the engine's secret store and in no answer."""
 

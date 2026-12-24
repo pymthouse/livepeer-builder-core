@@ -98,7 +98,7 @@ class EngineServices:
     keys: KeyService | None
     runner_list: RunnerList | None  # None: the discovery source holds no document to serve (#166)
     own_allocations: OwnTenantAllocations | None  # None: the engine is no clearinghouse's tenant (T41)
-    served_tenants: ServedTenants | None  # None: it serves no tenant beside its own (D92, proposed)
+    served_tenants: ServedTenants | None  # None: it serves no tenant beside its own (D95, proposed)
     admission: AdmissionLimiter
     events: EventFeed
     sessions: SessionManager

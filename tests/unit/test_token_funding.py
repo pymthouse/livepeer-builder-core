@@ -1,4 +1,4 @@
-"""A token-priced call's payments, against a loopback signer and orchestrator (D91).
+"""A token-priced call's payments, against a loopback signer and orchestrator (D94).
 
 One aiohttp server plays the signer (``/generate-live-payment``) and the orchestrator's payment and meter
 endpoints, so ``adapters/token_funding.py`` posts and reads over real HTTP. The call and its payment
@@ -495,7 +495,7 @@ async def test_a_meter_figure_that_is_not_whole_wei_is_no_meter(orchestra: Orche
     assert await _meter(session(orchestra), job(segment="seg-0")) is None
 
 
-# -- what an orchestrator that lies can draw (D91 (11)) -----------------------------------------------
+# -- what an orchestrator that lies can draw (D94 (11)) -----------------------------------------------
 
 
 def lying(reads: int) -> list[Answer]:
@@ -936,7 +936,7 @@ def test_a_runner_s_context_limit_is_a_positive_count(metadata: str | None, limi
     assert context_limit(metadata) == limit
 
 
-# -- tool calls, and a reply relayed as it arrives (D91 (8)) ----------------------------------------------
+# -- tool calls, and a reply relayed as it arrives (D94 (8)) ----------------------------------------------
 
 
 def sse(*chunks: object) -> bytes:

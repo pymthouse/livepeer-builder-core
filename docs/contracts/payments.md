@@ -1833,7 +1833,7 @@ the key to that caller, so the engine has no record of the actor ([below](#the-k
 
 ### Serving several tenants
 
-**An engine in its `work` role may serve tenants of its clearinghouse beside its own** (D92, proposed: on
+**An engine in its `work` role may serve tenants of its clearinghouse beside its own** (D95, proposed: on
 `pymthouse/livepeer-builder-core` for Mike's review, not accepted). Its own tenant stays
 `LPB_CLEARINGHOUSE_TENANT_ID`, with `LPB_CLEARINGHOUSE_TOKEN`, and its runner list is read with that key.
 Its clearinghouse admin registers each other tenant by that tenant's admin key:

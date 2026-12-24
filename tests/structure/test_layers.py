@@ -56,7 +56,7 @@ ALLOWED: dict[str, set[str]] = {
 # third-party package -> the only modules (path prefixes under src/livepeer_builder) that may import it
 CONFINED: dict[str, tuple[str, ...]] = {
     # adapters/signer_failures.py is runner_call's reading of the SDK's signer errors (D58),
-    # adapters/token_funding.py is runner_call's token payment, which posts a body the SDK cannot (D91),
+    # adapters/token_funding.py is runner_call's token payment, which posts a body the SDK cannot (D94),
     # and adapters/token_job.py refuses, with the SDK's PaymentError, a payment past the job's limits
     "livepeer_gateway": (
         "adapters/sdk.py",

@@ -240,7 +240,7 @@ class OwnAllocationsApi(Protocol):
 
 
 class ServedTenantsApi(Protocol):
-    """The tenants an engine in its ``work`` role serves at its clearinghouse beside its own (D92,
+    """The tenants an engine in its ``work`` role serves at its clearinghouse beside its own (D95,
     proposed): present only in that role. ``register`` keeps a tenant's admin key once the clearinghouse
     has confirmed it, ``forget`` deletes it, and ``allocations`` is the T41 allotment with that tenant
     fixed, so the methods it offers take no tenant. A clearinghouse admin of this engine only."""

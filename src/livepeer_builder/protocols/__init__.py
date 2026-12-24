@@ -398,7 +398,7 @@ class ReadyBeforeCommands(Protocol):
     the clearinghouse once in a process. ``BatteriesClient`` does not, and nothing is awaited for it or
     for a supplied manager without it. A manager is never relied on to have been asked: one whose
     command arrives unready must still be safe by itself. ``tenant_id`` is the tenant the command is
-    for: an engine that serves several tenants (D92, proposed) learns each one's key on its own."""
+    for: an engine that serves several tenants (D95, proposed) learns each one's key on its own."""
 
     async def ready_for_commands(self, tenant_id: str) -> None: ...
 

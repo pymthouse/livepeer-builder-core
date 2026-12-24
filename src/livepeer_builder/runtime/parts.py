@@ -88,7 +88,7 @@ class EngineParts:
     credentials: CredentialResolver | None = None
     allowances: AllowanceReader | None = None
     usage_sink: UsageEventSink | None = None
-    # The tenants an engine in its work role serves beside its own (D92, proposed); None in other roles
+    # The tenants an engine in its work role serves beside its own (D95, proposed); None in other roles
     served_tenants: ServedTenantKeys | None = None  # None: no job event is sent (LPB_USAGE_EVENTS_URL)
 
 

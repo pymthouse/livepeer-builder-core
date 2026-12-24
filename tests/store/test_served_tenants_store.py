@@ -1,5 +1,5 @@
 """Where a work engine keeps the references of the tenant admin keys it serves (``lpb_served_tenants``,
-revision 0102; D92, proposed), on SQLite and PostgreSQL."""
+revision 0102; D95, proposed), on SQLite and PostgreSQL."""
 
 from collections.abc import AsyncIterator
 

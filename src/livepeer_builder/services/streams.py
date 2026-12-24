@@ -400,7 +400,7 @@ class JobStream:
             state: JobState = "succeeded"
             self._job = await self._finish(self._job, state, None, result, self._attempts)
             usage = stream_usage(self._stream)
-            if usage is not None:  # a token-priced reply, measured as it passed (D91 (8))
+            if usage is not None:  # a token-priced reply, measured as it passed (D94 (8))
                 await self._store.set_usage(self._job.id, usage)
                 self._job = self._job.model_copy(update={"usage": usage})
         else:

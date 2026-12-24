@@ -1,4 +1,4 @@
-"""The tenants an engine in its ``work`` role serves at its payment clearinghouse (D92, proposed).
+"""The tenants an engine in its ``work`` role serves at its payment clearinghouse (D95, proposed).
 
 An engine in its ``work`` role was one tenant of its clearinghouse, ``LPB_CLEARINGHOUSE_TENANT_ID``, whose
 admin key is ``LPB_CLEARINGHOUSE_TOKEN``. It may now serve more: its admin registers another tenant's admin
@@ -44,7 +44,7 @@ class Tenants(Protocol):
 
 
 class _OneTenant:
-    """One wire, as the remote adapters were before D92: every tenant is that wire's, which then refuses
+    """One wire, as the remote adapters were before D95: every tenant is that wire's, which then refuses
     any other (``own_tenant``)."""
 
     def __init__(self, wire: "ClearinghouseWire | TenantWire") -> None:
@@ -217,7 +217,7 @@ def _positions(cursor: str | None, home_tenant_id: str) -> dict[str, str | None]
     except ValueError:
         read = None
     if not isinstance(read, dict) or not all(isinstance(v, str | None) for v in read.values()):
-        return {home_tenant_id: cursor}  # the home tenant's own cursor, stored before D92
+        return {home_tenant_id: cursor}  # the home tenant's own cursor, stored before D95
     return {str(tenant): value for tenant, value in read.items()}
 
 

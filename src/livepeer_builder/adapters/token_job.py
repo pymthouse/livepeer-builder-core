@@ -1,10 +1,10 @@
-"""What one token-priced call may sign (D91): its input estimate and bound, its output cap and chunk, and
+"""What one token-priced call may sign (D94): its input estimate and bound, its output cap and chunk, and
 the counts of each payment. The funding (``token_funding``) asks this module what to sign next, and every
 signature passes ``check_counts`` first; nothing here talks to the network.
 
 The meter is the orchestrator's word, so no limit here is taken from it. A job signs input up to its bound,
 worked out from its body, and output up to its cap and no further ahead of the output the engine has itself
-seen delivered than ``DELIVERY_LOOKAHEAD`` (D91 (11)). What an orchestrator that lies can draw from one job
+seen delivered than ``DELIVERY_LOOKAHEAD`` (D94 (11)). What an orchestrator that lies can draw from one job
 is its input bound and that lookahead, never more."""
 
 import asyncio
@@ -21,10 +21,10 @@ OUTPUT_CHUNK = 256
 # prompt, the generation prompt). The body's own JSON keys already outweigh them; this is the margin.
 TEMPLATE_TOKENS = 256
 # The most output one call is paid for. A caller's larger cap is lowered to it in the body; a call that sets
-# none is paid up to it, and the runner is left to stop at its own context (D91 (11)).
+# none is paid up to it, and the runner is left to stop at its own context (D94 (11)).
 MAX_OUTPUT_TOKENS = 32_768
 # How far signed output may run ahead of the output the engine has seen. It covers the events the
-# orchestrator has debited that are still on their way, a slow caller's included (D91 (11)).
+# orchestrator has debited that are still on their way, a slow caller's included (D94 (11)).
 DELIVERY_LOOKAHEAD = 4_096
 # Content parts a token-priced chat message may hold. Anything else (an image, audio, a file) is tokens the
 # body's bytes do not bound, and the engine would stop paying for it mid-stream.
@@ -141,7 +141,7 @@ def next_counts(job: TokenJob, waiting: Decimal = Decimal(0)) -> dict[str, int] 
 
 
 def check_counts(job: TokenJob, counts: Mapping[str, int]) -> None:
-    """Refuse a payment past any of the job's limits. Every signature passes here (D91 (11))."""
+    """Refuse a payment past any of the job's limits. Every signature passes here (D94 (11))."""
     if set(counts) != {"input", "output"}:
         raise PaymentError("token payment counts are input and output only")
     paid_in, paid_out = counts["input"], counts["output"]
@@ -194,7 +194,7 @@ def uncount(job: TokenJob, counts: Mapping[str, int]) -> None:
 def priceable(payload: Mapping[str, Any]) -> None:
     """Refuse, before anything is paid, a request whose tokens the engine cannot bound: more than one
     completion (``n``, ``best_of``, a list of prompts), or a chat message with a part that is not text
-    (D91 (11)). A prompt of token ids is one prompt."""
+    (D94 (11)). A prompt of token ids is one prompt."""
     _one_completion(payload)
     messages = payload.get("messages")
     if isinstance(messages, list):

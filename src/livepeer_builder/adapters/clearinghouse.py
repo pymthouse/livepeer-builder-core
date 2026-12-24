@@ -441,7 +441,7 @@ class ClearinghousePorts:
 
     @classmethod
     def serving(cls, wires: TenantWires, actors: ActorRepo, secrets: SecretStore) -> "ClearinghousePorts":
-        """The ports of an engine that serves every tenant ``wires`` holds a key for (D92, proposed)."""
+        """The ports of an engine that serves every tenant ``wires`` holds a key for (D95, proposed)."""
         return cls(
             ClearinghouseAllocations(wires, actors, secrets),
             ClearinghouseAllowances(wires, actors),

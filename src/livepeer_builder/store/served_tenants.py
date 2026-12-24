@@ -1,5 +1,5 @@
 """The tenants a work engine serves beside its own (``lpb_served_tenants``): ``ServedTenantRepo`` for
-``SqlStore`` (D92, proposed). Each row names where the tenant admin key is in the secret store."""
+``SqlStore`` (D95, proposed). Each row names where the tenant admin key is in the secret store."""
 
 from datetime import datetime
 

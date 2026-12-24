@@ -149,6 +149,7 @@ keys, `both` and `work`, and not in the `clearinghouse` role, which stores none 
 | `lpb events new-epoch` | After `pg_restore`: every reader of the events feed resyncs (below) |
 | `lpb backup FILE` / `lpb verify FILE` / `lpb restore FILE --yes` | SQLite backup and restore (below) |
 | `lpb purge` | Apply retention now |
+| `lpb release-usage-events` | Send again the job events the sink refused: for an operator who fixed what it refused. The running engine sends them on its next pass |
 
 **Two listeners in one process (#167).** With `LPB_HTTP_PRIVATE_PORT` set, `lpb serve` binds both
 addresses, and listens on both, before the engine starts. An address that is taken is logged, the one
@@ -243,6 +244,8 @@ the ones that need someone is in [the operations guide](guides/operations.md#whe
 | `keys.revoked` | info | A key was revoked |
 | `discovery.failed` | warning | A refresh of the runner list failed: the `code` that `/readyz` shows, and the `error` |
 | `discovery.inventory_skipped` | warning | The runner list held records the engine cannot use. `entries` and `runners` count them |
+| `tenants.served` | info | A served tenant's admin key was registered at the clearinghouse and kept in the secret store (`tenant_id`) |
+| `tenants.forgotten` | info | A served tenant was unregistered: its key was deleted from the secret store and its wire closed (`tenant_id`) |
 | `jobs.finished` | info | A running job ended: its `job_id`, its `state`, and the `seconds` since it began to run. An async job's time in the queue is not counted, and a session's job runs for as long as the session. An async job that never started has no such line: it was cancelled in the queue, it expired there, or it was refused at submit because its user had no allocation. `jobs.recovered` counts the jobs a restart ended |
 | `jobs.finish_missed` | warning | A job had already ended when its run came to write the end. Its record is unchanged |
 | `jobs.recovered` | warning | At start: `count` jobs that an earlier process left running were ended, and `requeued` went back in the queue |
@@ -261,6 +264,7 @@ the ones that need someone is in [the operations guide](guides/operations.md#whe
 | `jobs.stream_finish_failed` | error | The end of a streamed job could not be written. The next start resolves it |
 | `jobs.streams_closed` | info | On stop: the open streams are closed, and `abandoned` counts those that did not finish in time |
 | `jobs.slot_release_failed` | error | An admission slot was not given back. One place fewer is free until a restart |
+| `token_funding.ended` | info | A token-priced job's funding ended, with the counts it signed (`input_signed`, `output_signed`), its bounds and its `reason`
 | `sessions.ended` | info | A session ended |
 | `sessions.recovered` | warning | At start: `count` sessions that an earlier process left open were ended |
 | `sessions.held_by_keepalive` | warning | Only the runner's keepalive holds a session: its caller has sent nothing for `quiet_s` seconds, and it is still paid for |
@@ -279,6 +283,11 @@ the ones that need someone is in [the operations guide](guides/operations.md#whe
 | `costs.pending_count_failed` | warning | `costs_pending_too_long` could not be counted, and is `null` |
 | `costs.usage_set_aside` | warning | A usage row the engine cannot read: the `reason`, its fees and its content. It is in no job's cost |
 | `costs.usage_redelivered` | warning | A known usage row came again with another fee. The stored one is kept |
+| `costs.tenant_skipped` | warning | A served tenant's usage was not read: its key is refused by the clearinghouse, and its position is kept for later (`tenant_id`, `error`) |
+| `usage_events.store_failed` | warning | Job events could not be read or marked in the outbox: the error (`error`), the pass is retried |
+| `usage_events.unbuildable` | warning | A job event cannot be built and is parked: the job it names is gone or writes no event (`event_id`, `error`) |
+| `usage_events.deferred` | warning | The usage event sink did not take a batch; it is sent again later (`events`, `retry_in_s`, `error`) |
+| `usage_events.parked` | warning | The usage event sink refused events; they are parked until an operator releases them (`event_ids`, `reason`) |
 | `payments.allowance_failed` | warning | An allowance could not be read at the payment provider |
 | `payments.allocation_allowance_unread` | warning | An allocation was answered with `allowance: null`, because the provider could not be read |
 | `payments.status_read_back_failed` | warning | An allocation's status was changed, and the provider could not be asked to confirm it |

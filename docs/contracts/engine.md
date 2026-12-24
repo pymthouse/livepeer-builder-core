@@ -558,7 +558,7 @@ on a status of 300 or more, and the job is recorded failed beside it
 response back **as it arrives**: a `JobStream` with the `Job` (state `running` until the stream
 ends), the runner's `status_code` and `content_type`, and an async iterator of `bytes`. The engine
 moves bytes; it never interprets them, so server-sent events, ndjson and audio all ride the same
-path (D29). The one exception is a token-priced runner's reply ([OpenAI routes](#openai-routes), D91 (8)),
+path (D29). The one exception is a token-priced runner's reply ([OpenAI routes](#openai-routes), D94 (8)),
 whose events the engine reads on their way to record the job's usage. Streaming is a delivery choice, not an execution mode: `mode` stays `immediate`.
 `jobs.streaming` is `None` when the configured transport cannot stream (D33); the REST route then
 answers 400.
@@ -1147,10 +1147,10 @@ Errors keep the engine's own shape, `{"error": "<message>"}`, not OpenAI's
 `{"error": {"message", "type", "code"}}`. The statuses are the ones OpenAI clients act on: 401, 402, 404
 and 503.
 
-**A token-priced runner** (D91, [token payments](../exec-plans/active/token-payments.md)). The engine asks
+**A token-priced runner** (D94, [token payments](../exec-plans/active/token-payments.md)). The engine asks
 the runner to stream with usage on every chunk, and tops the payment up from the orchestrator's meter
 while it does. The job's measured usage is `input_tokens` and `output_tokens` from the last usage the
-stream reported. The engine owns this reply's format (D91 (8), an exception to D29):
+stream reported. The engine owns this reply's format (D94 (8), an exception to D29):
 
 - A caller that set `stream: true` gets the runner's events as they arrive, each as the runner sent it but
   for the usage the engine asked for: `usage` is taken off every chunk unless the caller set
@@ -1162,7 +1162,7 @@ stream reported. The engine owns this reply's format (D91 (8), an exception to D
   `message` for a chat request, and `text_completion` with `text` for `/v1/completions`, each with the
   stream's `id`, `created` and `model`, the `finish_reason`, and `usage` (`prompt_tokens`,
   `completion_tokens`, `total_tokens`). The message has `reasoning_content` when the model thought aloud,
-  and `tool_calls` when it called tools (D91 (9)): each call's `id`, `type` and `function.name`, and its
+  and `tool_calls` when it called tools (D94 (9)): each call's `id`, `type` and `function.name`, and its
   `function.arguments` joined from the pieces it streamed. `content` is `null` when the reply only calls
   tools.
 
@@ -1170,7 +1170,7 @@ Whether a model calls tools at all is the runner's: an OpenAI server started wit
 a `tools` request with text, or refuses it.
 
 The first payment is the input estimate and one output chunk. The meter is the orchestrator's word: it says
-when to top up, and the engine's own limits say how much (D91 (10), (11)). Every payment is checked against
+when to top up, and the engine's own limits say how much (D94 (10), (11)). Every payment is checked against
 them before the signer is asked:
 
 - **Output** stops at the call's cap: the larger of `max_tokens` and `max_completion_tokens`, lowered in the

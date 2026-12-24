@@ -132,7 +132,7 @@ upgrade from a release before v0.4.3: point `LPB_DATABASE_URL` at an empty datab
   existing row, and no event is owed for a job that ended before it. Replicas may be replaced one at a
   time across it, but a process of an earlier release records no event for a job it ends or a cost it
   observes.
-- **`0102`, served tenants (D92, proposed):** it adds `lpb_served_tenants`, where a work engine keeps
+- **`0102`, served tenants (D95, proposed):** it adds `lpb_served_tenants`, where a work engine keeps
   the secret-store reference of each tenant admin key the clearinghouse admin registered for it
   ([payments.md](payments.md#serving-several-tenants)). The engine's own tenant is a setting and has no
   row. It changes no row.

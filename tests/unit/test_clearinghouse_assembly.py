@@ -38,7 +38,7 @@ async def test_the_clearinghouse_settings_point_three_payment_ports_at_the_clear
     async with parts_of(with_clearinghouse()) as parts:
         assert isinstance(parts.allocation_manager, ClearinghouseAllocations)
         assert parts.grants_manager is parts.allocation_manager  # it reads the grant, and refuses the rest
-        assert isinstance(parts.usage_source, ServedTenantsUsage)  # every tenant it serves (D92)
+        assert isinstance(parts.usage_source, ServedTenantsUsage)  # every tenant it serves (D95)
         assert isinstance(parts.allowances, ClearinghouseAllowances)
         assert TOKEN not in repr(parts)
 

@@ -111,7 +111,7 @@ def test_the_copied_protocol_constants_match() -> None:
     signer_refuses = {"hour"}
     paid = {u: t for u, t in live_runner._RUNNER_PAYMENT_TYPES_BY_UNIT.items() if u not in signer_refuses}
     # The engine's own: the token-pricing node fork's signer takes "tokens", which the SDK has no unit for
-    # yet, and the engine signs that payment itself (D91, T56).
+    # yet, and the engine signs that payment itself (D94, T56).
     engine_only = {"tokens"}
     ours = {u: t for u, t in runner_price.PAYMENT_TYPES_BY_UNIT.items() if u not in engine_only}
     assert paid == ours

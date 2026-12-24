@@ -46,7 +46,7 @@ def test_a_token_payment_is_not_signed_without_the_pair_ceiling() -> None:
 
 
 def test_a_token_payment_is_not_signed_past_the_job_s_limits() -> None:
-    """Every signature passes ``check_counts`` (D91 (11)): the meter is the orchestrator's word, so what a
+    """Every signature passes ``check_counts`` (D94 (11)): the meter is the orchestrator's word, so what a
     job may sign is checked against its own limits before the signer is asked."""
     path = SRC / "adapters/token_funding.py"
     sign = next(node for node in _functions(path) if node.name == "sign_token_payment")

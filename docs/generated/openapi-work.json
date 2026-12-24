@@ -2445,7 +2445,7 @@
       },
       "ServedTenant": {
         "additionalProperties": false,
-        "description": "A tenant an engine in its ``work`` role serves at its payment clearinghouse (D92, proposed): its\nown (``LPB_CLEARINGHOUSE_TENANT_ID``, ``home``), or one whose tenant admin key its admin registered.\nThe key is in the engine's secret store and in no answer.",
+        "description": "A tenant an engine in its ``work`` role serves at its payment clearinghouse (D95, proposed): its\nown (``LPB_CLEARINGHOUSE_TENANT_ID``, ``home``), or one whose tenant admin key its admin registered.\nThe key is in the engine's secret store and in no answer.",
         "properties": {
           "home": {
             "title": "Home",

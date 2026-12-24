@@ -63,12 +63,12 @@ Method = Literal["GET", "POST"]
 
 
 def shared_client(timeout_s: float) -> httpx.AsyncClient:
-    """One client for the wires of every tenant an engine serves (D92): one connection pool. The caller
+    """One client for the wires of every tenant an engine serves (D95): one connection pool. The caller
     closes it; each wire borrows it."""
     return httpx.AsyncClient(timeout=timeout_s)
 
 
-# Where a served tenant's admin key comes from when its first request is sent (D92): the engine's store,
+# Where a served tenant's admin key comes from when its first request is sent (D95): the engine's store,
 # or ``None`` when the engine holds no key for that tenant.
 KeySource = Callable[[], Awaitable[str | None]]
 
@@ -77,7 +77,7 @@ class ClearinghouseWire:
     """Requests to one clearinghouse as one tenant's admin. ``tenant_id`` is that tenant, whose id is its
     grant's id (D83). A ``client`` passed in is borrowed and never closed.
 
-    The key is ``token``, or, for a tenant the engine serves beside its own (D92), read from ``key`` when
+    The key is ``token``, or, for a tenant the engine serves beside its own (D95), read from ``key`` when
     the first request is sent, so building a wire reads nothing. A key the clearinghouse refuses (401) is
     read again for the next request: it may have been rotated. A tenant with no key is refused before
     anything is sent, ``NotProvisioned``."""

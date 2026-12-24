@@ -1,5 +1,5 @@
 """Served tenants (docs/contracts/payments.md#serving-several-tenants): where a work engine keeps the
-secret-store reference of each tenant admin key it serves beside its own (D92, proposed).
+secret-store reference of each tenant admin key it serves beside its own (D95, proposed).
 
 ``ServedTenantRepo`` is an optional store protocol, ``runtime_checkable`` as the ones of
 ``conditional_writes`` and ``usage_events`` are: the packaged SQL store implements it, and an engine in

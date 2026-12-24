@@ -123,7 +123,7 @@ async def _access(engine: BuilderEngine, store: SqlStore, world: World) -> None:
     await store.save_sighting(
         SeenActor(tenant_id="default", actor_id="erin", name="Erin", first_seen_at=now, last_seen_at=now)
     )
-    await store.save_served_tenant(  # the reference of a tenant admin key this engine serves (D92)
+    await store.save_served_tenant(  # the reference of a tenant admin key this engine serves (D95)
         "grant_served", SecretRef(ref="served-tenant-admin-key"), world.clock.now()
     )
 

@@ -68,7 +68,7 @@ class _OwnSigning:
         return None
 
     def served_tenants(self) -> ServedTenantKeys | None:
-        """No tenants beside its own: only an engine in its ``work`` role serves several (D92)."""
+        """No tenants beside its own: only an engine in its ``work`` role serves several (D95)."""
         return None
 
     def transport(self) -> RunnerTransport:
@@ -170,7 +170,7 @@ class ThroughClearinghouse(_OwnSigning):
         return self._ports().allowances
 
     def served_tenants(self) -> ServedTenantKeys | None:
-        """The tenants this engine serves beside its own, by their admin keys (D92, proposed)."""
+        """The tenants this engine serves beside its own, by their admin keys (D95, proposed)."""
         self._ports()
         return self._wires
 

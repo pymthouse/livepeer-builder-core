@@ -1,4 +1,4 @@
-"""The tenants an engine in its ``work`` role serves at its payment clearinghouse (D92, proposed).
+"""The tenants an engine in its ``work`` role serves at its payment clearinghouse (D95, proposed).
 
 The engine's own tenant is ``LPB_CLEARINGHOUSE_TENANT_ID``. Its admin, a clearinghouse admin of this engine,
 registers another tenant by that tenant's admin key, which the clearinghouse confirms before the engine
