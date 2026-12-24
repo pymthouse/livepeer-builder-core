@@ -236,10 +236,12 @@ class DiscoveryService:
                 Offering(
                     app=name,
                     modes=tuple(sorted({runner.mode for runner in group if runner.mode})),
-                    rate_low=span[0] if span else None,
-                    rate_high=span[1] if span else None,
-                    rate_status="available" if span and is_payable(currency, unit) else "missing",
-                    stale=not fresh or (span is not None and self._too_old(span[2])),
+                    rate_low=span[0],
+                    rate_high=span[1],
+                    rate_status=(
+                        "available" if span[0] is not None and is_payable(currency, unit) else "missing"
+                    ),
+                    stale=not fresh or (span[2] is not None and self._too_old(span[2])),
                     runner_count=len(group),
                     ready_count=sum(1 for runner in group if _is_ready(runner)),
                     observed_at=observed,
@@ -260,8 +262,11 @@ def _is_ready(runner: Runner) -> bool:
     return runner.capacity_available is None or runner.capacity_available > 0
 
 
-def _range(group: list[Runner], polled_at: datetime) -> tuple[ObservedRate, ObservedRate, datetime] | None:
-    """The cheapest and dearest rate, and the oldest time any rate in the group was known; None with no rate.
+def _range(
+    group: list[Runner], polled_at: datetime
+) -> tuple[ObservedRate | None, ObservedRate | None, datetime | None]:
+    """The cheapest and dearest rate, and the oldest time any rate in the group was known; every part is
+    None with no rate, so the answer is always one shape.
 
     Two ``ObservedRate`` are built, not one per runner: the catalog is public, built on every request.
     """
@@ -271,18 +276,20 @@ def _range(group: list[Runner], polled_at: datetime) -> tuple[ObservedRate, Obse
         if (rate := payable_rate(runner.price_info)) is not None
     ]
     if not rated:
-        return None
+        return None, None, None
     cheapest = min(rated, key=lambda pair: _rate_order(pair[0]))
     dearest = max(rated, key=lambda pair: _rate_order(pair[0]))
     oldest = min(_known(stamp, polled_at)[0] for _, stamp in rated)
     return _observed(*cheapest, polled_at), _observed(*dearest, polled_at), oldest
 
 
-def _rate_order(rate: NetworkRate) -> tuple[Decimal, ...]:
-    """Token ranges order by output rate, then input rate. Every other unit orders by its amount."""
+def _rate_order(rate: NetworkRate) -> tuple[Decimal, Decimal]:
+    """Token ranges order by output rate, then input rate. Every other unit orders by its amount, in the
+    output slot, with the input slot zero: a fixed or per-second rate has no input price, and two of them
+    still compare by amount alone."""
     if rate.unit == "tokens" and rate.components is not None:
         return (rate.components["output_tokens"], rate.components["input_tokens"])
-    return (rate.amount,)
+    return (rate.amount, Decimal(0))
 
 
 def _observed(rate: NetworkRate, stamp: datetime | None, polled_at: datetime) -> ObservedRate:
