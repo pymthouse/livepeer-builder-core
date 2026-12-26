@@ -104,7 +104,9 @@ async def settle_costs(
         def keep(_: object, close: Callable[[], Awaitable[None]]) -> None:
             stack.push_async_callback(close)
 
-        source = payment_defaults(settings, keep, nothing, RoutingSecretStore(None)).usage_source()
+        source = payment_defaults(
+            settings, keep, nothing, RoutingSecretStore(None), serve_tenants=False
+        ).usage_source()
         if source is None:
             # without a read, a charge that is at the provider by now would be written off as missing
             raise InvalidRequest(

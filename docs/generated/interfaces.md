@@ -103,9 +103,13 @@ classDiagram
         <<interface>>
         +async holds_key(allocation_id, api_key_id) bool
     }
+    class ConditionalAllocationFund {
+        <<interface>>
+        +async top_up_if_held(allocation_id, amount, idempotency_key) None
+    }
     class ReadyBeforeCommands {
         <<interface>>
-        +async ready_for_commands() None
+        +async ready_for_commands(tenant_id) None
     }
     class UsageSource {
         <<interface>>
@@ -153,6 +157,32 @@ classDiagram
         <<interface>>
         +async count_set_aside_usage() int
         +async set_aside_usage(rows) SetAsideUsage[]
+    }
+    class UsageEventRepo {
+        <<interface>>
+        +async due_usage_events(now, limit) UsageEventEntry[]
+        +async parked_usage_events() int
+        +async release_parked_usage_events() int
+        +async usage_events_deferred(ids, until) None
+        +async usage_events_parked(ids, reason) None
+        +async usage_events_sent(ids, at) None
+    }
+    class ServedTenantKeys {
+        <<interface>>
+        +async forget(tenant_id) None
+        +async register(tenant_id, key) ServedTenant
+        +async served() ServedTenant[]
+    }
+    class ServedTenantRepo {
+        <<interface>>
+        +async forget_served_tenant(tenant_id) SecretRef?
+        +async save_served_tenant(tenant_id, ref, at) SecretRef?
+        +async served_tenant_ref(tenant_id) SecretRef?
+        +async served_tenants() tuple~str datetime~[]
+    }
+    class UsageEventSink {
+        <<interface>>
+        +async send(events) None
     }
     class PendingCostReads {
         <<interface>>
@@ -283,6 +313,7 @@ classDiagram
     class ClearinghouseAllocations
     class ClearinghouseAllowances
     class ClearinghouseUsage
+    class CloudEventsSink
     class DefaultPolicy
     class EncryptedDbSecretStore
     class HttpDiscoverySource
@@ -306,6 +337,7 @@ classDiagram
     class StoredSessionAddresses
     class StreamingReply
     class SystemClock
+    class TenantWires
     Authenticator <|.. ApiKeyAuthenticator
     Authenticator <|.. AuthenticatorChain
     Authenticator <|.. JwtBearerAuthenticator
@@ -326,6 +358,7 @@ classDiagram
     AllocationManager <|.. ClearinghouseAllocations
     AllocationsByActor <|.. ClearinghouseAllocations
     OneKeyPerAllocation <|.. ClearinghouseAllocations
+    ConditionalAllocationFund <|.. ClearinghouseAllocations
     ReadyBeforeCommands <|.. ClearinghouseAllocations
     UsageSource <|.. BatteriesUsageSource
     UsageSource <|.. ClearinghouseUsage
@@ -339,6 +372,10 @@ classDiagram
     ActorCommandRepo <|.. SqlStore
     UsageOnceRepo <|.. SqlStore
     UsageSetAsideRepo <|.. SqlStore
+    UsageEventRepo <|.. SqlStore
+    ServedTenantKeys <|.. TenantWires
+    ServedTenantRepo <|.. SqlStore
+    UsageEventSink <|.. CloudEventsSink
     PendingCostReads <|.. SqlStore
     ActorByAllocation <|.. SqlStore
     SessionRepo <|.. SqlStore
@@ -385,19 +422,24 @@ classDiagram
 | `AllocationManager` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
 | `AllocationsByActor` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
 | `OneKeyPerAllocation` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
+| `ConditionalAllocationFund` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
 | `ReadyBeforeCommands` | `ClearinghouseAllocations` | `livepeer_builder.adapters.clearinghouse` |
 | `UsageSource` | `BatteriesUsageSource` | `livepeer_builder.adapters.batteries` |
-| `UsageSource` | `ClearinghouseUsage` | `livepeer_builder.adapters.clearinghouse` |
+| `UsageSource` | `ClearinghouseUsage` | `livepeer_builder.adapters.clearinghouse_reads` |
 | `TenantUsageSource` | `BatteriesUsageSource` | `livepeer_builder.adapters.batteries` |
 | `EscrowSource` | `BatteriesClient` | `livepeer_builder.adapters.batteries` |
 | `SignerProbe` | `SdkRunnerTransport` | `livepeer_builder.adapters.sdk` |
 | `AllowanceReader` | `PaymentsService` | `livepeer_builder.services.payments` |
-| `AllowanceReader` | `ClearinghouseAllowances` | `livepeer_builder.adapters.clearinghouse` |
+| `AllowanceReader` | `ClearinghouseAllowances` | `livepeer_builder.adapters.clearinghouse_reads` |
 | `EngineStore` | `SqlStore` | `livepeer_builder.store.sql` |
 | `StoreMaintenance` | `SqlMaintenance` | `livepeer_builder.store.maintenance` |
 | `ActorCommandRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageOnceRepo` | `SqlStore` | `livepeer_builder.store.sql` |
 | `UsageSetAsideRepo` | `SqlStore` | `livepeer_builder.store.sql` |
+| `UsageEventRepo` | `SqlStore` | `livepeer_builder.store.sql` |
+| `ServedTenantKeys` | `TenantWires` | `livepeer_builder.adapters.clearinghouse_tenants` |
+| `ServedTenantRepo` | `SqlStore` | `livepeer_builder.store.sql` |
+| `UsageEventSink` | `CloudEventsSink` | `livepeer_builder.adapters.usage_sink` |
 | `PendingCostReads` | `SqlStore` | `livepeer_builder.store.sql` |
 | `ActorByAllocation` | `SqlStore` | `livepeer_builder.store.sql` |
 | `SessionRepo` | `SqlStore` | `livepeer_builder.store.sql` |

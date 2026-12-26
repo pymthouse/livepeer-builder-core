@@ -251,6 +251,40 @@
         "title": "AllocationRead",
         "type": "object"
       },
+      "AllocationTopUpRequest": {
+        "additionalProperties": false,
+        "description": "A top-up of one actor's allocation. ``expected_allocation_id`` names the allocation the caller read:\nthe top-up is refused, with nothing sent to the provider, when the actor does not hold it.",
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money-Input"
+          },
+          "expected_allocation_id": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Allocation Id"
+          },
+          "operation_ref": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operation Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "operation_ref"
+        ],
+        "title": "AllocationTopUpRequest",
+        "type": "object"
+      },
       "AllotBody": {
         "additionalProperties": false,
         "properties": {
@@ -805,6 +839,45 @@
             "title": "Running Jobs",
             "type": "integer"
           },
+          "usage_events_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Events At"
+          },
+          "usage_events_error": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unavailable",
+                  "refused",
+                  "store_error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Events Error"
+          },
+          "usage_events_parked": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Events Parked"
+          },
           "version": {
             "title": "Version",
             "type": "string"
@@ -1116,6 +1189,13 @@
             },
             "title": "Attempts",
             "type": "array"
+          },
+          "attributes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Attributes",
+            "type": "object"
           },
           "capability": {
             "anyOf": [
@@ -1670,8 +1750,19 @@
       },
       "MeasuredUsage": {
         "additionalProperties": false,
-        "description": "Work done, in units the capability defines. Retains its source and is never equated with cost.",
+        "description": "Work done, in units the capability defines. Retains its source and is never equated with cost.\n\n``metered_wei`` is what the orchestrator debited for a token stream. It is not the network cost:\nthat stays the signed ticket value from the payment session log. The difference is unspent credit\n(``payments.unspent_credit``), and a missing meter figure is never stored as zero.",
         "properties": {
+          "metered_wei": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metered Wei"
+          },
           "quantities": {
             "additionalProperties": {
               "type": "integer"
@@ -1763,6 +1854,20 @@
           "amount": {
             "title": "Amount",
             "type": "string"
+          },
+          "components": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Components"
           },
           "currency": {
             "title": "Currency",
@@ -2023,6 +2128,34 @@
               }
             ],
             "title": "Price Usd"
+          },
+          "prices": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prices"
+          },
+          "prices_usd": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prices Usd"
           },
           "unit": {
             "anyOf": [
@@ -3953,7 +4086,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TopUpRequest"
+                "$ref": "#/components/schemas/AllocationTopUpRequest"
               }
             }
           },
@@ -5036,7 +5169,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TopUpRequest"
+                "$ref": "#/components/schemas/AllocationTopUpRequest"
               }
             }
           },

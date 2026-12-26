@@ -50,12 +50,13 @@ from livepeer_builder.testing import (
 from tests.conftest import EngineFactory, allot, settings
 from tests.unit.paying_ports import FIXED_APP
 from tests.unit.test_sessions import persistent
-from tests.unit.test_work_through_a_clearinghouse import (  # noqa: F401 - net and arrangement are fixtures
+from tests.unit.test_work_through_a_clearinghouse import (  # noqa: F401 - net, arrangement and work_settings are fixtures
     Arrangement,
     arrangement,
     charged,
     net,
     run_job,
+    work_settings,
 )
 
 SCRIPT = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts" / "collect_evidence.py"))

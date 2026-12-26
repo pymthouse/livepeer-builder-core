@@ -58,6 +58,12 @@ holds a payment key (D82).
 | `LPB_JWT_ROLE_CLAIM` | unset | The claim that names an admin by token: `clearinghouse_admin`, `tenant_admin` or `auditor` (D77). A token without the claim is an ordinary actor's, and one with any other value in it is refused (401). It must be a claim of its own: the engine does not start when it is one the scopes, the actor, the tenant or the name is read from. Unset, no token is an admin's ([the role claim](contracts/access.md#the-role-claim)). It replaced `LPB_JWT_ADMIN_SCOPE` and `LPB_JWT_ADMIN_READ_SCOPE`: with `jwt` in `LPB_AUTH`, an engine still set with either refuses to start |
 | `LPB_JWT_NAME_CLAIM` | `preferred_username` | The person's display name, recorded on first sign-in for the operator's actor list (D48); empty turns it off |
 | `LPB_JWT_LEEWAY_S` | `30` | Clock skew allowed on `exp` and `nbf` |
+| `LPB_JWT_ATTRIBUTE_CLAIMS` | unset | The claims a job keeps of its caller's token, as `name=claim` pairs separated by commas, such as `client_id=azp,external_user_id=sub` ([access.md](contracts/access.md#jwt-bearer)). Each name starts with a letter or `_` and has at most 64 letters, digits, `_`, `.` or `-`, once each |
+| `LPB_USAGE_EVENTS_URL`, `LPB_USAGE_EVENTS_TOKEN` | unset | Where an engine that runs jobs POSTs its [job events](contracts/engine.md#job-events), as batches of CloudEvents, and the bearer it sends (a secret; refused without the URL). The URL is `http://` or `https://` with a host and no userinfo, query or fragment, such as OpenMeter's `https://openmeter.cloud/api/v1/events`. Unset, no event is sent, and each is still recorded in the database: a sink set later receives the ones the engine kept |
+| `LPB_USAGE_EVENTS_SUBJECT_ATTRIBUTE` | unset | The job attribute whose value is each event's `subject`, such as `billing_subject`. Unset, or a job without it: the job's actor |
+| `LPB_USAGE_EVENTS_BATCH_SIZE`, `LPB_USAGE_EVENTS_INTERVAL_S`, `LPB_USAGE_EVENTS_TIMEOUT_S` | `100`, `5`, `10` | Events per POST (1 to 1000); how often the outbox is read when the last batch was not full, and the first step of the backoff after a failure (doubling, up to 5 minutes); each POST's timeout |
+| `LPB_OPENAI_APP` | unset | The one app a work engine's [OpenAI routes](contracts/engine.md#openai-routes) run, whatever the request's `model`, such as `blueclaw/chat/qwen3.8-27b`: `POST /v1/chat/completions` and `POST /v1/completions` each run the caller's body as a job at the same path on that app's runner. Not with `LPB_OPENAI_MODELS`. With neither, the routes do not exist |
+| `LPB_OPENAI_MODELS` | unset | The app each model of the [OpenAI routes](contracts/engine.md#openai-routes) runs on, as `model=app` pairs separated by commas, such as `Qwen4-35B-A3B=blueclaw/chat/qwen4-35b-a3b`. The model is the name the runner serves, so the body reaches it unchanged. A request naming another model is 404, and one naming none 400, before any job. Adds `GET /v1/models`. Not with `LPB_OPENAI_APP` |
 | `LPB_HTTP_HOST`, `LPB_HTTP_PORT`, `LPB_LOG_JSON` | `127.0.0.1`, `8080`, `true` | Service and logging. With a private listener, this address is the public listener |
 | `LPB_CLEARINGHOUSE_URL`, `LPB_CLEARINGHOUSE_TOKEN`, `LPB_CLEARINGHOUSE_TENANT_ID` | unset | The payment clearinghouse of an engine in its `work` role (D84, #168, #169): the address of its public listener (a scheme, a host and an optional port, and nothing after them), the tenant admin key (a secret) and the tenant's id. Required with `LPB_ROLE=work`, set together, and refused at startup with any other role or beside a Batteries setting. Allotment, the allowance and usage then reach the clearinghouse, and `LPB_DISCOVERY_URL` defaults to its runner list ([payments.md](contracts/payments.md#the-remote-adapters)). `LPB_SIGNER_URL` names the clearinghouse's published signer, where the engine signs itself; unset, the engine does not pay. `LPB_SECRET_KEY` is still required: the engine keeps the key each allotment and rotation hands over |
 | `LPB_CLEARINGHOUSE_TIMEOUT_S` | `20` | Each request to the clearinghouse. `LPB_OPERATION_STALE_S` must be at least six times it: a command is cancelled at half the stale window, and the longest one makes three calls to the clearinghouse ([payments.md](contracts/payments.md#the-remote-adapters)) |
@@ -108,9 +114,11 @@ One program covers three deployments (D84, #169). `LPB_ROLE` says which one this
 - **`/livez` and `/readyz` are served in every role, on every listener.** `/readyz` names the role.
 - **`create_app(engine)` mounts the routes of the engine's role.** For an engine in its `clearinghouse`
   role it takes `listener="public"` or `listener="private"`; the app of one listener is refused.
-- **An engine server in its `work` role serves no route that allots.** The allocation routes are the
-  clearinghouse half's. An embedding app allots through `engine.payments.allot`, which calls the
-  clearinghouse and stores the key it hands over (tech debt T41).
+- **An engine in its `work` role allots its own tenant's actors at `POST /v1/actors/{actor_id}/allocation`**
+  (T41). It calls the clearinghouse and stores the key it hands over; the answer has no key. The
+  clearinghouse half's allocation routes stay 404 there. An embedding app calls
+  `engine.own_allocations.allot`, the same command
+  ([payments.md](contracts/payments.md#allotting-at-the-enterprises-engine)).
 - **The two Compose projects and a proof runbook** for a clearinghouse and an enterprise on one host
   are in [deploy/README.md](../deploy/README.md).
 
@@ -141,6 +149,7 @@ keys, `both` and `work`, and not in the `clearinghouse` role, which stores none 
 | `lpb events new-epoch` | After `pg_restore`: every reader of the events feed resyncs (below) |
 | `lpb backup FILE` / `lpb verify FILE` / `lpb restore FILE --yes` | SQLite backup and restore (below) |
 | `lpb purge` | Apply retention now |
+| `lpb release-usage-events` | Send again the job events the sink refused: for an operator who fixed what it refused. The running engine sends them on its next pass |
 
 **Two listeners in one process (#167).** With `LPB_HTTP_PRIVATE_PORT` set, `lpb serve` binds both
 addresses, and listens on both, before the engine starts. An address that is taken is logged, the one
@@ -235,6 +244,8 @@ the ones that need someone is in [the operations guide](guides/operations.md#whe
 | `keys.revoked` | info | A key was revoked |
 | `discovery.failed` | warning | A refresh of the runner list failed: the `code` that `/readyz` shows, and the `error` |
 | `discovery.inventory_skipped` | warning | The runner list held records the engine cannot use. `entries` and `runners` count them |
+| `tenants.served` | info | A served tenant's admin key was registered at the clearinghouse and kept in the secret store (`tenant_id`) |
+| `tenants.forgotten` | info | A served tenant was unregistered: its key was deleted from the secret store and its wire closed (`tenant_id`) |
 | `jobs.finished` | info | A running job ended: its `job_id`, its `state`, and the `seconds` since it began to run. An async job's time in the queue is not counted, and a session's job runs for as long as the session. An async job that never started has no such line: it was cancelled in the queue, it expired there, or it was refused at submit because its user had no allocation. `jobs.recovered` counts the jobs a restart ended |
 | `jobs.finish_missed` | warning | A job had already ended when its run came to write the end. Its record is unchanged |
 | `jobs.recovered` | warning | At start: `count` jobs that an earlier process left running were ended, and `requeued` went back in the queue |
@@ -253,6 +264,7 @@ the ones that need someone is in [the operations guide](guides/operations.md#whe
 | `jobs.stream_finish_failed` | error | The end of a streamed job could not be written. The next start resolves it |
 | `jobs.streams_closed` | info | On stop: the open streams are closed, and `abandoned` counts those that did not finish in time |
 | `jobs.slot_release_failed` | error | An admission slot was not given back. One place fewer is free until a restart |
+| `token_funding.ended` | info | A token-priced job's funding ended, with the counts it signed (`input_signed`, `output_signed`), its bounds and its `reason`
 | `sessions.ended` | info | A session ended |
 | `sessions.recovered` | warning | At start: `count` sessions that an earlier process left open were ended |
 | `sessions.held_by_keepalive` | warning | Only the runner's keepalive holds a session: its caller has sent nothing for `quiet_s` seconds, and it is still paid for |
@@ -271,6 +283,11 @@ the ones that need someone is in [the operations guide](guides/operations.md#whe
 | `costs.pending_count_failed` | warning | `costs_pending_too_long` could not be counted, and is `null` |
 | `costs.usage_set_aside` | warning | A usage row the engine cannot read: the `reason`, its fees and its content. It is in no job's cost |
 | `costs.usage_redelivered` | warning | A known usage row came again with another fee. The stored one is kept |
+| `costs.tenant_skipped` | warning | A served tenant's usage was not read: its key is refused by the clearinghouse, and its position is kept for later (`tenant_id`, `error`) |
+| `usage_events.store_failed` | warning | Job events could not be read or marked in the outbox: the error (`error`), the pass is retried |
+| `usage_events.unbuildable` | warning | A job event cannot be built and is parked: the job it names is gone or writes no event (`event_id`, `error`) |
+| `usage_events.deferred` | warning | The usage event sink did not take a batch; it is sent again later (`events`, `retry_in_s`, `error`) |
+| `usage_events.parked` | warning | The usage event sink refused events; they are parked until an operator releases them (`event_ids`, `reason`) |
 | `payments.allowance_failed` | warning | An allowance could not be read at the payment provider |
 | `payments.allocation_allowance_unread` | warning | An allocation was answered with `allowance: null`, because the provider could not be read |
 | `payments.status_read_back_failed` | warning | An allocation's status was changed, and the provider could not be asked to confirm it |

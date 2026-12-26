@@ -24,6 +24,7 @@ from livepeer_builder.adapters.runner_address import runner_address
 from livepeer_builder.adapters.runner_call import PaidRequest, SdkRunnerStream
 from livepeer_builder.adapters.signer_failures import unavailable_before_signing
 from livepeer_builder.adapters.signer_state import require_state
+from livepeer_builder.adapters.token_job import context_limit
 from livepeer_builder.contracts import JobRequest, Runner, RunnerReply, SignerNotReady, SignerReadiness
 from livepeer_builder.contracts.payments import payable_rate
 from livepeer_builder.errors import InvalidRequest
@@ -238,6 +239,7 @@ class SdkRunnerTransport:
             retries=self._retries,
             events=events,
             orchestrator_url=runner.orchestrator_url,
+            max_context=context_limit(runner.metadata),
         )
 
     async def call(
@@ -303,6 +305,7 @@ class SdkRunnerTransport:
             timings=events.timer.timings,
             size_bytes=body.size_bytes,
             sha256=body.sha256,
+            usage=paid.usage,
         )
 
     async def open(

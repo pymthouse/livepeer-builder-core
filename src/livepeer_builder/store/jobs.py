@@ -258,6 +258,7 @@ def _job_values(job: Job) -> dict[str, Any]:
         "created_at": job.created_at,
         "completed_at": job.completed_at,
         "started_at": job.started_at,
+        "attributes": job.attributes or None,
         "cost_open": job.state in ENDED,  # the engine inserts none that has ended; a store's user may
     }
 

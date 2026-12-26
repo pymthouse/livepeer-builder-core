@@ -19,12 +19,14 @@ from livepeer_builder.adapters.clearinghouse import (
     ClearinghouseAllowances,
     ClearinghouseUsage,
 )
+from livepeer_builder.adapters.clearinghouse_tenants import TenantWires
 from livepeer_builder.adapters.clock import SystemClock
 from livepeer_builder.adapters.jwt import JwtBearerAuthenticator
 from livepeer_builder.adapters.reservation import SdkAppSocket, SdkProxiedReply, SdkReservation
 from livepeer_builder.adapters.runner_call import SdkRunnerStream
 from livepeer_builder.adapters.sdk import HttpDiscoverySource, SdkRunnerTransport
 from livepeer_builder.adapters.secrets import EncryptedDbSecretStore, RoutingSecretStore
+from livepeer_builder.adapters.usage_sink import CloudEventsSink
 from livepeer_builder.contracts import (
     ActorAllocation,
     ActorContext,
@@ -81,6 +83,7 @@ DEFAULTS: dict[str, tuple[type, ...]] = {
     "AllocationManager": (BatteriesClient, ClearinghouseAllocations),
     "AllocationsByActor": (ClearinghouseAllocations,),
     "OneKeyPerAllocation": (ClearinghouseAllocations,),
+    "ConditionalAllocationFund": (ClearinghouseAllocations,),
     "ReadyBeforeCommands": (ClearinghouseAllocations,),
     "UsageSource": (BatteriesUsageSource, ClearinghouseUsage),
     "TenantUsageSource": (BatteriesUsageSource,),
@@ -92,6 +95,10 @@ DEFAULTS: dict[str, tuple[type, ...]] = {
     "ActorCommandRepo": (SqlStore,),
     "UsageOnceRepo": (SqlStore,),
     "UsageSetAsideRepo": (SqlStore,),
+    "UsageEventRepo": (SqlStore,),
+    "ServedTenantKeys": (TenantWires,),
+    "ServedTenantRepo": (SqlStore,),
+    "UsageEventSink": (CloudEventsSink,),
     "PendingCostReads": (SqlStore,),
     "ActorByAllocation": (SqlStore,),
     "SessionRepo": (SqlStore,),

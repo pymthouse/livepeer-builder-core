@@ -14,9 +14,10 @@ import livepeer_gateway.remote_signer as remote_signer
 import pytest
 
 from livepeer_builder.adapters.payment_events import PaymentEvents
-from livepeer_builder.adapters.runner_call import PaidRequest, stop_funding
+from livepeer_builder.adapters.runner_call import PaidRequest
 from livepeer_builder.adapters.runner_price import max_price, payment_type
 from livepeer_builder.adapters.sdk import SdkRunnerTransport
+from livepeer_builder.adapters.token_funding import stop_funding
 from livepeer_builder.contracts import JobRequest, NetworkRate, PaymentReport, PriceInfo, Runner
 from livepeer_builder.errors import RunnerCallError
 from tests.unit.livepeer_net import Net, Reply, signed, start
@@ -578,3 +579,83 @@ def test_the_live_runner_transport_pays_only_with_a_signer() -> None:
     """With no LPB_SIGNER_URL a credential is never used to pay, so paid jobs are not re-ordered (#77 review)."""
     assert SdkRunnerTransport("https://signer.example").pays
     assert not SdkRunnerTransport(None).pays
+
+
+TOKEN_STREAM = (
+    b'data: {"id":"c1","model":"m","choices":[{"delta":{"content":"hi"}}],'
+    b'"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n'
+    b'data: {"id":"c1","choices":[{"delta":{},"finish_reason":"stop"}],'
+    b'"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n'
+    b"data: [DONE]\n\n"
+)
+
+
+async def test_a_token_priced_call_streams_signs_token_counts_and_answers_one_completion(net: Net) -> None:
+    """D94 end to end: the runner is asked to stream with usage, the signer is sent a tokens payment with
+    the exact pair ceiling, and a caller that did not stream gets one chat completion and its usage."""
+    runner = net.runner().model_copy(
+        update={
+            "price_info": PriceInfo(
+                price=Decimal(2),
+                currency="wei",
+                unit="tokens",
+                prices={"input_tokens": Decimal(1), "output_tokens": Decimal(2)},
+            )
+        }
+    )
+    net.replies = [Reply(chunks=(TOKEN_STREAM,), content_type="text/event-stream")]
+    body = b'{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":8}'
+    request = JobRequest(app=APP, path="/v1/chat/completions", raw_body=body, content_type="application/json")
+    reply = await call(net, request, runner=runner)
+    sent = net.signer_requests[0]
+    assert (sent["type"], sent["tokens"]["output"]) == ("tokens", 8)  # the first chunk stops at max_tokens
+    assert sent["maxPrice"]["prices"] == {"input_tokens": 1.012, "output_tokens": 2.024}  # numbers, padded
+    assert net.bodies[-1]["stream"] is True
+    assert net.bodies[-1]["stream_options"] == {"include_usage": True, "continuous_usage_stats": True}
+    assert reply.content_type == "application/json"
+    answer = json.loads(reply.content)
+    assert (answer["object"], answer["choices"][0]["message"]["content"]) == ("chat.completion", "hi")
+    assert answer["usage"] == {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
+    assert reply.usage is not None
+    assert reply.usage.quantities == {"input_tokens": 3, "output_tokens": 2}
+    assert reply.usage.metered_wei == Decimal(3 * 1 + 2 * 2)
+
+
+def _token_runner(net: Net):  # type: ignore[no-untyped-def]
+    prices = {"input_tokens": Decimal(1), "output_tokens": Decimal(2)}
+    info = PriceInfo(price=Decimal(2), currency="wei", unit="tokens", prices=prices)
+    return net.runner().model_copy(update={"price_info": info})
+
+
+async def test_a_token_priced_stream_relays_the_events_and_measures_the_call(net: Net) -> None:
+    """D94 (8): a caller that streams gets the runner's events as they come, without the usage the engine
+    asked for, and the stream measures the call's usage once it ended."""
+    net.replies = [Reply(chunks=(TOKEN_STREAM[:50], TOKEN_STREAM[50:]), content_type="text/event-stream")]
+    body = b'{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":8,"stream":true}'
+    request = JobRequest(app=APP, path="/v1/chat/completions", raw_body=body, content_type="application/json")
+    stream = await SdkRunnerTransport(net.url).open(_token_runner(net), request, "lpg_k")
+    relayed = b"".join([chunk async for chunk in stream])
+    await stream.aclose()
+    events = [json.loads(e[6:]) for e in relayed.decode().split("\n\n") if e and e != "data: [DONE]"]
+    assert [event["choices"][0]["delta"].get("content") for event in events] == ["hi", None]
+    assert all("usage" not in event for event in events)
+    assert relayed.endswith(b"data: [DONE]\n\n")
+    assert stream.usage is not None
+    assert stream.usage.quantities == {"input_tokens": 3, "output_tokens": 2}
+
+
+async def test_a_token_priced_stream_without_usage_fails_at_its_end(net: Net) -> None:
+    net.replies = [
+        Reply(
+            chunks=(b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n',), content_type="text/event-stream"
+        )
+    ]
+    body = b'{"model":"m","messages":[],"stream":true}'
+    request = JobRequest(app=APP, path="/v1/chat/completions", raw_body=body, content_type="application/json")
+    stream = await SdkRunnerTransport(net.url).open(_token_runner(net), request, "lpg_k")
+    with pytest.raises(RunnerCallError, match="did not report token usage") as failed:
+        async for _ in stream:
+            pass
+    await stream.aclose()
+    assert failed.value.payment_sent
+    assert stream.usage is None

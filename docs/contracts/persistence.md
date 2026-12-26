@@ -124,12 +124,24 @@ upgrade from a release before v0.4.3: point `LPB_DATABASE_URL` at an empty datab
   the lock.
 - **Drift:** `tests/store/test_migrations.py::test_migrations_match_the_schema` fails if `schema.py`
   and the migrations disagree.
+- **`0101`, job events:** it adds `lpb_jobs.attributes`, what a job kept of its caller's credential
+  (null for every job already stored), and the table `lpb_usage_events`, the outbox of
+  [job events](engine.md#job-events): one row per event the engine owes its sink, written in the
+  transaction that ends the job or stores its cost (a cost event with the money it carries and its
+  revision), with when it was sent, when it is due again and why the sink refused it. It changes no
+  existing row, and no event is owed for a job that ended before it. Replicas may be replaced one at a
+  time across it, but a process of an earlier release records no event for a job it ends or a cost it
+  observes.
+- **`0102`, served tenants (D95, proposed):** it adds `lpb_served_tenants`, where a work engine keeps
+  the secret-store reference of each tenant admin key the clearinghouse admin registered for it
+  ([payments.md](payments.md#serving-several-tenants)). The engine's own tenant is a setting and has no
+  row. It changes no row.
 
 ## Retention
 
 | Setting | Effect | Default |
 | --- | --- | --- |
-| `LPB_RETENTION_JOBS_DAYS` | Deletes `succeeded`/`failed` jobs (attempts, payment sessions, projections, a session job's `lpb_sessions` row, and an async job's stored result and any request left beside it) completed before the cutoff. **`uncertain` jobs are kept** until resolved, and `queued` and `running` ones are never taken | keep forever |
+| `LPB_RETENTION_JOBS_DAYS` | Deletes `succeeded`/`failed` jobs (attempts, payment sessions, projections, job events sent or not, a session job's `lpb_sessions` row, and an async job's stored result and any request left beside it) completed before the cutoff. **`uncertain` jobs are kept** until resolved, and `queued` and `running` ones are never taken | keep forever |
 | `LPB_RETENTION_USAGE_DAYS` | Deletes cached Batteries usage rows older than the cutoff, **except the rows a kept job's cost needs** (ISS-35): a row goes when no kept job has its payment session. An `uncertain` job is never purged, so its rows stay too. A charge can be stored before the id that makes it a job's, but only by seconds, and the cutoff is at least a day | keep forever |
 | `LPB_RETENTION_EVENTS_DAYS` | Deletes the oldest part of the event log: everything up to the last event older than the cutoff (ISS-46). A reader whose cursor is behind it gets a 410 and resyncs ([events.md](events.md#retention)). With job retention shorter than this, a deleted job's events stay until their own time | as long as `LPB_RETENTION_JOBS_DAYS`; with neither set, keep forever |
 | `LPB_RETENTION_RESULTS_DAYS` | Gives an async job's stored result an `expires_at` that many days after the job ended (ISS-26). The purge deletes the bytes once it has passed, and the result route answers 410 from that moment, purged or not. The job and its `ResultRef` stay until `LPB_RETENTION_JOBS_DAYS` takes the job. In code, `retention_results_days=None` keeps a result as long as its job | 7 days (D69 (6)) |

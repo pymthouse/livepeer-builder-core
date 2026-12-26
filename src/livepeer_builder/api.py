@@ -9,7 +9,8 @@ The engine has two halves (D84), and the facade follows them:
 - ``ActorApi``: what an application calls on behalf of its actors (its users), plus the engine's
   lifecycle. Type against this when you only run jobs.
 - ``WorkApi``: the work half. The actor API, and what an admin of the engine does there: its own
-  access keys, reconciliation and cost sync. The work routes are typed against it.
+  access keys, reconciliation and cost sync, and, in the ``work`` role, its own tenant's allotments
+  (``own_allocations``, T41). The work routes are typed against it.
 - ``ClearinghouseApi``: the clearinghouse half: tenants and their grants, allotment and top-ups, and
   a tenant's access keys. The routes under ``/v1/clearinghouse`` are typed against it.
 - ``EngineApi``: both halves, and the role that says which of them a deployment serves (``LPB_ROLE``).
@@ -19,7 +20,8 @@ Optional capabilities are ``X | None`` members, decided once at construction: ``
 (the transport can stream), ``keys`` (engine API keys are on), ``payments.tenants`` (the tenant desk
 is on), ``payments.usage`` (the usage source reads one tenant's records), ``payments.wallet`` (the grants
 manager reports the escrow and the transport can ask the signer), ``runner_list`` (the discovery source
-holds the document it read). Check for ``None`` before use; never probe with ``hasattr``. Members
+holds the document it read), ``own_allocations`` (the engine is in its ``work`` role, a tenant of a
+payment clearinghouse). Check for ``None`` before use; never probe with ``hasattr``. Members
 are read-only properties so a wider protocol can narrow a member it combines.
 """
 
@@ -54,6 +56,7 @@ from livepeer_builder.contracts import (
     Reconciliation,
     Role,
     Runner,
+    ServedTenant,
     SyncReport,
     TenantGrant,
     TenantState,
@@ -62,6 +65,7 @@ from livepeer_builder.contracts import (
     UsagePage,
     WalletReport,
 )
+from livepeer_builder.contracts.openai import OpenAIApps
 from livepeer_builder.protocols import Authenticator, EventFeed, SessionManager
 from livepeer_builder.protocols import SessionSocket as SessionSocket  # what sessions.connect hands out
 
@@ -216,9 +220,41 @@ class EngineCostsApi(CostsApi, CostsAdminApi, Protocol):
     pass
 
 
+class OwnAllocationsApi(Protocol):
+    """The allocations of the engine's own tenant at its payment clearinghouse (T41, the owner's
+    decision of 30 November 2026): present only on an engine in its ``work`` role, which is one tenant
+    of a clearinghouse (``LPB_CLEARINGHOUSE_TENANT_ID``). No method takes a tenant: ``tenant_id`` is the
+    engine's, fixed at construction, so nothing here can act on another tenant.
+
+    ``allot`` is the engine's ordinary allotment, over its ``AllocationManager`` port (the remote
+    adapter): the amount comes from the tenant's grant at the clearinghouse, and the key the
+    clearinghouse hands over goes into this engine's ``SecretStore``, never to the caller. ``get`` is the
+    actor's record here, with the allowance the clearinghouse reports for it."""
+
+    @property
+    def tenant_id(self) -> str: ...
+    async def allot(
+        self, admin: ActorContext, actor_id: str, amount: Money, *, label: str = "", operation_ref: str
+    ) -> ActorAllocation: ...
+    async def get(self, admin: ActorContext, actor_id: str) -> AllocationRead: ...
+
+
+class ServedTenantsApi(Protocol):
+    """The tenants an engine in its ``work`` role serves at its clearinghouse beside its own (D95,
+    proposed): present only in that role. ``register`` keeps a tenant's admin key once the clearinghouse
+    has confirmed it, ``forget`` deletes it, and ``allocations`` is the T41 allotment with that tenant
+    fixed, so the methods it offers take no tenant. A clearinghouse admin of this engine only."""
+
+    async def register(self, admin: ActorContext, tenant_id: str, key: str) -> ServedTenant: ...
+    async def forget(self, admin: ActorContext, tenant_id: str) -> None: ...
+    async def served(self, admin: ActorContext) -> list[ServedTenant]: ...
+    def allocations(self, tenant_id: str) -> OwnAllocationsApi: ...
+
+
 class WorkApi(ActorApi, Protocol):
     """The work half: jobs, runners, streaming and the cost of each job, with the engine's own access
-    keys, reconciliation and cost sync. Of payments it offers the allowance read alone."""
+    keys, reconciliation and cost sync. Of payments it offers the allowance read, and, on an engine in
+    its ``work`` role, the allotment of its own tenant's actors (``own_allocations``, T41)."""
 
     @property
     def costs(self) -> EngineCostsApi: ...
@@ -226,6 +262,14 @@ class WorkApi(ActorApi, Protocol):
     def keys(self) -> KeysApi | None: ...
     @property
     def authenticator(self) -> Authenticator: ...
+    @property
+    def events(self) -> EventFeed: ...
+    @property
+    def own_allocations(self) -> OwnAllocationsApi | None: ...
+    @property
+    def served_tenants(self) -> ServedTenantsApi | None: ...
+    @property
+    def openai_apps(self) -> OpenAIApps | None: ...  # the app each OpenAI request runs; None: no such routes
 
 
 # -- the clearinghouse half ------------------------------------------------------------------------
@@ -362,9 +406,11 @@ __all__ = [
     "JobStreamApi",
     "JobsApi",
     "KeysApi",
+    "OwnAllocationsApi",
     "PaymentsAdminApi",
     "PaymentsApi",
     "RunnerListApi",
+    "ServedTenantsApi",
     "StreamingApi",
     "TenantUsageApi",
     "TenantsApi",

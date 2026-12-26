@@ -55,11 +55,11 @@ edge and prints how to fix a violation.
 | Problems | `problems.py`: how an error answers a caller, an RFC 9457 problem, the same on every adapter (ISS-29, ISS-30) | contracts, errors |
 | Providers | `protocols/` | contracts, errors |
 | Facade | `api.py` (`ActorApi`, `WorkApi`, `ClearinghouseApi`, `EngineApi`) | contracts, errors, protocols |
-| Config | `config.py` | contracts, errors |
+| Config | `config/` | contracts, errors |
 | Service | `services/` | contracts, errors, protocols, config, utils |
 | Repo | `store/` | contracts, errors, protocols, config, utils |
 | Adapters | `adapters/` | contracts, errors, protocols, config, utils |
-| App wiring | `runtime/` (`assembly.py` builds the parts, `engine.py` runs them) | everything above but problems |
+| App wiring | `runtime/` (`parts.py` builds the parts, `assembly.py` the services from them, `engine.py` runs them) | everything above but problems |
 | Test doubles | `testing/` (`make_engine` builds a real engine) | everything `runtime/` may, plus runtime |
 | UI | `http/` (`server.py` is the stock server's composition root and the only module that imports uvicorn; the routes are [two sets](#the-two-halves)) | runtime, api, contracts, errors, problems, config, mcp_server |
 | MCP | `mcp_server/` (the `[mcp]` extra): the MCP tools, over the facade like `http/`, mounted from `http/mcp.py` | api, contracts, errors, problems, config |
@@ -84,6 +84,7 @@ live in `http/` and `services/`. Every module of the two is one half's or shared
 | | Work half | Clearinghouse half | Shared |
 | --- | --- | --- | --- |
 | Does | Network capabilities, runner choice, the runner call, streaming, job records, the cost of each job | Tenants, grants, allocations, payment keys, a tenant's access keys and usage, the runner list it publishes | Access, the operation ledger, health |
+| Routes | `http/work.py` (`mount_work_routes`): `/v1/offerings`, `/v1/runners`, `/v1/jobs`, `/v1/costs`, `/v1/allowance`, `/v1/events`, `/v1/sessions`, and the engine's own access keys under `/v1/keys`; `http/own_allocations.py` (`mount_own_allocation_routes`): in the `work` role only, the allotment and allocation read of the engine's own tenant's actors at `/v1/actors/{actor_id}/allocation` (T41) | `http/clearinghouse.py` (`mount_clearinghouse_routes`): everything under `/v1/clearinghouse`, in groups that also mount by themselves: a tenant's own routes, which name no tenant and take it from a tenant admin's or an auditor's credential (`mount_tenant_routes`, as amended on 19 November 2026), the same routes under `/v1/clearinghouse/tenants/{tenant_id}` for the clearinghouse admin (`mount_named_tenant_routes`), the runner list at `/v1/clearinghouse/discovery` (`mount_runner_list_routes`, #166), and what only a clearinghouse admin does (`mount_clearinghouse_admin_routes`, #165), with the wallet report at `/v1/clearinghouse/wallet` (#167) | `http/app.py` (`shared_app`: the lifecycle, the error answers, the request limit, `/livez` and `/readyz`), `http/auth.py`, and `http/listeners.py`: which role and which listener serve which group of routes, which credentials a listener takes, and which role hands allocation keys to the caller (#167, #169) |
 | Routes | `http/work.py` (`mount_work_routes`): `/v1/offerings`, `/v1/runners`, `/v1/jobs`, `/v1/costs`, `/v1/allowance`, `/v1/events`, `/v1/sessions`, and the engine's own access keys under `/v1/keys` | `http/clearinghouse.py` (`mount_clearinghouse_routes`): everything under `/v1/clearinghouse`, in groups that also mount by themselves: a tenant's own routes, which name no tenant and take it from a tenant admin's or an auditor's credential (`mount_tenant_routes`, as amended on 19 November 2026), the same routes under `/v1/clearinghouse/tenants/{tenant_id}` for the clearinghouse admin (`mount_named_tenant_routes`), the runner list at `/v1/clearinghouse/discovery` (`mount_runner_list_routes`, #166), and what only a clearinghouse admin does (`mount_clearinghouse_admin_routes`, #165), with the wallet report at `/v1/clearinghouse/wallet` (#167) | `http/app.py` (`shared_app`: the lifecycle, the error answers, the request limit, `/livez` and `/readyz`), `http/auth.py`, and `http/listeners.py`: which role and which listener serve which group of routes, which credentials a listener takes, and which role hands allocation keys to the caller (#167, #169). `http/query_names.py`: every route of either set, and health, refuses a query name it does not declare (`EngineRoute`, #158) |
 | Facade | `WorkApi` | `ClearinghouseApi` | `EngineApi` is both |
 | Services | `admission`, `async_held`, `async_jobs`, `cost_classes`, `cost_schedule`, `cost_window`, `costs`, `discovery`, `dispatch`, `events`, `evidence`, `failover`, `failure_codes`, `job_runners`, `jobs`, `operations`, `reconciliation`, `redaction`, `request_identity`, `reserved`, `results`, `session_live`, `session_opening`, `sessions`, `streams`, `usage_intake`, `usage_reports` | `actor_writes`, `allocation_delivery`, `allocation_read`, `grants`, `payment_key_records`, `payment_keys`, `payments`, `runner_list`, `tenant_usage`, `tenants`, `wallet` | `arguments`, `keys`, `ledger`, `ownership`, `paging`, `policy`, `sightings` |
@@ -97,8 +98,8 @@ engine's role chooses (`LPB_ROLE`, #169), and `create_app` mounts the routes of 
 | `work` | The work half's routes | Handed over by its clearinghouse, and stored by the engine | A payment clearinghouse, for allocations, the allowance and usage (`runtime/payment_defaults.py`) | At the clearinghouse's published signer | Everything; it is nobody's clearinghouse (`runtime/assembly.py`) |
 | `clearinghouse` | The clearinghouse half's routes, on a public and a private listener | Handed to the caller once; none stored (`http/listeners.py`) | Batteries | Nothing | Discovery alone: it runs no jobs (`runtime/engine.py`, `services/admission.py`) |
 
-The role decides in four places: the settings check that the other settings agree with
-it (`config.py`), `payment_defaults` chooses the adapters, `assemble` leaves out what the role does not
+The role is read in four places and nowhere else: the settings check that the other settings agree with
+it (`config/`), `payment_defaults` chooses the adapters, `assemble` leaves out what the role does not
 offer and asks for the secret store only where keys are stored, and the listener table mounts its routes
 and says who keeps the keys. What each role needs and refuses is in
 [RELIABILITY.md](docs/RELIABILITY.md#roles).
@@ -142,8 +143,8 @@ Each third-party package is confined to one module so a dependency change has on
 
 | Package | Only in |
 | --- | --- |
-| `livepeer_gateway` | `adapters/sdk.py`, `adapters/runner_call.py`, `adapters/payment_events.py`, `adapters/signer_failures.py`, `adapters/signer_state.py` |
-| `aiohttp` | `adapters/runner_call.py`, `adapters/payment_events.py`, `adapters/signer_failures.py`, `adapters/reservation.py`, `adapters/session_keepalive.py` |
+| `livepeer_gateway` | `adapters/sdk.py`, `adapters/runner_call.py`, `adapters/payment_events.py`, `adapters/signer_failures.py`, `adapters/signer_state.py`, `adapters/token_funding.py` (a token payment's signer body, its meter and its top-ups, D88), `adapters/token_job.py` (what a token job may sign) |
+| `aiohttp` | `adapters/runner_call.py`, `adapters/payment_events.py`, `adapters/signer_failures.py`, `adapters/token_funding.py`, `adapters/token_job.py`, `adapters/token_reply.py`, `adapters/reservation.py`, `adapters/session_keepalive.py` |
 | `yarl` | `contracts/discovery.py` (the one rule for a URL the engine can call, which the discovery reader and the discovery service both ask, #158), `adapters/runner_address.py` |
 | `httpx` | `adapters/batteries.py`, `adapters/jwt.py`, `adapters/sdk.py`, `adapters/clearinghouse_wire.py` (the one module that calls a payment clearinghouse's routes, #168) and `adapters/payment_probes.py` (`lpb payments check`, GET requests only). `adapters/batteries_usage_rows.py`, which reads one Batteries usage item, and `adapters/clearinghouse.py`, the remote adapters, with `adapters/clearinghouse_tenant.py`, which holds them to the engine's own tenant (#165), hold no client |
 | `jwt` (PyJWT) | `adapters/jwt.py` |

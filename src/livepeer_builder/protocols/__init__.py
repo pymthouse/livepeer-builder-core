@@ -1,9 +1,9 @@
 """Providers layer: the extension protocols. Integrators swap an implementation here, never core source.
 
 Imports only ``contracts`` and ``errors``. See ARCHITECTURE.md#providers. The store's protocols are in
-``persistence``, ``conditional_writes`` and ``event_log``, and what only the clearinghouse half needs in
-``clearinghouse``; every one is re-exported here, and this is where they are
-imported from.
+``persistence``, ``conditional_writes`` and ``event_log``, what only the clearinghouse half needs in
+``clearinghouse``, and job events in ``usage_events``; every one is re-exported here, and this is where
+they are imported from.
 """
 
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
@@ -36,6 +36,7 @@ from livepeer_builder.contracts import (
 )
 from livepeer_builder.protocols.clearinghouse import DiscoveryDocumentSource as DiscoveryDocumentSource
 from livepeer_builder.protocols.clearinghouse import EscrowSource as EscrowSource
+from livepeer_builder.protocols.clearinghouse import ServedTenantKeys as ServedTenantKeys
 from livepeer_builder.protocols.clearinghouse import SignerProbe as SignerProbe
 from livepeer_builder.protocols.clearinghouse import TenantUsageSource as TenantUsageSource
 from livepeer_builder.protocols.conditional_writes import ActorCommandRepo as ActorCommandRepo
@@ -58,6 +59,7 @@ from livepeer_builder.protocols.persistence import SecretRepo as SecretRepo
 from livepeer_builder.protocols.persistence import SessionRepo as SessionRepo
 from livepeer_builder.protocols.persistence import StoreMaintenance as StoreMaintenance
 from livepeer_builder.protocols.persistence import UsageSetAsideRepo as UsageSetAsideRepo
+from livepeer_builder.protocols.served_tenants import ServedTenantRepo as ServedTenantRepo
 from livepeer_builder.protocols.sessions import AppSocket as AppSocket
 from livepeer_builder.protocols.sessions import FundingEnd as FundingEnd
 from livepeer_builder.protocols.sessions import ProxiedReply as ProxiedReply
@@ -66,6 +68,8 @@ from livepeer_builder.protocols.sessions import ReservationTransport as Reservat
 from livepeer_builder.protocols.sessions import SessionAddresses as SessionAddresses
 from livepeer_builder.protocols.sessions import SessionReply as SessionReply
 from livepeer_builder.protocols.sessions import SessionSocket as SessionSocket
+from livepeer_builder.protocols.usage_events import UsageEventRepo as UsageEventRepo
+from livepeer_builder.protocols.usage_events import UsageEventSink as UsageEventSink
 
 # -- time -------------------------------------------------------------------------------------------
 
@@ -362,6 +366,24 @@ class OneKeyPerAllocation(Protocol):
 
 
 @runtime_checkable
+class ConditionalAllocationFund(Protocol):
+    """Optional for an allocation manager: a top-up its provider applies only while the actor holds the
+    allocation named.
+
+    A top-up that names the allocation its caller read (``AllocationTopUpRequest.expected_allocation_id``)
+    is refused by the engine, before any provider call, when the actor did not hold it as the top-up
+    began. Between that check and the provider call the actor can still be revoked and allotted again at
+    a provider whose routes name an actor and no allocation (a payment clearinghouse): a plain top-up
+    then lands on the new allocation. A manager that has this sends the allocation with the top-up, and
+    the provider refuses it there, atomically, instead of moving the money elsewhere.
+
+    ``ClearinghouseAllocations`` has it, on the manager ``for_actor`` returns. ``BatteriesClient`` does
+    not need it: Batteries names the allocation by its id, which is never another one's."""
+
+    async def top_up_if_held(self, allocation_id: str, amount: Money, idempotency_key: str) -> None: ...
+
+
+@runtime_checkable
 class ReadyBeforeCommands(Protocol):
     """Optional for an allocation manager: what it must learn of its provider before any command (#165).
 
@@ -375,9 +397,10 @@ class ReadyBeforeCommands(Protocol):
     ``ClearinghouseAllocations`` has it: whose tenant admin key the engine holds, which it reads from
     the clearinghouse once in a process. ``BatteriesClient`` does not, and nothing is awaited for it or
     for a supplied manager without it. A manager is never relied on to have been asked: one whose
-    command arrives unready must still be safe by itself."""
+    command arrives unready must still be safe by itself. ``tenant_id`` is the tenant the command is
+    for: an engine that serves several tenants (D95, proposed) learns each one's key on its own."""
 
-    async def ready_for_commands(self) -> None: ...
+    async def ready_for_commands(self, tenant_id: str) -> None: ...
 
 
 class UsageSource(Protocol):

@@ -18,9 +18,9 @@ Four parties, with the engine's real code between them and every hop on a loopba
 Tenant two has an actor and an allocation of its own, allotted at the clearinghouse directly, and no
 engine here: what tenant one does must leave it as it was.
 
-An engine in its ``work`` role serves no route that allots (the clearinghouse routes are not its own), so
-tenant one's actor is allotted through the embedded API of the enterprise's engine, which stores the
-key the clearinghouse hands over.
+Tenant one's actor is allotted through the embedded API of the enterprise's engine, which stores the
+key the clearinghouse hands over. The same command is a work route of that engine since T41
+(``POST /v1/actors/{actor_id}/allocation``, ``tests/unit/test_own_allocation_routes.py``).
 """
 
 import contextlib
@@ -114,7 +114,13 @@ class Arrangement:
 
 
 @pytest.fixture
-async def arrangement(net: Net, tmp_path: Path) -> AsyncIterator[Arrangement]:
+def work_settings() -> dict[str, Any]:
+    """What the enterprise's engine adds to its settings: nothing here; a module that needs more overrides it."""
+    return {}
+
+
+@pytest.fixture
+async def arrangement(net: Net, tmp_path: Path, work_settings: dict[str, Any]) -> AsyncIterator[Arrangement]:
     provider, usage = FakeAllocationManager(), FakeUsageSource()
     # The clearinghouse's engine signs nothing: it is given no signer address and no paying transport.
     house_secrets, enterprise_secrets = MemorySecretStore(), MemorySecretStore()
@@ -161,6 +167,7 @@ async def arrangement(net: Net, tmp_path: Path) -> AsyncIterator[Arrangement]:
                 "clearinghouse_tenant_id": one.id,
                 "signer_url": net.url,  # the clearinghouse's published signer
             }
+            | work_settings
         )
         enterprise = await BuilderEngine.create(
             settings, supply=EngineSupply(clock=FixedClock(), secret_store=enterprise_secrets)

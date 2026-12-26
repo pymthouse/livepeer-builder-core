@@ -13,6 +13,7 @@ one that does.
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -21,7 +22,7 @@ from sqlalchemy import and_, literal, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from livepeer_builder.contracts import AttemptCost, CostStatus, Fees, JobCost
-from livepeer_builder.store import cost_reads, events
+from livepeer_builder.store import cost_reads, events, usage_events
 from livepeer_builder.store import schema as t
 from livepeer_builder.store.rows import insert_once, projection
 
@@ -90,6 +91,12 @@ class SqlProjections:
                 await conn.execute(update(t.jobs).where(mine).values(cost_open=False))
             if is_news and cost.updated_at is not None:
                 await events.cost_said(conn, kept, revision, cost.updated_at)
+            if kept.status in FINAL:
+                # The fork's usage-event outbox (lpb_usage_events), owed in this transaction for the sink
+                # that reads it (pymthouse's OpenMeter); independent of the event log above.
+                await usage_events.owe_cost(
+                    conn, kept, cost.updated_at or cost.first_observed_at or datetime.now(UTC)
+                )
             return kept, None
 
 

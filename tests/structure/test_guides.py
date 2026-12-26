@@ -46,7 +46,7 @@ def _segments(route: str) -> list[str]:
 
 def _served() -> list[list[str]]:
     paths: set[str] = set()
-    for spec in ("openapi.json", "openapi-clearinghouse.json"):
+    for spec in ("openapi.json", "openapi-clearinghouse.json", "openapi-work.json"):
         paths |= set(json.loads((ROOT / "docs" / "generated" / spec).read_text())["paths"])
     return [_segments(path) for path in paths]
 
