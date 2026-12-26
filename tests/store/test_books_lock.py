@@ -29,7 +29,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import event, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from livepeer_builder.errors import InvalidRequest, NotFound
@@ -42,15 +42,25 @@ from livepeer_builder.store.charges import attributed
 from livepeer_builder.store.purged import counted, of_purged_job
 from livepeer_builder.testing import FixedClock
 from tests.store.books import ALLOCATION, Books, open_books
-from tests.store.test_payment_answers import WHO, before_ids
+from tests.store.test_payment_answers import WHO, unnamed
 
 FIRST = pytest.mark.parametrize("purge_first", [True, False], ids=["purge first", "other first"])
 
 
 @pytest.fixture
 async def books(database_url: str, clock: FixedClock) -> AsyncIterator[Books]:
+    """On SQLite an operation waits a minute for the lock here, not the engine's 5 s: a CI machine that stalls
+    while the first operation is held would otherwise fail the second with ``database is locked``."""
     async with open_books(database_url, clock) as opened:
+        if database_url.startswith("sqlite"):
+            event.listen(opened.store.engine.sync_engine, "checkout", _wait_a_minute)
         yield opened
+
+
+def _wait_a_minute(connection: Any, *_: Any) -> None:
+    cursor = connection.cursor()
+    cursor.execute("PRAGMA busy_timeout=60000")
+    cursor.close()
 
 
 async def _no_lock(_: AsyncConnection) -> None:
@@ -340,10 +350,10 @@ async def test_a_charge_read_before_its_id_is_the_job_s_while_a_purge_runs(
 async def an_id_while_a_purge_takes_its_charge(
     books: Books, monkeypatch: pytest.MonkeyPatch, purge_first: bool, *, waits: bool
 ) -> tuple[Any, Any]:
-    """A payment from before the engine recorded ids, and its charge, ten days old and nobody's. The operator
+    """A payment the signer did not name, and its charge, ten days old and nobody's. The operator
     gives the payment that charge's id while the purge of usage older than five days takes the charge. The
     answer looks at the charge (``_check_charge``), then writes the id."""
-    job = await before_ids(books)
+    job = await unnamed(books)
     books.ledger.charge("u1", "m", "found", "1", books.clock.now() - timedelta(days=10))
     await books.sync()
     purging, answering = books.purge(usage=5), answer(books, job_id=job, payment_session_id="found")
@@ -402,7 +412,7 @@ async def test_an_operator_s_id_for_a_payment_whose_job_is_being_purged(
     """The answer locks the payment's attempt before it looks (D54), as the purge does before it deletes, so
     the two take turns without the lock too. Answered first, the id goes with the job, and its charge is a
     purged job's. Purged first, the payment is not there any more."""
-    job = await before_ids(books)
+    job = await unnamed(books)
     books.days(40)
     books.ledger.charge("u1", "m", "found", "1", books.clock.now())
     await books.sync()
@@ -433,8 +443,8 @@ async def test_a_write_off_over_an_allocation_while_a_purge_takes_its_jobs(
     the lock it lists them before the purge or after it. Without it, it lists a payment the purge then takes,
     and fails with ``NotFound`` on it: nothing is written, and the books lose nothing."""
     began = books.clock.now()
-    await before_ids(books, "old-1")
-    await before_ids(books, "old-2")
+    await books.job("waits-1")
+    await books.job("waits-2")
     books.days(40)
     purging = books.purge(jobs=30)
     writing_off = answer(

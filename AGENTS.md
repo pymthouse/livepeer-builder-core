@@ -7,21 +7,25 @@ This file is a **map**, not a manual. Read the linked documents when a task touc
 `livepeer-builder` is the shared, noncommercial **builder engine** for Livepeer. Applications either
 import it (in-process) or run it as a REST service. It does discovery, paid job execution, access
 control and network-cost reporting. Retail pricing, customers and billing stay in each enterprise
-application. Delivery track: Cloud SPE Build Track, milestone **M4** (M3 closed 9 November 2026; M2 closed 19 October).
+application. Delivery track: Cloud SPE Build Track, milestone **M5** (M4 closed 20 December 2026).
+
+**If you were asked to use, install or operate the engine, and not to change this code,** read
+[docs/guides/for-agents.md](docs/guides/for-agents.md) instead.
 
 ## Start here
 
 | You need | Read |
 | --- | --- |
 | The layers, and what may import what | [ARCHITECTURE.md](ARCHITECTURE.md) |
-| Component, sequence, state and ER diagrams | [docs/design-docs/architecture-diagrams.md](docs/design-docs/architecture-diagrams.md) |
+| Component, topology, sequence and state diagrams | [docs/design-docs/architecture-diagrams.md](docs/design-docs/architecture-diagrams.md) |
+| The data model and every table | [docs/generated/db-schema.md](docs/generated/db-schema.md) |
 | How an enterprise replaces the defaults (interfaces, class diagrams) | [docs/design-docs/extending-the-engine.md](docs/design-docs/extending-the-engine.md) |
-| How to embed the engine in a Python backend | [docs/guides/embedded-mode.md](docs/guides/embedded-mode.md) |
+| How people install, use and operate the engine | [docs/guides/index.md](docs/guides/index.md) |
 | What we are building and why (scope, boundary) | [docs/product-specs/build-track-baseline.md](docs/product-specs/build-track-baseline.md) |
 | Milestones, tickets, and the checks behind each milestone | [docs/product-specs/milestones.md](docs/product-specs/milestones.md), [m2-traceability.md](docs/product-specs/m2-traceability.md), [m3-traceability.md](docs/product-specs/m3-traceability.md), [m4-traceability.md](docs/product-specs/m4-traceability.md) |
 | The rules every change follows | [docs/design-docs/core-beliefs.md](docs/design-docs/core-beliefs.md) |
 | What a public contract promises | [docs/contracts/index.md](docs/contracts/index.md) |
-| Why something was decided | [docs/design-docs/m2-decisions.md](docs/design-docs/m2-decisions.md), [m3-decisions.md](docs/design-docs/m3-decisions.md), [m4-decisions.md](docs/design-docs/m4-decisions.md) |
+| Why something was decided | [docs/design-docs/m2-decisions.md](docs/design-docs/m2-decisions.md), [m3-decisions.md](docs/design-docs/m3-decisions.md), [m4-decisions.md](docs/design-docs/m4-decisions.md), [m5-decisions.md](docs/design-docs/m5-decisions.md) |
 | What to work on, and its acceptance | [docs/exec-plans/active/](docs/exec-plans/active/) and [docs/PLANS.md](docs/PLANS.md) |
 | Known gaps and shortcuts | [docs/exec-plans/tech-debt-tracker.md](docs/exec-plans/tech-debt-tracker.md) |
 | Upstream repos, pins, wire formats, glossary | [docs/references/index.md](docs/references/index.md) |
@@ -91,6 +95,7 @@ deploy/clearinghouse/, deploy/enterprise/   a payment clearinghouse and an enter
 
 ## Escalate to a human when
 
-- a change would alter an accepted decision in `docs/design-docs/m2-decisions.md`, `m3-decisions.md` or `m4-decisions.md`;
+- a change would alter an accepted decision in `docs/design-docs/m2-decisions.md`, `m3-decisions.md`,
+  `m4-decisions.md` or `m5-decisions.md`;
 - an upstream repository (SDK, node, Batteries) needs a change;
 - money could move: allotment, top-ups, revocation semantics.

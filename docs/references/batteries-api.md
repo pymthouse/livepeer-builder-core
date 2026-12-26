@@ -1,10 +1,10 @@
 # Batteries API (as used by the engine)
 
-Baseline `3ce0471`, v0.0.3 and three commits that change no `internal/` file (`internal/app/management.go` is unchanged since `ca09e47`).
+Baseline `c2a5aaab`, the v0.0.4 release. The range from the previous pin (`3ce0471`) changes no route: `internal/app/management.go` is unchanged since `ca09e47`, and the only `internal/` change is a nil-payload guard in `internal/store/ingest.go`.
 Authoritative source: the Batteries `README.md` and `internal/app/management.go`.
 
 - **Auth:** `Livepeer-Clearinghouse-Token: <management secret>`. A permission covers **every**
-  resource of its type. There is no per-grant scoping (that is the [Mode B](../contracts/payments.md#mode-b) gap),
+  resource of its type. There is no per-grant scoping (which is why a hosted operator hands no management credential out: D82),
   so the engine keeps one tenant from another itself ([tenants](../contracts/payments.md#tenants)).
 - **A tenant's id is a grant's id (D83, #165).** Every `grant_id` and grant `{id}` below is the
   engine's `tenant_id`.
