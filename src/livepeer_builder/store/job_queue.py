@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from livepeer_builder.contracts import ActorContext, Attempt, Failure, Job, JobRequest, JobState, ResultRef
 from livepeer_builder.errors import NoCapacity
-from livepeer_builder.store import events
+from livepeer_builder.store import events, usage_events
 from livepeer_builder.store import schema as t
 from livepeer_builder.store.payment_log import close_payments, lock_attempts
 from livepeer_builder.store.rows import chunks, load_jobs
@@ -110,8 +110,9 @@ async def end_running(
 ) -> bool:
     """``running`` to an ended state, and the stored request deleted. ``False`` when it was not running,
     or not under ``claim`` when one is named. With it goes what its ``attempts`` paid
-    (``store/payment_log.py``): if they cannot be written, the job has not ended. The caller
-    writes the job's event, after its own last write."""
+    (``store/payment_log.py``): if they cannot be written, the job has not ended. A job that ends
+    ``succeeded`` owes its ``delivered`` event, in the same transaction (``store/usage_events.py``).
+    The caller writes the job's event, after its own last write."""
     await lock_attempts(conn, job_id)
     which = t.jobs.c.id == str(job_id)
     if claim is not None:
@@ -119,6 +120,8 @@ async def end_running(
     if not await _end(conn, which, RUNNING, state, failure, result, completed_at):
         return False
     await close_payments(conn, attempts)
+    if state == "succeeded":
+        await usage_events.owe_delivered(conn, job_id, completed_at)
     return True
 
 

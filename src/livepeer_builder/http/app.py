@@ -1,6 +1,7 @@
 """REST adapter (the ``[server]`` extra): the app, and what both halves of the engine share in it.
 
-The routes are two sets (D84): the work half's (``http/work.py``) and the clearinghouse half's, under
+The routes are two sets (D84): the work half's (``http/work.py``, with ``http/own_allocations.py``, the
+work role's allotment of its own tenant's actors, T41) and the clearinghouse half's, under
 ``/v1/clearinghouse`` (``http/clearinghouse.py``). Each is one function that adds its routes to an app,
 by itself or with the other. ``shared_app`` builds the app both need: the engine's lifecycle, the error
 answers, the request limit and the health routes. ``create_app`` adds the routes one listener serves,
@@ -11,8 +12,9 @@ The sets register their routes on the app itself, as ``create_app`` always did, 
 ``include_router``: every route stays an ``APIRoute`` in ``app.routes``, which the structure tests read
 (tests/structure/test_route_params.py).
 
-The generated schema is committed at docs/generated/openapi.json, with the ``clearinghouse`` role's at
-docs/generated/openapi-clearinghouse.json, and both are checked for drift in CI.
+The generated schema is committed at docs/generated/openapi.json, with the ``work`` role's at
+docs/generated/openapi-work.json and the ``clearinghouse`` role's at
+docs/generated/openapi-clearinghouse.json, and all three are checked for drift in CI.
 """
 
 import logging
@@ -129,7 +131,7 @@ def _install_error_handlers(app: FastAPI, engine: WorkApi | ClearinghouseApi) ->
     """Every engine error is answered as its problem (``problems.describe``), the MCP adapter's too."""
     install_unprocessable_handler(app)
 
-    def answer(_: Request, exc: Exception) -> Response:
+    def answer(request: Request, exc: Exception) -> Response:
         problem = describe(exc) if isinstance(exc, EngineError) else None
         if problem is None:  # registered for EngineError only; kept for the type checker
             raise exc
@@ -148,9 +150,12 @@ def _install_error_handlers(app: FastAPI, engine: WorkApi | ClearinghouseApi) ->
                 "an engine error reached a route",
                 extra={"event": "http.engine_error", "error_type": type(exc).__name__, "error": str(exc)},
             )
-        return JSONResponse(
-            problem.body, problem.status, headers=headers or None, media_type=PROBLEM_CONTENT_TYPE
-        )
+        body = problem.body
+        if request.url.path in ("/v1/chat/completions", "/v1/completions") or (
+            request.url.path.startswith("/v1/actors/") and request.url.path.endswith("/allocation")
+        ):
+            body["error"] = problem.detail
+        return JSONResponse(body, problem.status, headers=headers or None, media_type=PROBLEM_CONTENT_TYPE)
 
     app.add_exception_handler(EngineError, answer)
 

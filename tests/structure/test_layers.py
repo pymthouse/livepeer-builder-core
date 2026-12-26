@@ -55,21 +55,26 @@ ALLOWED: dict[str, set[str]] = {
 
 # third-party package -> the only modules (path prefixes under src/livepeer_builder) that may import it
 CONFINED: dict[str, tuple[str, ...]] = {
-    # adapters/signer_failures.py is runner_call's reading of the SDK's signer errors (D58), and
-    # adapters/payment_events.py turns them into the engine's
+    # adapters/signer_failures.py is runner_call's reading of the SDK's signer errors (D58),
+    # adapters/token_funding.py is runner_call's token payment, which posts a body the SDK cannot (D94),
+    # and adapters/token_job.py refuses, with the SDK's PaymentError, a payment past the job's limits
     "livepeer_gateway": (
         "adapters/sdk.py",
         "adapters/runner_call.py",
         "adapters/payment_events.py",
         "adapters/signer_failures.py",
         "adapters/signer_state.py",
+        "adapters/token_funding.py",
+        "adapters/token_job.py",
     ),
-    # adapters/reservation.py is the engine's reserve and stop of a persistent runner (ISS-27);
-    # adapters/payment_events.py is runner_call's account of a call's network failures
+    # adapters/reservation.py is the engine's reserve and stop of a persistent runner (ISS-27)
     "aiohttp": (
         "adapters/runner_call.py",
         "adapters/payment_events.py",
         "adapters/signer_failures.py",
+        "adapters/token_funding.py",
+        "adapters/token_job.py",
+        "adapters/token_reply.py",
         "adapters/reservation.py",
         "adapters/session_keepalive.py",  # a session's keepalive through its proxy (ISS-27)
     ),
@@ -85,6 +90,7 @@ CONFINED: dict[str, tuple[str, ...]] = {
         "adapters/sdk.py",
         "adapters/clearinghouse_wire.py",
         "adapters/payment_probes.py",  # `lpb payments check`: GET requests only
+        "adapters/usage_sink.py",  # job events to a CloudEvents sink (LPB_USAGE_EVENTS_URL)
     ),
     "jwt": ("adapters/jwt.py",),
     "cryptography": ("adapters/secrets.py",),

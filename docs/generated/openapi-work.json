@@ -1,0 +1,5380 @@
+{
+  "components": {
+    "schemas": {
+      "AccessKey": {
+        "additionalProperties": false,
+        "description": "An engine-issued key, as inspected. The token itself is never stored or returned again.",
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "key_id": {
+            "title": "Key Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "actor",
+              "clearinghouse_admin",
+              "tenant_admin",
+              "auditor",
+              "service"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Permissions",
+            "type": "array"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key_id",
+          "kind",
+          "actor_id",
+          "tenant_id",
+          "permissions",
+          "label",
+          "created_at",
+          "revoked_at"
+        ],
+        "title": "AccessKey",
+        "type": "object"
+      },
+      "ActorAllocation": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "allocation_id": {
+            "title": "Allocation Id",
+            "type": "string"
+          },
+          "api_key_id": {
+            "title": "Api Key Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "credential_custody": {
+            "default": "secret_store",
+            "enum": [
+              "secret_store",
+              "work_engine"
+            ],
+            "title": "Credential Custody",
+            "type": "string"
+          },
+          "currency": {
+            "enum": [
+              "USD",
+              "ETH"
+            ],
+            "title": "Currency",
+            "type": "string"
+          },
+          "grant_id": {
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Label",
+            "type": "string"
+          },
+          "secret_ref": {
+            "$ref": "#/components/schemas/SecretRef"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "paused",
+              "exhausted",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "actor_id",
+          "grant_id",
+          "allocation_id",
+          "api_key_id",
+          "secret_ref",
+          "currency",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ActorAllocation",
+        "type": "object"
+      },
+      "AllocationRead": {
+        "additionalProperties": false,
+        "description": "The answer to reading one actor's allocation (#168): the allocation's record, and its amounts as\nthe payment provider reports them now. ``allowance`` is what the allowance read answers for the\nsame actor, by the same read of the provider: what was allotted (``granted``), what is spent, what\nis available, and the provider's status. An enterprise's engine reads an actor's allowance here.\n\n``allowance`` is ``None`` when the provider could not be read: unknown, never zero. The record is\nthe engine's own and is answered either way.",
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "allocation_id": {
+            "title": "Allocation Id",
+            "type": "string"
+          },
+          "allowance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Allowance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "api_key_id": {
+            "title": "Api Key Id",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "credential_custody": {
+            "default": "secret_store",
+            "enum": [
+              "secret_store",
+              "work_engine"
+            ],
+            "title": "Credential Custody",
+            "type": "string"
+          },
+          "currency": {
+            "enum": [
+              "USD",
+              "ETH"
+            ],
+            "title": "Currency",
+            "type": "string"
+          },
+          "grant_id": {
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Label",
+            "type": "string"
+          },
+          "secret_ref": {
+            "$ref": "#/components/schemas/SecretRef"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "paused",
+              "exhausted",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "actor_id",
+          "grant_id",
+          "allocation_id",
+          "api_key_id",
+          "secret_ref",
+          "currency",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "AllocationRead",
+        "type": "object"
+      },
+      "AllotBody": {
+        "additionalProperties": false,
+        "properties": {
+          "amount": {
+            "$ref": "#/components/schemas/Money-Input"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Label",
+            "type": "string"
+          },
+          "operation_ref": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operation Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "operation_ref"
+        ],
+        "title": "AllotBody",
+        "type": "object"
+      },
+      "Allowance": {
+        "additionalProperties": false,
+        "description": "The allocation as the provider reports it. A cap that can overshoot: funds are not reserved.",
+        "properties": {
+          "allocation_id": {
+            "title": "Allocation Id",
+            "type": "string"
+          },
+          "available": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "granted": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "spent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "allocation_id",
+          "status",
+          "granted",
+          "spent",
+          "available"
+        ],
+        "title": "Allowance",
+        "type": "object"
+      },
+      "Attempt": {
+        "additionalProperties": false,
+        "description": "One runner call. Written as ``in_flight`` before the call, updated after it.",
+        "properties": {
+          "allocation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allocation Id"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "orchestrator_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orchestrator Url"
+          },
+          "outcome": {
+            "enum": [
+              "in_flight",
+              "succeeded",
+              "refused",
+              "unreachable",
+              "not_connected",
+              "payment_refused",
+              "payment",
+              "timeout",
+              "http",
+              "abandoned",
+              "payment_unknown"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "payment_sent": {
+            "title": "Payment Sent",
+            "type": "boolean"
+          },
+          "runner_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runner Url"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SignedSession"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Code"
+          },
+          "timings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CallTimings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "job_id",
+          "number",
+          "runner_url",
+          "orchestrator_url",
+          "allocation_id",
+          "sessions",
+          "payment_sent",
+          "outcome",
+          "status_code",
+          "started_at",
+          "ended_at"
+        ],
+        "title": "Attempt",
+        "type": "object"
+      },
+      "AttemptCost": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt_number": {
+            "title": "Attempt Number",
+            "type": "integer"
+          },
+          "cost_class": {
+            "enum": [
+              "delivered",
+              "failed_after_payment",
+              "uncertain",
+              "pending"
+            ],
+            "title": "Cost Class",
+            "type": "string"
+          },
+          "fees": {
+            "$ref": "#/components/schemas/Fees"
+          }
+        },
+        "required": [
+          "attempt_number",
+          "cost_class",
+          "fees"
+        ],
+        "title": "AttemptCost",
+        "type": "object"
+      },
+      "CallTimings": {
+        "additionalProperties": false,
+        "description": "Where one runner call's time went before the runner answered, in milliseconds (#89). A step the\ncall never reached is ``None``, and each step adds up its repeats.",
+        "properties": {
+          "challenge_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Challenge Ms"
+          },
+          "response_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Response Ms"
+          },
+          "signing_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Signing Ms"
+          }
+        },
+        "title": "CallTimings",
+        "type": "object"
+      },
+      "CostSummary": {
+        "additionalProperties": false,
+        "description": "The costs of the jobs created in ``[start, end)``, in the caller's scope. ``by_app`` attributes\nthe same attempt fees to each job's runner app, kept by class as in ``by_class`` (D60), so a final fee\nand a ``pending`` one that can still grow are never one figure. For every class, the apps add up to\nits ``by_class`` total. An app appears once one of its jobs has a costed attempt, with only the classes\nits attempts have.",
+        "properties": {
+          "by_app": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "$ref": "#/components/schemas/Fees"
+              },
+              "propertyNames": {
+                "enum": [
+                  "delivered",
+                  "failed_after_payment",
+                  "uncertain",
+                  "pending"
+                ]
+              },
+              "type": "object"
+            },
+            "title": "By App",
+            "type": "object"
+          },
+          "by_class": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Fees"
+            },
+            "propertyNames": {
+              "enum": [
+                "delivered",
+                "failed_after_payment",
+                "uncertain",
+                "pending"
+              ]
+            },
+            "title": "By Class",
+            "type": "object"
+          },
+          "end": {
+            "format": "date-time",
+            "title": "End",
+            "type": "string"
+          },
+          "jobs_pending": {
+            "title": "Jobs Pending",
+            "type": "integer"
+          },
+          "jobs_with_cost": {
+            "title": "Jobs With Cost",
+            "type": "integer"
+          },
+          "start": {
+            "format": "date-time",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "by_class",
+          "jobs_with_cost",
+          "jobs_pending"
+        ],
+        "title": "CostSummary",
+        "type": "object"
+      },
+      "EngineEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "occurred_at": {
+            "format": "date-time",
+            "title": "Occurred At",
+            "type": "string"
+          },
+          "operation_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Ref"
+          },
+          "payload": {
+            "additionalProperties": true,
+            "title": "Payload",
+            "type": "object"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "type": {
+            "enum": [
+              "job.created",
+              "job.finished",
+              "usage.reported",
+              "cost.observed",
+              "cost.corrected"
+            ],
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sequence",
+          "id",
+          "type",
+          "schema_version",
+          "occurred_at",
+          "tenant_id",
+          "actor_id",
+          "job_id",
+          "operation_ref",
+          "payload"
+        ],
+        "title": "EngineEvent",
+        "type": "object"
+      },
+      "EngineHealth": {
+        "additionalProperties": false,
+        "properties": {
+          "cost_sync_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Sync At"
+          },
+          "cost_sync_error": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unavailable",
+                  "invalid_answer",
+                  "store_error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Sync Error"
+          },
+          "cost_sync_set_aside": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Sync Set Aside"
+          },
+          "costs_pending_too_long": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Costs Pending Too Long"
+          },
+          "discovery_error": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unavailable",
+                  "invalid_answer"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discovery Error"
+          },
+          "discovery_fresh": {
+            "title": "Discovery Fresh",
+            "type": "boolean"
+          },
+          "discovery_observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discovery Observed At"
+          },
+          "oldest_pending_cost_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Pending Cost S"
+          },
+          "oldest_queued_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Oldest Queued S"
+          },
+          "payments_without_id": {
+            "default": 0,
+            "title": "Payments Without Id",
+            "type": "integer"
+          },
+          "queued_jobs": {
+            "default": 0,
+            "title": "Queued Jobs",
+            "type": "integer"
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "role": {
+            "default": "both",
+            "enum": [
+              "both",
+              "work",
+              "clearinghouse"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "running_jobs": {
+            "title": "Running Jobs",
+            "type": "integer"
+          },
+          "usage_events_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Events At"
+          },
+          "usage_events_error": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unavailable",
+                  "refused",
+                  "store_error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Events Error"
+          },
+          "usage_events_parked": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Usage Events Parked"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ready",
+          "discovery_fresh",
+          "discovery_observed_at",
+          "discovery_error",
+          "cost_sync_at",
+          "cost_sync_error",
+          "running_jobs",
+          "version"
+        ],
+        "title": "EngineHealth",
+        "type": "object"
+      },
+      "EventPage": {
+        "additionalProperties": false,
+        "properties": {
+          "epoch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Epoch"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/EngineEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "next_cursor": {
+            "title": "Next Cursor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "events",
+          "next_cursor"
+        ],
+        "title": "EventPage",
+        "type": "object"
+      },
+      "Failure": {
+        "additionalProperties": false,
+        "properties": {
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Body"
+          },
+          "kind": {
+            "enum": [
+              "no_offering",
+              "no_capacity",
+              "not_provisioned",
+              "refused",
+              "unreachable",
+              "payment",
+              "payment_unknown",
+              "timeout",
+              "runner_rejected",
+              "runner_error",
+              "interrupted",
+              "abandoned",
+              "result_not_stored"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "payment_sent": {
+            "default": false,
+            "title": "Payment Sent",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "not_authorized",
+                  "allowance_exhausted",
+                  "signer_unavailable",
+                  "signer_unknown",
+                  "cancelled",
+                  "restart",
+                  "final_save_failed",
+                  "queue_expired",
+                  "not_connected",
+                  "released"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Code"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ],
+        "title": "Failure",
+        "type": "object"
+      },
+      "Fees": {
+        "additionalProperties": false,
+        "properties": {
+          "fee_eth": {
+            "default": "0",
+            "title": "Fee Eth",
+            "type": "string"
+          },
+          "fee_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "0",
+            "title": "Fee Usd"
+          },
+          "row_count": {
+            "default": 0,
+            "title": "Row Count",
+            "type": "integer"
+          }
+        },
+        "title": "Fees",
+        "type": "object"
+      },
+      "IssueKeyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "actor",
+            "enum": [
+              "actor",
+              "clearinghouse_admin",
+              "tenant_admin",
+              "auditor",
+              "service"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "default": "",
+            "maxLength": 200,
+            "title": "Label",
+            "type": "string"
+          },
+          "operation_ref": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operation Ref",
+            "type": "string"
+          },
+          "permissions": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permissions"
+          },
+          "tenant_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_id",
+          "tenant_id",
+          "operation_ref"
+        ],
+        "title": "IssueKeyBody",
+        "type": "object"
+      },
+      "IssuedKey": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/AccessKey"
+          },
+          "replayed": {
+            "default": false,
+            "title": "Replayed",
+            "type": "boolean"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
+          }
+        },
+        "required": [
+          "key",
+          "token"
+        ],
+        "title": "IssuedKey",
+        "type": "object"
+      },
+      "Job": {
+        "additionalProperties": false,
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/Attempt"
+            },
+            "title": "Attempts",
+            "type": "array"
+          },
+          "attributes": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Attributes",
+            "type": "object"
+          },
+          "capability": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capability"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "enum": [
+                  "validation",
+                  "access",
+                  "capacity",
+                  "execution",
+                  "payment",
+                  "reporting"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the failure is about (ISS-28): ``None`` for a job that has not failed.",
+            "readOnly": true,
+            "title": "Category"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Failure"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "immediate",
+              "async",
+              "session"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "operation_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Ref"
+          },
+          "recovery": {
+            "anyOf": [
+              {
+                "enum": [
+                  "retry",
+                  "resume",
+                  "check",
+                  "fix_request",
+                  "admin",
+                  "final"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What is safe next (ISS-28): ``resume`` for a queued job; ``None`` for one running or succeeded.",
+            "readOnly": true,
+            "title": "Recovery"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResultRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "state": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "uncertain"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MeasuredUsage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "actor_id",
+          "tenant_id",
+          "operation_ref",
+          "mode",
+          "app",
+          "capability",
+          "model",
+          "state",
+          "attempts",
+          "failure",
+          "result",
+          "usage",
+          "created_at",
+          "completed_at",
+          "category",
+          "recovery"
+        ],
+        "title": "Job",
+        "type": "object"
+      },
+      "JobCost": {
+        "additionalProperties": false,
+        "description": "``fees`` is everything the job's attempts cost the allocation. ``billable`` is the part an\nenterprise bills its user for: the ``delivered`` attempts only, so a job that failed, or the\nattempts a job failed over from, are never billable (D52). Both are final once ``status`` is\n``observed`` or ``corrected``.",
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/AttemptCost"
+            },
+            "title": "Attempts",
+            "type": "array"
+          },
+          "billable": {
+            "$ref": "#/components/schemas/Fees"
+          },
+          "fees": {
+            "$ref": "#/components/schemas/Fees"
+          },
+          "first_observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "First Observed At"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "none",
+              "pending",
+              "observed",
+              "corrected"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "fees",
+          "attempts",
+          "first_observed_at",
+          "updated_at"
+        ],
+        "title": "JobCost",
+        "type": "object"
+      },
+      "JobRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "App",
+            "type": "string"
+          },
+          "capability": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capability"
+          },
+          "content_type": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content Type"
+          },
+          "first_byte_timeout_s": {
+            "default": 60.0,
+            "exclusiveMinimum": 0.0,
+            "maximum": 3600.0,
+            "title": "First Byte Timeout S",
+            "type": "number"
+          },
+          "headers": {
+            "default": [],
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Headers",
+            "type": "array"
+          },
+          "idle_timeout_s": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 3600.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 60.0,
+            "title": "Idle Timeout S"
+          },
+          "max_attempts": {
+            "default": 3,
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Max Attempts",
+            "type": "integer"
+          },
+          "method": {
+            "default": "POST",
+            "enum": [
+              "GET",
+              "POST",
+              "PUT",
+              "PATCH",
+              "DELETE"
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "mode": {
+            "default": "immediate",
+            "enum": [
+              "immediate",
+              "async",
+              "session"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "operation_ref": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Ref"
+          },
+          "path": {
+            "default": "",
+            "title": "Path",
+            "type": "string"
+          },
+          "payload": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payload"
+          },
+          "raw_body": {
+            "anyOf": [
+              {
+                "contentEncoding": "base64",
+                "contentMediaType": "application/octet-stream",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "maxLength": 11184812,
+            "title": "Raw Body"
+          },
+          "return_http_errors": {
+            "default": false,
+            "title": "Return Http Errors",
+            "type": "boolean"
+          },
+          "timeout_s": {
+            "default": 300.0,
+            "exclusiveMinimum": 0.0,
+            "maximum": 3600.0,
+            "title": "Timeout S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "title": "JobRequest",
+        "type": "object"
+      },
+      "Me": {
+        "additionalProperties": false,
+        "description": "Who is asking (ISS-29, D72 point 4; ``GET /v1/me``): the actor a credential stands for, its tenant,\nthe kind of credential and what it may do. Never the credential itself.",
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "actor",
+              "clearinghouse_admin",
+              "tenant_admin",
+              "auditor",
+              "service"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "permissions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Permissions",
+            "type": "array"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor_id",
+          "tenant_id",
+          "kind",
+          "permissions"
+        ],
+        "title": "Me",
+        "type": "object"
+      },
+      "MeasuredUsage": {
+        "additionalProperties": false,
+        "description": "Work done, in units the capability defines. Retains its source and is never equated with cost.\n\n``metered_wei`` is what the orchestrator debited for a token stream. It is not the network cost:\nthat stays the signed ticket value from the payment session log. The difference is unspent credit\n(``payments.unspent_credit``), and a missing meter figure is never stored as zero.",
+        "properties": {
+          "metered_wei": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metered Wei"
+          },
+          "quantities": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Quantities",
+            "type": "object"
+          },
+          "reported_at": {
+            "format": "date-time",
+            "title": "Reported At",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "app_reported",
+              "engine_meter"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quantities",
+          "source",
+          "reported_at"
+        ],
+        "title": "MeasuredUsage",
+        "type": "object"
+      },
+      "Money-Input": {
+        "additionalProperties": false,
+        "description": "An exact amount in one currency. Serialized as a decimal string, never a float.",
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Amount"
+          },
+          "currency": {
+            "enum": [
+              "USD",
+              "ETH"
+            ],
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "currency"
+        ],
+        "title": "Money",
+        "type": "object"
+      },
+      "Money-Output": {
+        "additionalProperties": false,
+        "description": "An exact amount in one currency. Serialized as a decimal string, never a float.",
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "currency": {
+            "enum": [
+              "USD",
+              "ETH"
+            ],
+            "title": "Currency",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "currency"
+        ],
+        "title": "Money",
+        "type": "object"
+      },
+      "ObservedRate": {
+        "additionalProperties": false,
+        "description": "A rate as the catalog serves it: when it was last known, and whose clock says so.",
+        "properties": {
+          "amount": {
+            "title": "Amount",
+            "type": "string"
+          },
+          "components": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Components"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "observed_by": {
+            "enum": [
+              "orchestrator",
+              "engine"
+            ],
+            "title": "Observed By",
+            "type": "string"
+          },
+          "price_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Usd"
+          },
+          "source": {
+            "const": "orchestrator",
+            "default": "orchestrator",
+            "title": "Source",
+            "type": "string"
+          },
+          "unit": {
+            "title": "Unit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "amount",
+          "currency",
+          "unit",
+          "observed_at",
+          "observed_by"
+        ],
+        "title": "ObservedRate",
+        "type": "object"
+      },
+      "Offering": {
+        "additionalProperties": false,
+        "description": "One runner app in one (currency, unit), as a builder sees it. An app's runners with no rate are one\nmore offering with no range: they still serve jobs, so the catalog lists them.",
+        "properties": {
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "modes": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Modes",
+            "type": "array"
+          },
+          "observed_at": {
+            "format": "date-time",
+            "title": "Observed At",
+            "type": "string"
+          },
+          "rate_high": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservedRate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rate_low": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ObservedRate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rate_status": {
+            "enum": [
+              "available",
+              "missing"
+            ],
+            "title": "Rate Status",
+            "type": "string"
+          },
+          "ready_count": {
+            "title": "Ready Count",
+            "type": "integer"
+          },
+          "runner_count": {
+            "title": "Runner Count",
+            "type": "integer"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "app",
+          "modes",
+          "rate_low",
+          "rate_high",
+          "rate_status",
+          "stale",
+          "runner_count",
+          "ready_count",
+          "observed_at"
+        ],
+        "title": "Offering",
+        "type": "object"
+      },
+      "PendingTooLong": {
+        "additionalProperties": false,
+        "description": "An ended job whose cost is still ``pending`` past the threshold (ISS-28, Q4). Its state and its cost\nclass do not change; the usage it waits for may still come.",
+        "properties": {
+          "category": {
+            "const": "reporting",
+            "default": "reporting",
+            "title": "Category",
+            "type": "string"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "title": "Ended At",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "recovery": {
+            "const": "admin",
+            "default": "admin",
+            "title": "Recovery",
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "ended_at"
+        ],
+        "title": "PendingTooLong",
+        "type": "object"
+      },
+      "PriceInfo": {
+        "additionalProperties": false,
+        "description": "``price_info`` as advertised. ``price`` and ``price_usd`` are exact decimals, all four fields optional.\n\nA JSON number ``Decimal`` cannot hold is absent here. The runner is still kept, and ``payable_rate``\nreports that the price cannot be paid.",
+        "properties": {
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          },
+          "price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price"
+          },
+          "price_usd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Price Usd"
+          },
+          "prices": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prices"
+          },
+          "prices_usd": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prices Usd"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
+          }
+        },
+        "title": "PriceInfo",
+        "type": "object"
+      },
+      "ProblemBody": {
+        "additionalProperties": true,
+        "description": "An error answer, sent as ``application/problem+json``. ``code`` is what a client branches on: a\nstable, open set. A problem has more members by code (``job``, ``kind``, ``reason``, ``operation``,\n``actor``, ``milestone``, ``ticket``, ``limit_bytes``), so a client tolerates a member it does not\nknow. ``errors`` lists the fields a 422 refused, as FastAPI reports them.",
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "enum": [
+                  "validation",
+                  "access",
+                  "capacity",
+                  "execution",
+                  "payment",
+                  "reporting"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "errors": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Errors"
+          },
+          "recovery": {
+            "anyOf": [
+              {
+                "enum": [
+                  "retry",
+                  "resume",
+                  "check",
+                  "fix_request",
+                  "admin",
+                  "final"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery"
+          },
+          "status": {
+            "title": "Status",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "code"
+        ],
+        "title": "ProblemBody",
+        "type": "object"
+      },
+      "Reconciliation": {
+        "additionalProperties": false,
+        "description": "Batteries spent = delivered + failed_after_payment + uncertain + pending + unattributed + purged (per\nallocation).",
+        "properties": {
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "allocation_id": {
+            "title": "Allocation Id",
+            "type": "string"
+          },
+          "balanced": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Balanced"
+          },
+          "by_class": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Fees"
+            },
+            "propertyNames": {
+              "enum": [
+                "delivered",
+                "failed_after_payment",
+                "uncertain",
+                "pending"
+              ]
+            },
+            "title": "By Class",
+            "type": "object"
+          },
+          "other_allocations": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Other Allocations",
+            "type": "array"
+          },
+          "pending_too_long": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PendingTooLong"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Too Long"
+          },
+          "pending_too_long_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pending Too Long Count"
+          },
+          "provider_spent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Money-Output"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "purged": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Fees"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          },
+          "unattributed": {
+            "$ref": "#/components/schemas/Fees"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "actor_id",
+          "allocation_id",
+          "provider_spent",
+          "by_class",
+          "unattributed",
+          "balanced"
+        ],
+        "title": "Reconciliation",
+        "type": "object"
+      },
+      "ResultRef": {
+        "additionalProperties": false,
+        "description": "Where a result lives, and its shape. An immediate result is ``inline``: returned once and not\nretained. An async job's is ``stored`` (ISS-26): the engine keeps the bytes until ``expires_at`` and\nserves them at ``location``. A stored reference with no location names a result the engine could\nnot keep (the job failed ``result_not_stored``): its size and hash are all that is left.",
+        "properties": {
+          "content_type": {
+            "title": "Content Type",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "title": "Size Bytes",
+            "type": "integer"
+          },
+          "storage": {
+            "enum": [
+              "inline",
+              "stored"
+            ],
+            "title": "Storage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "storage",
+          "content_type",
+          "size_bytes",
+          "sha256"
+        ],
+        "title": "ResultRef",
+        "type": "object"
+      },
+      "RotateKeyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "operation_ref": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Operation Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_ref"
+        ],
+        "title": "RotateKeyBody",
+        "type": "object"
+      },
+      "Runner": {
+        "additionalProperties": false,
+        "description": "One runner a discovery document advertises.\n\n``address`` becomes ``orchestrator_url`` only when its origin matches ``url``; otherwise payment and\nfailover follow the host the engine calls.",
+        "properties": {
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "capacity": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity"
+          },
+          "capacity_available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity Available"
+          },
+          "capacity_used": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Capacity Used"
+          },
+          "gpu": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunnerGPU"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "openapi_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Openapi Url"
+          },
+          "orchestrator_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Orchestrator Url"
+          },
+          "price_info": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PriceInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "url",
+          "app"
+        ],
+        "title": "Runner",
+        "type": "object"
+      },
+      "RunnerGPU": {
+        "additionalProperties": false,
+        "description": "The GPU a runner reports. The engine stores ``id``, ``name`` and ``vram_mb`` and ignores the rest.",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "vram_mb": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vram Mb"
+          }
+        },
+        "title": "RunnerGPU",
+        "type": "object"
+      },
+      "SecretRef": {
+        "additionalProperties": false,
+        "description": "A SecretStore handle, or an opaque receipt for a credential the work engine holds. Which one is the\nactor's ``credential_custody``, never the text of ``ref``.",
+        "properties": {
+          "ref": {
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref"
+        ],
+        "title": "SecretRef",
+        "type": "object"
+      },
+      "ServedTenant": {
+        "additionalProperties": false,
+        "description": "A tenant an engine in its ``work`` role serves at its payment clearinghouse (D95, proposed): its\nown (``LPB_CLEARINGHOUSE_TENANT_ID``, ``home``), or one whose tenant admin key its admin registered.\nThe key is in the engine's secret store and in no answer.",
+        "properties": {
+          "home": {
+            "title": "Home",
+            "type": "boolean"
+          },
+          "registered_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered At"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "tenant_id",
+          "home",
+          "registered_at"
+        ],
+        "title": "ServedTenant",
+        "type": "object"
+      },
+      "ServedTenantKeyBody": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "format": "password",
+            "maxLength": 16384,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "ServedTenantKeyBody",
+        "type": "object"
+      },
+      "Session": {
+        "additionalProperties": false,
+        "description": "A persistent runner session. The engine proxies all traffic; clients never see the app URL. Its\n``id`` is its job's: ``id == job_id``, from the session's open on.",
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "ending": {
+            "anyOf": [
+              {
+                "enum": [
+                  "closed",
+                  "idle",
+                  "max_duration",
+                  "released",
+                  "funding_stopped",
+                  "engine_stopped",
+                  "interrupted",
+                  "open_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ending"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "idle_timeout_s": {
+            "default": 30,
+            "title": "Idle Timeout S",
+            "type": "integer"
+          },
+          "job_id": {
+            "format": "uuid",
+            "title": "Job Id",
+            "type": "string"
+          },
+          "keepalive_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keepalive Path"
+          },
+          "max_duration_s": {
+            "default": 3600,
+            "title": "Max Duration S",
+            "type": "integer"
+          },
+          "opened_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opened At"
+          },
+          "proxy_path": {
+            "title": "Proxy Path",
+            "type": "string"
+          },
+          "relay": {
+            "default": "verbatim",
+            "enum": [
+              "verbatim",
+              "frames"
+            ],
+            "title": "Relay",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "opening",
+              "open",
+              "closed",
+              "failed"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "tenant_id": {
+            "title": "Tenant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "job_id",
+          "tenant_id",
+          "actor_id",
+          "app",
+          "state",
+          "proxy_path",
+          "created_at",
+          "opened_at",
+          "closed_at"
+        ],
+        "title": "Session",
+        "type": "object"
+      },
+      "SessionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "App",
+            "type": "string"
+          },
+          "idle_timeout_s": {
+            "default": 30,
+            "exclusiveMinimum": 0.0,
+            "title": "Idle Timeout S",
+            "type": "integer"
+          },
+          "keepalive_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keepalive Path"
+          },
+          "max_duration_s": {
+            "default": 3600,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Duration S",
+            "type": "integer"
+          },
+          "operation_ref": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Ref"
+          },
+          "relay": {
+            "default": "verbatim",
+            "enum": [
+              "verbatim",
+              "frames"
+            ],
+            "title": "Relay",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app"
+        ],
+        "title": "SessionRequest",
+        "type": "object"
+      },
+      "SignedSession": {
+        "additionalProperties": false,
+        "description": "One payment session of an attempt, stored before the signer is asked (D54).\n\n``manifest_id`` is the orchestrator's label from the 402 challenge. ``payment_session_id`` is the payment\nprovider's id of the session, from the signer's answer: every charge of the session carries it, and it is\nhow the job's charges are found (D88). ``match`` is ``matched`` once the id is known and ``unmatched``\nuntil then.\n\n``payment_state`` is ``unknown`` until the signer answers: it may have charged. A validated\nreply makes it ``paid``, which is final, and a refusal ``unpaid``, which has no charge.\n\n``answered`` and ``unanswered`` count its signings (``PaymentReport``), once its paying is over. ``None``\nis unknown and never 0: the engine stopped during the call, or the transport did not say.",
+        "properties": {
+          "answered": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Answered"
+          },
+          "manifest_id": {
+            "title": "Manifest Id",
+            "type": "string"
+          },
+          "match": {
+            "default": "unmatched",
+            "enum": [
+              "unmatched",
+              "matched"
+            ],
+            "title": "Match",
+            "type": "string"
+          },
+          "payment_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Payment Session Id"
+          },
+          "payment_state": {
+            "default": "paid",
+            "enum": [
+              "unknown",
+              "paid",
+              "unpaid"
+            ],
+            "title": "Payment State",
+            "type": "string"
+          },
+          "settled": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waited",
+                  "written_off"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settled"
+          },
+          "unanswered": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unanswered"
+          }
+        },
+        "required": [
+          "manifest_id"
+        ],
+        "title": "SignedSession",
+        "type": "object"
+      },
+      "SyncReport": {
+        "additionalProperties": false,
+        "properties": {
+          "jobs_updated": {
+            "default": 0,
+            "title": "Jobs Updated",
+            "type": "integer"
+          },
+          "pages": {
+            "title": "Pages",
+            "type": "integer"
+          },
+          "rows_new": {
+            "title": "Rows New",
+            "type": "integer"
+          },
+          "rows_seen": {
+            "title": "Rows Seen",
+            "type": "integer"
+          },
+          "rows_set_aside": {
+            "default": 0,
+            "title": "Rows Set Aside",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pages",
+          "rows_seen",
+          "rows_new"
+        ],
+        "title": "SyncReport",
+        "type": "object"
+      },
+      "UsageBody": {
+        "additionalProperties": false,
+        "properties": {
+          "quantities": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Quantities",
+            "type": "object"
+          }
+        },
+        "required": [
+          "quantities"
+        ],
+        "title": "UsageBody",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "HTTPBearer": {
+        "bearerFormat": "lpk",
+        "description": "An engine API key: `lpk_...`",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "livepeer-builder",
+    "version": "generated"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/readyz": {
+      "get": {
+        "operationId": "readyz_readyz_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EngineHealth"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EngineHealth"
+                }
+              }
+            },
+            "description": "The engine is not ready."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "summary": "Readyz"
+      }
+    },
+    "/v1/actors/{actor_id}/allocation": {
+      "get": {
+        "description": "The actor's allocation in this engine's tenant: its record here, and as `allowance` what the\nclearinghouse reports for it now (allotted, spent, available, status). `allowance` is `null`\nwhen the clearinghouse could not be read. No key is in it. Served by an engine in its `work`\nrole only, whose tenant it is (`LPB_CLEARINGHOUSE_TENANT_ID`).",
+        "operationId": "get_own_allocation_v1_actors__actor_id__allocation_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "actor_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Actor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllocationRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Own Allocation",
+        "tags": [
+          "work half"
+        ]
+      },
+      "post": {
+        "description": "Allot the actor of this engine's tenant from the tenant's grant at the clearinghouse. The key\nthe clearinghouse hands over is stored in this engine's secret store and is in no answer:\n`credential_custody` is `secret_store`. A zero amount gives the actor a key and no money. A repeat\nof `operation_ref` is answered as the first was (`Idempotent-Replayed: true`), and an actor already\nallotted under another reference is 409 `already_allotted`. Served by an engine in its `work`\nrole only, whose tenant it is (`LPB_CLEARINGHOUSE_TENANT_ID`).",
+        "operationId": "allot_own_actor_v1_actors__actor_id__allocation_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "actor_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Actor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AllotBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActorAllocation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Allot Own Actor",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/allowance": {
+      "get": {
+        "operationId": "allowance_v1_allowance_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "actor_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Allowance"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Allowance",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/costs/projections": {
+      "get": {
+        "description": "The newest jobs' costs first; a full page has a `Link: rel=\"next\"` header (ISS-29).",
+        "operationId": "cost_projections_v1_costs_projections_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 25,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The `cursor` of the page before's `Link: rel=\"next\"` header; opaque.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 3235,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `cursor` of the page before's `Link: rel=\"next\"` header; opaque.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JobCost"
+                  },
+                  "title": "Response Cost Projections V1 Costs Projections Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cost Projections",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/costs/reconciliation": {
+      "get": {
+        "operationId": "reconcile_v1_costs_reconciliation_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "allocation_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Allocation Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Reconciliation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reconcile",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/costs/summary": {
+      "get": {
+        "operationId": "cost_summary_v1_costs_summary_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Start"
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "End"
+            }
+          },
+          {
+            "in": "query",
+            "name": "actor_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Actor Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CostSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cost Summary",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/costs/sync": {
+      "post": {
+        "operationId": "sync_costs_v1_costs_sync_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Sync Costs",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/events": {
+      "get": {
+        "operationId": "events_v1_events_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "After",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "epoch",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Epoch"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Events",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/jobs": {
+      "get": {
+        "description": "Newest first. A full page has a `Link: rel=\"next\"` header whose `cursor` continues after its\nlast job (ISS-29). `before` (an ISO-8601 time with its offset) lists only jobs created before it.",
+        "operationId": "list_jobs_v1_jobs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "description": "The `cursor` of the page before's `Link: rel=\"next\"` header; opaque.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 3235,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `cursor` of the page before's `Link: rel=\"next\"` header; opaque.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Job"
+                  },
+                  "title": "Response List Jobs V1 Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Jobs",
+        "tags": [
+          "work half"
+        ]
+      },
+      "post": {
+        "operationId": "run_job_v1_jobs_post",
+        "parameters": [
+          {
+            "description": "stream the runner's response as it arrives",
+            "in": "query",
+            "name": "stream",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "stream the runner's response as it arrives",
+              "title": "Stream",
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JobRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "The runner's own status, content type and body. With `Accept: text/event-stream` or `?stream=true` the body is streamed as it arrives (docs/contracts/engine.md#streaming). For `mode=\"async\"`, the job a repeated `operation_ref` already named, with `Idempotent-Replayed: true`."
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "`mode=\"async\"`: the job, queued. `Location` and `Livepeer-Job-Id` name it; read it and its result back by id (docs/contracts/engine.md#async-jobs)."
+          },
+          "4XX": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "description": "The runner's body, with the runner's status and content type.",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "*/*": {
+                "schema": {
+                  "description": "The runner's body, with the runner's status and content type.",
+                  "format": "binary",
+                  "type": "string"
+                }
+              },
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Run Job",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/jobs/{job_id}": {
+      "get": {
+        "operationId": "get_job_v1_jobs__job_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Job",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/jobs/{job_id}/cancel": {
+      "post": {
+        "operationId": "cancel_job_v1_jobs__job_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Job",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/jobs/{job_id}/cost": {
+      "get": {
+        "operationId": "job_cost_v1_jobs__job_id__cost_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobCost"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Job Cost",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/jobs/{job_id}/result": {
+      "get": {
+        "operationId": "get_result_v1_jobs__job_id__result_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Result",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/jobs/{job_id}/usage": {
+      "post": {
+        "operationId": "report_usage_v1_jobs__job_id__usage_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsageBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Report Usage",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/keys": {
+      "get": {
+        "operationId": "list_keys_v1_keys_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Tenant Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AccessKey"
+                  },
+                  "title": "Response List Keys V1 Keys Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Keys",
+        "tags": [
+          "work half"
+        ]
+      },
+      "post": {
+        "operationId": "issue_key_v1_keys_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueKeyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Issue Key",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/keys/{key_id}": {
+      "get": {
+        "operationId": "get_key_v1_keys__key_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Key",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/keys/{key_id}/revoke": {
+      "post": {
+        "operationId": "revoke_key_v1_keys__key_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Key",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/keys/{key_id}/rotate": {
+      "post": {
+        "operationId": "rotate_access_key_v1_keys__key_id__rotate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Key Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateKeyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedKey"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Rotate Access Key",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/me": {
+      "get": {
+        "description": "Who is asking: the actor the credential stands for, its tenant, the kind of credential and what\nit may do (ISS-29). Any authenticated caller, of either half; never the credential itself.",
+        "operationId": "me_v1_me_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Me"
+      }
+    },
+    "/v1/offerings": {
+      "get": {
+        "operationId": "offerings_v1_offerings_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "app",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "App"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Offering"
+                  },
+                  "title": "Response Offerings V1 Offerings Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "summary": "Offerings",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/runners": {
+      "get": {
+        "operationId": "runners_v1_runners_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "app",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "App",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Runner"
+                  },
+                  "title": "Response Runners V1 Runners Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Runners",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/served-tenants": {
+      "get": {
+        "description": "The tenants this engine serves: its own (`home`, `LPB_CLEARINGHOUSE_TENANT_ID`), then each one\nregistered, with when. No key is in the answer.",
+        "operationId": "list_served_tenants_v1_served_tenants_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ServedTenant"
+                  },
+                  "title": "Response List Served Tenants V1 Served Tenants Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Served Tenants",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/served-tenants/{tenant_id}": {
+      "delete": {
+        "description": "Serve the tenant no more: its key is deleted. Its actors' records stay.",
+        "operationId": "forget_served_tenant_v1_served_tenants__tenant_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Forget Served Tenant",
+        "tags": [
+          "work half"
+        ]
+      },
+      "put": {
+        "description": "Serve the tenant whose admin key `key` is. The clearinghouse reads the tenant's grant with it\nfirst: a key of another tenant is 403, one it refuses is its own refusal, and nothing is kept.\nThe key goes to the engine's secret store and is in no answer. A key registered before for the\ntenant is replaced.",
+        "operationId": "register_served_tenant_v1_served_tenants__tenant_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ServedTenantKeyBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServedTenant"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Register Served Tenant",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/served-tenants/{tenant_id}/actors/{actor_id}/allocation": {
+      "get": {
+        "description": "The allocation of a served tenant's actor: its record here, and as `allowance` what the\nclearinghouse reports for it now. No key is in it.",
+        "operationId": "get_served_allocation_v1_served_tenants__tenant_id__actors__actor_id__allocation_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "actor_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Actor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AllocationRead"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Served Allocation",
+        "tags": [
+          "work half"
+        ]
+      },
+      "post": {
+        "description": "Allot a served tenant's actor from that tenant's grant at the clearinghouse. The key it hands\nover is stored in this engine's secret store and is in no answer. A repeat of `operation_ref` is\nanswered as the first was (`Idempotent-Replayed: true`). A tenant the engine serves no more is\n402 `not_provisioned`.",
+        "operationId": "allot_served_actor_v1_served_tenants__tenant_id__actors__actor_id__allocation_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Tenant Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "actor_id",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Actor Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AllotBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActorAllocation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Allot Served Actor",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/sessions": {
+      "get": {
+        "description": "Newest first. A full page has a `Link: rel=\"next\"` header whose `cursor` continues after its\nlast session (ISS-29).",
+        "operationId": "list_sessions_v1_sessions_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "The `cursor` of the page before's `Link: rel=\"next\"` header; opaque.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 3235,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The `cursor` of the page before's `Link: rel=\"next\"` header; opaque.",
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Session"
+                  },
+                  "title": "Response List Sessions V1 Sessions Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Sessions",
+        "tags": [
+          "work half"
+        ]
+      },
+      "post": {
+        "operationId": "open_session_v1_sessions_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            },
+            "description": "The session the `operation_ref` already named"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Open Session",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/sessions/{session_id}": {
+      "get": {
+        "operationId": "get_session_v1_sessions__session_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Session",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/sessions/{session_id}/app/{path}": {
+      "delete": {
+        "operationId": "proxy_session_delete_v1_sessions__session_id__app__path__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The path on the session's app, after `/app/` (empty: its root); the query is the app's",
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The app's own answer: its status, headers and body, streamed"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "`session_app_unavailable`: the app could not be reached"
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Proxy Session Delete",
+        "tags": [
+          "work half"
+        ]
+      },
+      "get": {
+        "operationId": "proxy_session_get_v1_sessions__session_id__app__path__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The path on the session's app, after `/app/` (empty: its root); the query is the app's",
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The app's own answer: its status, headers and body, streamed"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "`session_app_unavailable`: the app could not be reached"
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Proxy Session Get",
+        "tags": [
+          "work half"
+        ]
+      },
+      "patch": {
+        "operationId": "proxy_session_patch_v1_sessions__session_id__app__path__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The path on the session's app, after `/app/` (empty: its root); the query is the app's",
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The app's own answer: its status, headers and body, streamed"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "`session_app_unavailable`: the app could not be reached"
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Proxy Session Patch",
+        "tags": [
+          "work half"
+        ]
+      },
+      "post": {
+        "operationId": "proxy_session_post_v1_sessions__session_id__app__path__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The path on the session's app, after `/app/` (empty: its root); the query is the app's",
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The app's own answer: its status, headers and body, streamed"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "`session_app_unavailable`: the app could not be reached"
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Proxy Session Post",
+        "tags": [
+          "work half"
+        ]
+      },
+      "put": {
+        "operationId": "proxy_session_put_v1_sessions__session_id__app__path__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The path on the session's app, after `/app/` (empty: its root); the query is the app's",
+            "in": "path",
+            "name": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The app's own answer: its status, headers and body, streamed"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "502": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "`session_app_unavailable`: the app could not be reached"
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Proxy Session Put",
+        "tags": [
+          "work half"
+        ]
+      }
+    },
+    "/v1/sessions/{session_id}/close": {
+      "post": {
+        "operationId": "close_session_v1_sessions__session_id__close_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          },
+          "5XX": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemBody"
+                }
+              }
+            },
+            "description": "An RFC 9457 problem (`application/problem+json`): branch on its `code` (docs/contracts/engine.md#problems)."
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Close Session",
+        "tags": [
+          "work half"
+        ]
+      }
+    }
+  },
+  "tags": [
+    {
+      "description": "Served by an engine in its `both` or its `work` role (`LPB_ROLE`): these routes are 404 on an engine in its `clearinghouse` role, which never runs jobs.",
+      "name": "work half"
+    }
+  ]
+}

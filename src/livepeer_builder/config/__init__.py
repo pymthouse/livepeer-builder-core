@@ -16,7 +16,9 @@ from pydantic import (
     model_validator,
 )
 
-from livepeer_builder.contracts import Contract, Currency, Role
+from livepeer_builder.config.events import UsageEventSettings
+from livepeer_builder.config.openai import OpenAISettings
+from livepeer_builder.contracts import Currency, Role
 from livepeer_builder.contracts.access import CLEARINGHOUSE_TAKES_KEYS, resource_refusal, role_claim_refusal
 from livepeer_builder.contracts.common import GrantId, without_input
 
@@ -61,16 +63,14 @@ def _runner_list_by_default(values: dict[str, Any]) -> dict[str, Any]:
 COMMA_SEPARATED = ("auth", "jwt_algorithms", "jwt_token_types", "jwt_audience", "mcp_allowed_origins")
 
 
-class EngineSettings(Contract):
-    # A refused value is never echoed (a setting may be a secret): this hides it from str(error), and
-    # _a_refusal_holds_no_value every other form (tests/unit/test_settings_refusals.py tries every refusal).
+class EngineSettings(UsageEventSettings, OpenAISettings):  # config/events.py, config/openai.py
+    # Settings can contain secrets. Redact their values both in validation errors and in each refusal.
     model_config = ConfigDict(hide_input_in_errors=True)  # merged with Contract's frozen, extra="forbid"
 
     engine_id: str = Field(default="livepeer-builder", min_length=1)  # namespaces provider idempotency keys
     # The half this deployment runs (D84, #169): both, work (uses a clearinghouse) or clearinghouse (no jobs)
     role: Role = "both"
 
-    # persistence
     database_url: str = DEFAULT_DATABASE_URL  # durable by default; there is no silent in-memory store
     auto_migrate: bool = True  # production can set False and run `lpb migrate` explicitly
     retention_jobs_days: int | None = Field(default=None, ge=1)  # None keeps completed jobs forever
@@ -80,7 +80,6 @@ class EngineSettings(Contract):
     retention_results_days: int | None = Field(default=7, ge=1)
     retention_interval_s: float = Field(default=6 * 3600, gt=0)  # how often the retention purge runs
 
-    # network
     signer_url: str | None = None
     # livepeer/node's /discovery contract (D63), no built-in list; start() requires it, nothing else (#154)
     discovery_url: str | None = None

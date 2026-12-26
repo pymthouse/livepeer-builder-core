@@ -61,7 +61,7 @@ src/livepeer_builder/
   problems.py  how an error answers a caller: an RFC 9457 problem with a stable code, on REST and MCP
   protocols/   providers: every extension interface (Authenticator, AccessPolicy, SecretStore, ...)
   api.py       facade Protocols: ActorApi, WorkApi, ClearinghouseApi, EngineApi (what the engine offers its callers)
-  config.py    EngineSettings from LPB_* environment variables
+  config/      EngineSettings from LPB_* environment variables (job events in config/events.py)
   services/    business rules: policy, keys, discovery, jobs, payments, costs, reserved features
   store/       SQLAlchemy Core + packaged Alembic migrations, backup, retention
   adapters/    SDK, Batteries, auth, secrets, clock, the /discovery reader: implementations of the protocols

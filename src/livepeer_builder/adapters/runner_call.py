@@ -55,7 +55,14 @@ from livepeer_builder.adapters.signer_failures import (
     unavailable_before_signing,
 )
 from livepeer_builder.adapters.signer_state import CountedPaymentSession, storable_id
-from livepeer_builder.contracts import AttemptOutcome, CallTimings, NetworkRate, PaymentReport
+from livepeer_builder.adapters.token_funding import (
+    begin_funding,
+    prepare_token_request,
+    sign_token_payment,
+    stop_funding,
+)
+from livepeer_builder.adapters.token_reply import TokenStream, finish_token_reply, token_stream
+from livepeer_builder.contracts import AttemptOutcome, CallTimings, MeasuredUsage, NetworkRate, PaymentReport
 from livepeer_builder.errors import RunnerCallError
 from livepeer_builder.utils import BODY_LIMIT
 
@@ -83,6 +90,7 @@ class PaidRequest:
         content_type: str = "application/json",
         headers: tuple[tuple[str, str], ...] = (),
         return_http_errors: bool = False,
+        max_context: int | None = None,
     ) -> None:
         self.url = url
         # A challenge may only send renewals and refreshes to the runner's own host or its orchestrator's.
@@ -102,6 +110,8 @@ class PaidRequest:
         self._retries = self._refreshes_left = max(0, retries)  # per call, each (#112, C1)
         self._events = events
         self._rate = rate
+        self._max_context, self._tokens, self.usage = max_context, None, None
+        prepare_token_request(self)
         self._payment_type = ""  # set by the first 402: a unit matters only when payment is asked for
         self._max_price = max_price(rate) if signer_url is not None else None
         self.identifying = False  # waiting on /sign-orchestrator-info: nothing signed, no runner asked
@@ -110,16 +120,20 @@ class PaidRequest:
     async def respond(self, timeout_s: float, max_bytes: int | None = None) -> tuple[int, ReplyBody, str]:
         async with self.client_session(aiohttp.ClientTimeout(total=timeout_s)) as session:
             with translated(self._events):
+                # A token-priced reply is read as it arrives, so its funding sees the output delivered.
+                watch = token_stream(self)
                 response, funding = await self.answer(session)
                 try:
-                    body = await read_reply(response, max_bytes)  # whole, or in pieces with a bound
+                    body = await read_reply(response, max_bytes, None if watch is None else watch.feed)
                 finally:
                     try:
                         await stop_funding(funding)
                     finally:
                         self._events.ended()
                     response.release()
-        return response.status, body, content_type_as_sent(response.raw_headers)
+        content_type = content_type_as_sent(response.raw_headers)
+        body, content_type = finish_token_reply(self, body, content_type)
+        return response.status, body, content_type
 
     async def open(self, connect_timeout_s: float) -> "SdkRunnerStream":
         timeout = aiohttp.ClientTimeout(total=None, sock_connect=connect_timeout_s, sock_read=None)
@@ -130,7 +144,7 @@ class PaidRequest:
         except BaseException:
             await session.close()
             raise
-        return SdkRunnerStream(session, response, funding, self._events)
+        return SdkRunnerStream(session, response, funding, self._events, token_stream(self))
 
     def _note_connected(self, *_args: object, **_kwargs: object) -> asyncio.Future[None]:
         """Already-done future: awaiting it inside TCPConnector.connect does not yield."""
@@ -198,7 +212,7 @@ class PaidRequest:
                     continue
                 sent[PAYMENT_HEADER] = signed.payment
                 sent[SEGMENT_HEADER] = signed.seg_creds or ""
-            funding = start_funding(payment) if self._payment_type == "live" else None
+            funding = begin_funding(self, payment)
             started = self._events.timer.start()
             try:
                 # As built, never re-normalized (#113, C3). A redirect would replay the payment headers.
@@ -270,7 +284,6 @@ class PaidRequest:
 
     async def _sign(self, session: CountedPaymentSession) -> GetPaymentResponse:
         """``manifest_id`` is known before ``get_payment`` returns."""
-        manifest_id = session.manifest_id
         try:
             await self._events.remember(session)
         except Exception as error:  # fail closed: nothing is signed without the intent on record (D54)
@@ -281,12 +294,13 @@ class PaidRequest:
             await self._events.note_failure(error)
             raise
         except Exception as error:
-            self._log_signer_error(manifest_id, error)  # before the write: a cancel there skips the rest
+            # before the write: a cancel there skips the rest
+            self._log_signer_error(session.manifest_id, error)
             await self._events.note_failure(error)
             raise
         except BaseException as error:  # cancelled while signing: the signer may have charged
             self._events.unknown = True
-            self._log_signer_error(manifest_id, error)
+            self._log_signer_error(session.manifest_id, error)
             raise
         await self._events.confirmed()
         return signed
@@ -294,6 +308,8 @@ class PaidRequest:
     async def _signer_answer(self, session: CountedPaymentSession) -> GetPaymentResponse:
         started = self._events.timer.start()
         try:
+            if self._payment_type == "tokens":
+                return await sign_token_payment(self, session)
             return await session.get_payment()
         finally:  # the signer's answer alone: the store writes that follow a refusal are not signing
             self._events.timer.spent("signing", started)
@@ -346,17 +362,24 @@ class PaidRequest:
 
 
 class SdkRunnerStream:
+    """A runner's response as it arrives. A token-priced reply passes through its ``TokenStream``, which
+    takes off the usage the caller did not ask for; ``usage`` is the job's measured usage once the stream
+    ended, and a stream that ends with an error event or without usage fails, as a reply read whole does."""
+
     def __init__(
         self,
         session: aiohttp.ClientSession,
         response: aiohttp.ClientResponse,
         funding: asyncio.Task[Any] | None,
         events: PaymentEvents,
+        tokens: TokenStream | None = None,
     ) -> None:
         self._session = session
         self._response = response
         self._funding = funding
         self._events = events
+        self._tokens = tokens
+        self.usage: MeasuredUsage | None = None
         self._released = False
 
     @property
@@ -394,9 +417,20 @@ class SdkRunnerStream:
         return self._iterate()
 
     async def _iterate(self) -> AsyncIterator[bytes]:
+        tokens = self._tokens
         with translated(self._events, prefix="stream failed: "):
             async for chunk in self._response.content.iter_any():  # b"" ends the stream
-                yield chunk
+                relayed = chunk if tokens is None else tokens.feed(chunk)
+                if relayed:
+                    yield relayed
+        if tokens is None:
+            return
+        try:
+            rest, self.usage = tokens.finish()
+        except ValueError as error:
+            raise self._events.error("http", str(error)) from error
+        if rest:
+            yield rest
 
     async def aclose(self) -> None:
         try:
@@ -404,7 +438,6 @@ class SdkRunnerStream:
         finally:
             self._released = self.released  # a cancel of a loop that had returned keeps its result
             self._funding = None
-            self._events.ended()
             self._response.close()
             await self._session.close()
 
@@ -413,17 +446,3 @@ def _returned_true(task: asyncio.Task[Any] | None) -> bool:
     if task is None or not task.done() or task.cancelled() or task.exception() is not None:
         return False
     return task.result() is True
-
-
-def start_funding(payment: CountedPaymentSession | None) -> asyncio.Task[Any] | None:
-    return None if payment is None else asyncio.create_task(payment.run_payments())
-
-
-async def stop_funding(task: asyncio.Task[Any] | None) -> None:
-    """The funding's own cancellation is absorbed. A cancel of the caller still propagates."""
-    if task is None:
-        return
-    task.cancel()
-    await asyncio.wait([task])
-    if not task.cancelled():
-        task.exception()  # retrieved, so asyncio does not warn about it

@@ -1,10 +1,10 @@
 """Allot one actor of this engine's tenant, through the engine's embedded API.
 
-An engine in its ``work`` role serves no route that allots: the allocation routes are the clearinghouse
-half's. The engine itself allots through ``engine.payments.allot``, which calls the clearinghouse with
-the tenant admin key and stores the key the clearinghouse hands over in this engine's secret store,
-where its jobs find it. This script does that once, in the engine's own container, from the engine's own
-settings:
+The engine allots its own tenant's actors through ``engine.own_allocations.allot``, which calls the
+clearinghouse with the tenant admin key and stores the key the clearinghouse hands over in this engine's
+secret store, where its jobs find it. The served engine offers the same command as a route,
+``POST /v1/actors/{ACTOR_ID}/allocation`` with this engine's admin key (README.md, "Use"; T41). This
+script runs it once, in the engine's own container, from the engine's own settings, with no key:
 
     docker compose exec engine python /opt/enterprise/allot.py ACTOR_ID AMOUNT OPERATION_REF
 
@@ -19,23 +19,21 @@ import sys
 from decimal import Decimal
 
 from livepeer_builder import BuilderEngine, EngineSettings
-from livepeer_builder.contracts import ActorContext, AllotRequest, Money
+from livepeer_builder.contracts import ActorContext, Money
 
 
 async def allot(actor_id: str, amount: str, operation_ref: str) -> dict[str, object]:
     settings = EngineSettings.from_env()
-    if settings.role != "work" or settings.clearinghouse_tenant_id is None:
+    if settings.role != "work" or settings.clearinghouse_tenant_id is None:  # before any database is opened
         raise SystemExit("this script is for an engine in its work role (LPB_ROLE=work)")
-    request = AllotRequest(
-        tenant_id=settings.clearinghouse_tenant_id,
-        actor_id=actor_id,
-        amount=Money(amount=Decimal(amount), currency=settings.default_currency),
-        operation_ref=operation_ref,
-    )
+    money = Money(amount=Decimal(amount), currency=settings.default_currency)
     engine = await BuilderEngine.create(settings)  # built, never started: no loop runs and no job is touched
     try:
+        own = engine.own_allocations
+        if own is None:  # an engine in its work role has one; never expected here
+            raise SystemExit("this engine allots no actor of a clearinghouse tenant")
         admin = ActorContext(actor_id="allot-script", credential_kind="clearinghouse_admin")
-        allotted = await engine.payments.allot(admin, request)
+        allotted = await own.allot(admin, actor_id, money, operation_ref=operation_ref)
     finally:
         await engine.stop()
     return {

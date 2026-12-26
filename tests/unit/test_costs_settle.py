@@ -79,7 +79,7 @@ def test_open_lists_the_payments_and_reads_only_the_database(
     database, recorder = batteries
     before = database.read_bytes()
     code, report, _ = lpb(capsys, "open")
-    assert code == 0 and report["revision"] == "0100"
+    assert code == 0 and report["revision"] == "0102"
     assert [(p["open_for"], p["manifest_id"], p["charges"]) for p in report["payments"]] == [
         ("charge", "m", 1),
         ("charge", "m", 0),
@@ -145,7 +145,7 @@ def test_settle_refuses_settings_it_cannot_read_and_a_database_another_release_m
         conn.execute("UPDATE lpb_alembic_version SET version_num = '0027'")
     for command in (("open",), ("settle", "--job", job, "--write-off", *WHO)):
         code, _, error = lpb(capsys, *command)
-        assert code == 2 and "revision 0027, which this package (at 0100) does not know" in error["error"]
+        assert code == 2 and "revision 0027, which this package (at 0102) does not know" in error["error"]
     monkeypatch.setenv("LPB_COST_SYNC_INTERVAL_S", "never")
     code, _, error = lpb(capsys, "settle", "--job", job, "--write-off", *WHO)
     assert (code, error["type"]) == (2, "InvalidSettings")

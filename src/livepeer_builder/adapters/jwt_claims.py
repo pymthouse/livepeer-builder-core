@@ -70,3 +70,25 @@ def role(claims: dict[str, Any], name: str) -> CredentialKind:
             "tenant_admin or auditor, or no such claim for an ordinary actor"
         )
     return kind
+
+
+def attributes(claims: dict[str, Any], wanted: tuple[tuple[str, str], ...]) -> dict[str, str]:
+    """The attributes a job keeps: each claim of ``wanted`` that the token carries as text a record can
+    store (``StoredText``: at most 200 characters, no NUL, valid Unicode). Any other is left out, never
+    cut: an attribute is a label for the job's events, and a cut value could name someone else."""
+    kept: dict[str, str] = {}
+    for name, claim in wanted:
+        value = claims.get(claim)
+        if isinstance(value, str) and _storable(value):
+            kept[name] = value
+    return kept
+
+
+def _storable(value: str) -> bool:
+    if not 0 < len(value) <= 200 or "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")  # a lone surrogate (JSON's "\ud800") is no text PostgreSQL stores
+    except UnicodeEncodeError:
+        return False
+    return True

@@ -18,7 +18,21 @@ The REST surface is generated into [../generated/openapi.json](../generated/open
 of an engine in its `both` role, each tagged with its half. The routes of an engine in its
 `clearinghouse` role, whose allotment and rotation answer the allocation with its key, are generated
 into [../generated/openapi-clearinghouse.json](../generated/openapi-clearinghouse.json) (#169): its
-public and its private listener's routes in one document, each tagged with its listener.
+public and its private listener's routes in one document, each tagged with its listener. The routes of
+an engine in its `work` role, the work routes and its own tenant's allotment, are generated into
+[../generated/openapi-work.json](../generated/openapi-work.json) (T41).
+
+## Upgrading to the work role's own allotment (T41)
+
+On 30 November 2026 an engine in its `work` role gained a work route that allots its own tenant's
+actors ([payments.md](payments.md#allotting-at-the-enterprises-engine)). Nothing changes for an engine
+in its `both` or `clearinghouse` role.
+
+| What | Before | Now | What an embedder does |
+| --- | --- | --- | --- |
+| `WorkApi` (and so `EngineApi`) | No member for allotment | `own_allocations: OwnAllocationsApi \| None`: `allot(admin, actor_id, amount, *, label="", operation_ref)` and `get(admin, actor_id)`, with the tenant fixed at construction. `None` unless the engine is in its `work` role | A caller's own implementation of `WorkApi` or `EngineApi` adds the member; `None` serves no new route |
+| REST, `work` role | No route that allots | `POST` and `GET /v1/actors/{actor_id}/allocation`. The key goes into the engine's `SecretStore`, and the answer is the record (`ActorAllocation`, `AllocationRead`) with no key | Nothing. `engine.payments.allot` with the clearinghouse tenant still works in-process |
+| `lpb gen-docs` | Wrote `openapi.json` and `openapi-clearinghouse.json` | Writes `openapi-work.json` too, and `--check` holds it | Nothing |
 
 ## Upgrades start at v0.4.3
 

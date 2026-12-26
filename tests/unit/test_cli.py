@@ -34,16 +34,25 @@ def output(capsys: pytest.CaptureFixture[str]) -> dict[str, object]:
     return dict(json.loads(capsys.readouterr().out))
 
 
+def test_release_usage_events_makes_the_parked_ones_due_again(
+    db: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run("migrate") == 0
+    capsys.readouterr()
+    assert run("release-usage-events") == 0
+    assert output(capsys) == {"released": 0}
+
+
 def test_migrate_and_revision(db: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert run("migrate") == 0
-    assert output(capsys) == {"revision": "0100"}
+    assert output(capsys) == {"revision": "0102"}
     assert run("revision") == 0
     assert output(capsys)["up_to_date"] is True
 
 
 def test_revision_reports_a_database_that_is_empty(db: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert run("revision") == 2
-    assert output(capsys) == {"database": None, "package_head": "0100", "up_to_date": False}
+    assert output(capsys) == {"database": None, "package_head": "0102", "up_to_date": False}
 
 
 def test_a_database_another_release_made_is_refused_and_left_as_it_is(
@@ -55,7 +64,7 @@ def test_a_database_another_release_made_is_refused_and_left_as_it_is(
     capsys.readouterr()
     held = db.read_bytes()
     assert run("revision") == 2
-    assert output(capsys) == {"database": "0027", "package_head": "0100", "up_to_date": False}
+    assert output(capsys) == {"database": "0027", "package_head": "0102", "up_to_date": False}
     assert run("migrate") == 1
     refused = json.loads(capsys.readouterr().err)  # one JSON error, and no traceback
     assert refused["type"] == "InvalidRequest"
@@ -95,7 +104,7 @@ def test_gen_secret_key_smoke_and_purge(db: Path, capsys: pytest.CaptureFixture[
     assert len(generated.out.strip()) == 44  # a Fernet key
     assert run("smoke") == 0
     smoke = output(capsys)
-    assert smoke["ok"] is True and smoke["schema_revision"] == "0100"
+    assert smoke["ok"] is True and smoke["schema_revision"] == "0102"
     assert run("purge") == 0
     assert output(capsys) == {
         "jobs_deleted": 0,
@@ -268,6 +277,7 @@ def test_gen_docs_writes_then_checks(db: Path, tmp_path: Path, capsys: pytest.Ca
     assert run("gen-docs", "--out", str(out)) == 0
     assert {p.name for p in out.iterdir()} == {
         "openapi.json",
+        "openapi-work.json",  # the work role's schema, with its own tenant's allotment (T41)
         "openapi-clearinghouse.json",  # the clearinghouse role's schema (#169)
         "db-schema.md",
         "interfaces.md",

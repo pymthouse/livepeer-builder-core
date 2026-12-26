@@ -163,7 +163,8 @@ Each pull request ticks its own line here in the same change.
   too; an engine in its `work` role may still have a private listener; one committed schema documents
   the three roles, each route tagged with its half. The two Compose projects publish the public
   listener without the guide's proxy (T43), and the enterprise project allots through the embedded
-  API, because an engine server in its `work` role serves no route that allots (T41). Source: D84, D87
+  API, because an engine server in its `work` role serves no route that allots (T41, closed on 30
+  November 2026, below). Source: D84, D87
   and the guide's table of roles; the rest for Mike's review.
 - **19 November 2026, a tenant's routes from the credential.** Mike accepted the reviewer's comment on
   #175 and amended D87 point 3: on the public listener a tenant's routes name no tenant and take it from
@@ -324,3 +325,9 @@ Each pull request ticks its own line here in the same change.
   runner was listed and the image was left out. The run of 23 November is the record of both. The
   runbook gains the grant's top-up and the second enterprise engine.
   [The evidence](../../references/evidence/2026-11-26-payment-clearinghouse-proofs.md).
+- **30 November 2026, T41.** An engine in its `work` role allots its own tenant's actors at work routes,
+  `POST` and `GET /v1/actors/{actor_id}/allocation`, which store the handed key in its own `SecretStore`
+  and answer the actor's record without it. The tenant is the engine's (`LPB_CLEARINGHOUSE_TENANT_ID`);
+  no other role serves the paths, and `deploy/enterprise/allot.py` is kept. Source: the owner (work
+  routes, over an `lpb` command or the embedded API alone); the path and the read are for review
+  ([payments.md](../../contracts/payments.md#allotting-at-the-enterprises-engine)).
