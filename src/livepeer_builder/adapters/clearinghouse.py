@@ -26,6 +26,7 @@ The mapping, member by member, is in docs/contracts/payments.md#the-remote-adapt
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from pydantic import SecretStr
 
@@ -38,7 +39,16 @@ from livepeer_builder.adapters.clearinghouse_errors import (
     not_kept,
     said,
 )
-from livepeer_builder.adapters.clearinghouse_tenant import USAGE_PATH, TenantWire, allocation_path, own_tenant
+from livepeer_builder.adapters.clearinghouse_reads import ClearinghouseAllowances as ClearinghouseAllowances
+from livepeer_builder.adapters.clearinghouse_reads import ClearinghouseUsage as ClearinghouseUsage
+from livepeer_builder.adapters.clearinghouse_reads import read_allowance
+from livepeer_builder.adapters.clearinghouse_tenant import TenantWire, allocation_path, own_tenant
+from livepeer_builder.adapters.clearinghouse_tenants import (
+    ServedTenantsUsage,
+    Tenants,
+    TenantWires,
+    tenants_of,
+)
 from livepeer_builder.adapters.clearinghouse_wire import ClearinghouseWire
 from livepeer_builder.contracts import (
     ActorAllocation,
@@ -50,15 +60,13 @@ from livepeer_builder.contracts import (
     Money,
     NewAllocationKey,
     TenantGrant,
-    UsagePage,
 )
 from livepeer_builder.contracts.costs import storable_text
 from livepeer_builder.errors import (
     InvalidRequest,
     ProviderError,
-    ProviderUnavailable,
 )
-from livepeer_builder.protocols import ActorByAllocation, ActorRepo, AllocationManager, SecretStore
+from livepeer_builder.protocols import ActorRepo, AllocationManager, SecretStore
 from livepeer_builder.utils import digest_key
 
 _LISTS_EVERY_TENANT = "lists every tenant"  # what three members of the port would do, and may not
@@ -74,19 +82,24 @@ class ClearinghouseAllocations:
     engine's own records and secret store, read only to finish a command from the key the engine already
     stored."""
 
-    def __init__(self, wire: ClearinghouseWire | TenantWire, actors: ActorRepo, secrets: SecretStore) -> None:
-        self._wire = TenantWire.over(wire)
+    def __init__(
+        self, wire: "ClearinghouseWire | TenantWire | Tenants", actors: ActorRepo, secrets: SecretStore
+    ) -> None:
+        self._wires = tenants_of(wire)
+        self._wire = self._wires.home
         self._actors = actors
         self._secrets = secrets
 
     def for_actor(self, tenant_id: str, actor_id: str, operation_ref: str | None = None) -> AllocationManager:
         """The manager for one actor's allocation (``AllocationsByActor``), for the admin command under
         ``operation_ref`` when it has one."""
-        return _ActorAllocation(self._wire, self._actors, self._secrets, tenant_id, actor_id, operation_ref)
+        wire = self._wires.wire(tenant_id)
+        return _ActorAllocation(wire, self._actors, self._secrets, tenant_id, actor_id, operation_ref)
 
-    async def ready_for_commands(self) -> None:
-        """``ReadyBeforeCommands``: whose key the engine holds, read before a command's record begins."""
-        await self._wire.confirm()
+    async def ready_for_commands(self, tenant_id: str) -> None:
+        """``ReadyBeforeCommands``: whose key the engine holds for the command's tenant, read before the
+        command's record begins."""
+        await self._wires.wire(tenant_id).confirm()
 
     # -- the grant ----------------------------------------------------------------------------------
     # Every member below but ``read_grant`` is async by protocol and awaits nothing: it refuses, or has
@@ -94,8 +107,9 @@ class ClearinghouseAllocations:
 
     async def read_grant(self, grant_id: str) -> TenantGrant:
         """The tenant's grant. Another tenant's is refused (403), asked for or answered by the key."""
-        own_tenant(self._wire, grant_id)
-        return await self._wire.grant()
+        wire = self._wires.wire(grant_id)
+        own_tenant(wire, grant_id)
+        return await wire.grant()
 
     async def top_up_grant(  # NOSONAR - async by protocol (AllocationManager)
         self, grant_id: str, amount: Money, idempotency_key: str
@@ -180,6 +194,12 @@ class ClearinghouseAllocations:
     ) -> bool:
         del allocation_id, api_key_id
         needs_the_actor("holds_key")
+
+    async def top_up_if_held(  # NOSONAR - async by protocol (ConditionalAllocationFund)
+        self, allocation_id: str, amount: Money, idempotency_key: str
+    ) -> None:
+        del allocation_id, amount, idempotency_key
+        needs_the_actor("top_up_if_held")
 
 
 class _ActorAllocation(ClearinghouseAllocations):
@@ -270,7 +290,17 @@ class _ActorAllocation(ClearinghouseAllocations):
 
     async def top_up_allocation(self, allocation_id: str, amount: Money, idempotency_key: str) -> None:
         await self._held(allocation_id)
+        await self._top_up(allocation_id, {"amount": _money(amount), "operation_ref": idempotency_key})
+
+    async def top_up_if_held(self, allocation_id: str, amount: Money, idempotency_key: str) -> None:
+        """A top-up the clearinghouse applies only while the actor holds ``allocation_id``
+        (``ConditionalAllocationFund``). It is sent as ``expected_allocation_id``, and the clearinghouse
+        refuses the top-up, applying nothing, when the actor holds another allocation as it arrives: a
+        revoke and a new allotment there between the engine's check and this call never receive it."""
         body = {"amount": _money(amount), "operation_ref": idempotency_key}
+        await self._top_up(allocation_id, body | {"expected_allocation_id": allocation_id})
+
+    async def _top_up(self, allocation_id: str, body: dict[str, Any]) -> None:
         self._acted_on(
             await self._wire.write_as(ActorAllocation, self._path("/top-up"), body),
             allocation_id,
@@ -389,46 +419,6 @@ class _ActorAllocation(ClearinghouseAllocations):
         raise never_arrived(self._actor_id, allocation_id, rotation=rotated is not None)
 
 
-class ClearinghouseAllowances:
-    """``AllowanceReader``. The allocation that pays for an actor is the engine's own record: it is the
-    one whose payment key the engine holds. Its allowance is read at the clearinghouse."""
-
-    def __init__(self, wire: ClearinghouseWire | TenantWire, actors: ActorRepo) -> None:
-        self._wire = TenantWire.over(wire)
-        self._actors = actors
-
-    async def allocation_for(self, tenant_id: str, actor_id: str) -> str | None:
-        allotted = await self._actors.get_actor(tenant_id, actor_id)
-        return allotted.allocation_id if allotted else None
-
-    async def read_allowance(self, allocation_id: str) -> Allowance:
-        """The clearinghouse reads an actor's allocation, so the actor is found first, among the
-        tenant's actors this engine has allotted: by the allocation where the store can look it up
-        (``ActorByAllocation``), and among every actor of the tenant where it cannot."""
-        tenant_id = self._wire.tenant_id
-        if isinstance(self._actors, ActorByAllocation):
-            holder = await self._actors.actor_by_allocation(tenant_id, allocation_id)
-        else:
-            listed = await self._actors.list_actors(tenant_id)
-            holder = next((actor for actor in listed if actor.allocation_id == allocation_id), None)
-        if holder is None:
-            raise ProviderError(
-                404, f"no actor of tenant {tenant_id!r} holds allocation {allocation_id!r} now"
-            )
-        return await read_allowance(self._wire, tenant_id, holder.actor_id, allocation_id)
-
-
-class ClearinghouseUsage:
-    """``UsageSource``: the tenant's payment records, oldest first. The page is the port's own."""
-
-    def __init__(self, wire: ClearinghouseWire | TenantWire) -> None:
-        self._wire = TenantWire.over(wire)
-
-    async def page(self, cursor: str | None, limit: int = 1000) -> UsagePage:
-        params = {"limit": str(limit)} | ({"cursor": cursor} if cursor else {})
-        return await self._wire.read_as(UsagePage, USAGE_PATH, params)
-
-
 @dataclass(frozen=True)
 class ClearinghousePorts:
     """The three remote adapters over one wire, ``tenant``, which whoever else sends the tenant admin key
@@ -436,7 +426,7 @@ class ClearinghousePorts:
 
     allocations: ClearinghouseAllocations
     allowances: ClearinghouseAllowances
-    usage: ClearinghouseUsage
+    usage: "ClearinghouseUsage | ServedTenantsUsage"
     tenant: TenantWire
 
     @classmethod
@@ -449,16 +439,12 @@ class ClearinghousePorts:
             own,
         )
 
-
-async def read_allowance(wire: TenantWire, tenant_id: str, actor_id: str, allocation_id: str) -> Allowance:
-    """The allowance of the allocation ``allocation_id``, which ``actor_id`` must hold now: read from the
-    actor's allocation route, which answers it with the record. Another tenant's actor is refused (403)
-    and never asked for. An allowance the clearinghouse could not read at its own provider (``null``) is
-    ``ProviderUnavailable``: unknown, and never read as zero."""
-    own_tenant(wire, tenant_id)
-    read = await wire.read_as(AllocationRead, allocation_path(actor_id))
-    if read.allocation_id != allocation_id:
-        raise not_held(actor_id, allocation_id)
-    if read.allowance is None:
-        raise ProviderUnavailable("the clearinghouse could not read the allowance at its payment provider")
-    return read.allowance
+    @classmethod
+    def serving(cls, wires: TenantWires, actors: ActorRepo, secrets: SecretStore) -> "ClearinghousePorts":
+        """The ports of an engine that serves every tenant ``wires`` holds a key for (D95, proposed)."""
+        return cls(
+            ClearinghouseAllocations(wires, actors, secrets),
+            ClearinghouseAllowances(wires, actors),
+            ServedTenantsUsage(wires),
+            wires.home,
+        )
