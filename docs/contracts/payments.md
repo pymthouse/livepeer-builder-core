@@ -134,7 +134,7 @@ clearinghouse has one for each enterprise app.
 | `GET /v1/clearinghouse/wallet` | A clearinghouse admin | The wallet's deposit and reserve, the total of unspent grants and the signer's readiness ([the wallet report](#the-wallet-report)) |
 | `GET /v1/clearinghouse/grant` | The tenant's admin or auditor | `TenantGrant`: `tenant_id`, `name`, `status`, `total`, `unallocated`, `spent` and `allocated_unspent` |
 | `GET /v1/clearinghouse/actors` | The tenant's admin or auditor | The tenant's actors and their allocations ([access.md](access.md#answers)) |
-| `GET`, `POST /v1/clearinghouse/actors/{actor_id}/allocation`, and `POST .../allocation/top-up`, `/status`, `/revoke`, `/rotate-payment-key` | The tenant's admin (the read: its auditor too) | [Allotment](#allotment). Each answers the allocation (`ActorAllocation`). On a standalone clearinghouse, allotting (`201`) and rotating the payment key (`200`) also hand over the allocation's key, once (`allocation_api_key`, with `replayed` and `resumed`); on a self-hosted engine the engine stores the key and the answer has none ([payment keys](#payment-keys)) |
+| `GET`, `POST /v1/clearinghouse/actors/{actor_id}/allocation`, and `POST .../allocation/top-up`, `/status`, `/revoke`, `/rotate-payment-key` | The tenant's admin (the read: its auditor too) | [Allotment](#allotment). Each answers the allocation (`ActorAllocation`). A top-up's body is `AllocationTopUpRequest`: `amount`, `operation_ref` and, optionally, `expected_allocation_id` ([a top-up that names its allocation](#allotment)). On a standalone clearinghouse, allotting (`201`) and rotating the payment key (`200`) also hand over the allocation's key, once (`allocation_api_key`, with `replayed` and `resumed`); on a self-hosted engine the engine stores the key and the answer has none ([payment keys](#payment-keys)) |
 | `GET`, `POST /v1/clearinghouse/keys`, `GET .../keys/{key_id}`, `POST .../keys/{key_id}/rotate`, `/revoke` | The tenant's admin (the reads: its auditor too) | The tenant's access keys ([access.md](access.md#a-tenants-access-keys)) |
 | `GET /v1/clearinghouse/usage` | The tenant's admin or auditor | The tenant's payment records ([a tenant's usage](#a-tenants-usage)) |
 | Each of the five rows above under `/v1/clearinghouse/tenants/{tenant_id}`: `.../grant`, `.../actors`, `.../actors/{actor_id}/allocation` and its commands, `.../keys` and its commands, `.../usage` | A clearinghouse admin | The same, for the tenant the path names. A `tenant_admin` key is issued here (`POST .../keys` with kind `tenant_admin`). On a standalone clearinghouse an allotment or a rotation here hands the allocation's key to the clearinghouse admin who called, once, to pass to the tenant: the clearinghouse stores none ([payment keys](#payment-keys)) |
@@ -416,7 +416,7 @@ checks stop that:
 | Command | Provider call | Idempotency |
 | --- | --- | --- |
 | `allot(AllotRequest(tenant, actor, amount, operation_ref))`, which stores the new key, or `allot_for_delivery(...)`, which hands it to the caller ([payment keys](#payment-keys)) | `POST /v1/api-keys` with `grant_id`, the tenant's id (atomic: allocation + key + funding) | the [ledger](#repeat-safe-commands), and a provider key derived from the actor, so two references for one actor still meet at Batteries. An actor already allotted is 409 `already_allotted`; top it up instead |
-| `top_up(…, TopUpRequest(amount, operation_ref))` | `POST /v1/allocations/{id}/fund` | the [ledger](#repeat-safe-commands), and `base64url(sha256(engine_id:fund:{allocation}:{operation_ref}:fund))` |
+| `top_up(…, TopUpRequest(amount, operation_ref))`, or `AllocationTopUpRequest`, which may also name `expected_allocation_id` | `POST /v1/allocations/{id}/fund` | the [ledger](#repeat-safe-commands), and `base64url(sha256(engine_id:fund:{allocation}:{operation_ref}:fund))` |
 | `top_up_grant(tenant, TopUpRequest(amount, operation_ref))` | `POST /v1/grants/{tenant}/fund` | the ledger, and `base64url(sha256(engine_id:fund-grant:{tenant}:{operation_ref}:fund))` |
 | `tenants.onboard(name, amount, operation_ref=…)` (the tenant desk, `payments.tenants`) | `POST /v1/grants` with `LPB_BATTERIES_GRANTS_TOKEN`, tagged `metadata.lpb_operation`; then the tenant admin key, an engine record | the ledger; Batteries has no key on grants, so a resume finds the tagged grant (Q5) |
 | `tenants.list_tenants()`, `tenants.grant(tenant)` | `GET /v1/grants`, `GET /v1/grants/{tenant}` and `GET /v1/allocations` with `LPB_BATTERIES_GRANTS_TOKEN` | read |
@@ -491,6 +491,34 @@ checks stop that:
 
   A top-up repeated while its actor is revoked and not allotted again is refused: 404, as
   for any actor with no allocation, before the record is read. The record stays `started`.
+
+  **A top-up that names its allocation.** A caller that
+  read the actor and then tops it up, such as a payment coordinator in another service, can name the
+  allocation it read: `AllocationTopUpRequest.expected_allocation_id` (the allocation top-up routes'
+  body; in process, `top_up` takes either request type). The actor can be revoked and allotted again
+  between the caller's read and its top-up, and a top-up that named nothing would fund the new
+  allocation. One that names an allocation is refused instead:
+
+  - The check is against the actor the top-up's record notes as it began (`began_as`, above), before
+    any provider call. When that actor does not hold the named allocation the top-up is refused,
+    `InvalidRequest` (400, "the actor no longer holds the expected allocation"), and nothing is sent.
+    A first run's refusal frees its reference, as any refusal that applied nothing does
+    ([refused or unknown](#repeat-safe-commands)): the caller reads the actor again and repeats the
+    reference for the allocation it holds now.
+  - A top-up that finished is answered from its record, whatever the actor holds now: its repeat after
+    the actor was revoked and allotted again is its recorded result, not a refusal. An actor revoked and
+    not allotted again is 404 before the record is read, as above.
+  - Through a payment clearinghouse the engine's check is not enough: the routes name an actor, so a
+    revoke and a new allotment there can still land between the check and the call. The remote adapter
+    sends the allocation with the top-up (`ConditionalAllocationFund.top_up_if_held`, which the
+    clearinghouse's engine checks as above), and the clearinghouse refuses it there with a 400 that applied
+    nothing. The engine reports that as `ProviderError` 400, a refusal, so its first run frees its
+    reference too ([each port and its route](#each-port-and-its-route)). Batteries names the allocation in
+    the path, so with self-hosted payments the engine's check is the whole check.
+  - The field is part of what the reference means: `expected_allocation_id` is in the ledger's hash
+    when it is named, and only then. A top-up that names none hashes as every top-up did before the
+    field, so a record an earlier release began is repeated, not refused; a reference repeated naming
+    another allocation, or none, is 409 `operation_conflict`.
 
   **An allotment that another command overtook.** Allotment is the one command that writes the
   whole row, so it writes only where the actor is still as it read it. Two allotments of one actor
@@ -690,7 +718,10 @@ The engine that runs an actor's jobs keeps that actor's key:
 The engine's role chooses the column (`LPB_ROLE`, #169): `delivers_allocation_keys(role)` in
 `http/listeners.py` is the one place that decides, and `create_app` passes its answer to every app it
 builds. An engine in its `work` role mounts none of these routes: it is the enterprise's engine, which
-stores a handed key and pays with it ([the remote adapters](#the-remote-adapters), #168). A clearinghouse
+stores a handed key and pays with it ([the remote adapters](#the-remote-adapters), #168). It allots its
+own tenant's actors at a work route of its own, which stores the key like the `both` role and answers
+`ActorAllocation` ([allotting at the enterprise's engine](#allotting-at-the-enterprises-engine), T41);
+its schema is [openapi-work.json](../generated/openapi-work.json). A clearinghouse
 needs no `LPB_SECRET_KEY`, since it stores no allocation's key; the storing commands, which only an
 embedding caller reaches there, are refused before the provider is called when its store cannot write.
 
@@ -1694,6 +1725,7 @@ they are the tenant's own routes, which act on the tenant of the key (D87 point 
 | `AllocationManager.revoke_key` | `GET /actors/{a}/allocation` | Nothing, for a key the allocation no longer holds: it has ended. The key it holds now is refused. The engine's rotation never calls it ([two rotations](#two-rotations-of-one-actor-through-a-clearinghouse)) |
 | `OneKeyPerAllocation.holds_key`, which only the remote manager has | `GET /actors/{a}/allocation` | Whether the allocation is live and takes that key now |
 | `AllocationManager.top_up_allocation` | `POST /actors/{a}/allocation/top-up` with `amount`, `operation_ref` | Nothing |
+| `ConditionalAllocationFund.top_up_if_held`, which only the remote manager has: a top-up that [names its allocation](#allotment) | `POST /actors/{a}/allocation/top-up` with `amount`, `operation_ref` and `expected_allocation_id`, the allocation named | Nothing. The clearinghouse refuses it (400) when the actor holds another allocation as it arrives |
 | `AllocationManager.set_allocation_status` | `POST /actors/{a}/allocation/status` with `status` | Nothing |
 | `AllocationManager.revoke_allocation` | `POST /actors/{a}/allocation/revoke` | Nothing |
 | `AllocationManager.read_allocation`, `AllowanceReader.read_allowance` | `GET /actors/{a}/allocation` | The `allowance` of the answer ([Allowance](#allowance)). `null` there is `ProviderUnavailable`: unknown, never zero |
@@ -1751,7 +1783,10 @@ they are the tenant's own routes, which act on the tenant of the key (D87 point 
     allocation's holder rotates its key again.
 
   The adapter finds this out and cannot prevent it: the routes take no allocation id (tech debt T53). A
-  read that is answered for another allocation is a plain 404, since it applied nothing.
+  read that is answered for another allocation is a plain 404, since it applied nothing. A top-up that
+  [names its allocation](#allotment) is the exception: it carries the
+  allocation as `expected_allocation_id`, and the clearinghouse refuses it instead of applying it to
+  another.
 - **No work route of the clearinghouse is called.** The allowance is read from the actor's allocation
   route, which answers it with the record ([Allowance](#allowance)). The remote adapters, the discovery
   reader and `lpb payments check` call the tenant's routes and the runner list, and nothing else of the
@@ -1760,6 +1795,72 @@ they are the tenant's own routes, which act on the tenant of the key (D87 point 
 - **Only an actor's current allocation can be read.** The route names an actor. An allocation the
   actor no longer holds is a 404 in the engine, with nothing asked, so reconciling an earlier
   allocation of an actor has no provider figure at an engine that uses a clearinghouse (tech debt T40).
+
+### Allotting at the enterprise's engine
+
+**An engine in its `work` role allots its own tenant's actors at a work route of its own** (T41, the
+owner's decision of 30 November 2026). Before it, an engine server had no route that allots: the
+allocation routes are the clearinghouse half's, and an allotment made at the clearinghouse directly hands
+the key to that caller, so the engine has no record of the actor ([below](#the-key-an-enterprises-engine-is-handed)).
+
+| | |
+| --- | --- |
+| Route | `POST /v1/actors/{actor_id}/allocation`, body `{amount, label?, operation_ref}` (`AllotBody`, the clearinghouse's own allotment body) |
+| Read | `GET /v1/actors/{actor_id}/allocation`: the actor's record in this engine, with `allowance` as the clearinghouse reports it now (`AllocationRead`, `null` when it could not be read). A key is in neither answer |
+| Served | Only by an engine in its `work` role, which is one tenant of a clearinghouse: `engine.own_allocations` is set when `LPB_CLEARINGHOUSE_TENANT_ID` is. In the `both` and `clearinghouse` roles both paths are 404, and the allotment is the clearinghouse half's route. On one listener or on each of two ([access.md](access.md#listeners)) |
+| Tenant | The engine's own, `LPB_CLEARINGHOUSE_TENANT_ID`. No path or body names one: a body with `tenant_id` or `grant_id` is 422 |
+| Who | `admin.allocations` on the tenant's allocation, as for every allotment: this engine's `clearinghouse_admin` key (`lpb bootstrap-admin`'s), or a `tenant_admin` key this engine issued for its tenant. An actor key or an auditor key is 403, and a `tenant_admin` key of another tenant too, before anything is sent. The read is `admin.read`: an auditor of the tenant reads it too |
+| What it runs | `engine.own_allocations.allot`: `PaymentsService.allot` with the tenant fixed, over the remote `AllocationManager`. It is the command `deploy/enterprise/allot.py` runs and an embedding app calls, and the five ports are unchanged |
+| Answer | `201` with the actor's record (`ActorAllocation`): `tenant_id`, `actor_id`, `allocation_id`, `status`, `credential_custody: secret_store` and the rest, `Cache-Control: no-store`. The handed key went into this engine's `SecretStore`; it is in no answer, record or log line |
+
+- **The path.** It is the tenant's own allocation route at the clearinghouse,
+  `/v1/clearinghouse/actors/{actor_id}/allocation`, without `/v1/clearinghouse`. That prefix is the
+  clearinghouse half's (D84), whose routes are 404 on this engine, and whose allotment hands the key to
+  its caller. These routes are the work engine's, keep the key, and name no tenant because the engine is
+  one tenant's; `/v1/keys`, `/v1/allowance` and `/v1/costs/...` are named the same way.
+- **The command's rules are the allotment's.** A repeat of the `operation_ref` by the same caller answers
+  the first answer, with `Idempotent-Replayed: true`, and nothing is sent again. An actor already allotted
+  under another reference is 409 `already_allotted`. A zero amount gives the actor a key and no money
+  (`status: exhausted`) until a top-up. An amount in another currency than the engine's is 400. A lost
+  answer is [below](#the-key-an-enterprises-engine-is-handed).
+- **Why a read of its own.** `GET /v1/allowance?actor_id=` looks in the tenant of the caller's key, and
+  the bootstrap admin key is in the tenant `default`, so it finds none of these actors; it answers the
+  amounts, not the record. A tenant admin or an auditor key of the engine's tenant reads the allowance
+  there too.
+- **What it does not do.** A top-up, a status, a revoke or a payment key rotation of these actors has no
+  work route: an embedding app calls `engine.payments` for them, as before.
+  `tests/structure/test_two_halves.py` holds `OwnAllocationsApi` to the allotment and the read.
+
+### Serving several tenants
+
+**An engine in its `work` role may serve tenants of its clearinghouse beside its own** (D95, proposed: on
+`pymthouse/livepeer-builder-core` for Mike's review, not accepted). Its own tenant stays
+`LPB_CLEARINGHOUSE_TENANT_ID`, with `LPB_CLEARINGHOUSE_TOKEN`, and its runner list is read with that key.
+Its clearinghouse admin registers each other tenant by that tenant's admin key:
+
+| Route | What |
+| --- | --- |
+| `GET /v1/served-tenants` | The engine's own tenant (`home: true`) and each one registered, with when. No key is in the answer |
+| `PUT /v1/served-tenants/{tenant_id}`, body `{key}` | Serve the tenant. The clearinghouse reads the tenant's grant with the key first: a key it refuses, or one it answers for another tenant, is 400 and nothing is kept. The key goes to the engine's `SecretStore`, never to an answer or a log; one registered before is replaced, and its secret deleted |
+| `DELETE /v1/served-tenants/{tenant_id}` | Serve it no more: its key is deleted. Its actors' records stay, and their commands are 402 `not_provisioned` until it is registered again |
+| `POST` and `GET /v1/served-tenants/{tenant_id}/actors/{actor_id}/allocation` | The allotment and read of [above](#allotting-at-the-enterprises-engine), for that tenant: `ServedTenantsApi.allocations(tenant_id)` is `OwnAllocationsApi` with the tenant fixed, so nothing that takes a tenant is reached from a route that names none |
+
+- **Who.** This engine's `clearinghouse_admin` alone registers, forgets and lists (`admin.tenants`). The
+  routes are served on each listener, as T41's are, and each listener admits that key by its own rule
+  ([access.md](access.md#listeners)).
+- **A request's tenant is its caller's**: a JWT's tenant claim (`LPB_JWT_TENANT_CLAIM`), or the tenant of
+  an engine API key. Its jobs pay with its actors' allocations, allotted from its grant.
+- **One wire for each tenant.** Each is held to its tenant as the one wire was: it sends nothing until the
+  clearinghouse has said whose key it holds, and takes no answer about another. They share one HTTP client.
+  A served tenant's key is read from the store at its wire's first request, and again after a 401, so a
+  key registered or rotated on another replica is picked up.
+- **Cost sync reads every tenant under one checkpoint.** Each page reads one page of each tenant served,
+  and its cursor holds each tenant's position, so a tenant registered later starts from its first row. A
+  tenant whose key the clearinghouse refuses is left out of that page, with its position kept and
+  `costs.tenant_skipped` logged, and the others go on. The cursor an engine stored before it served
+  more is read as its own tenant's.
+- **What changed for a supplied allocation manager.** `ReadyBeforeCommands.ready_for_commands` takes the
+  command's tenant.
 
 ### The key an enterprise's engine is handed
 
