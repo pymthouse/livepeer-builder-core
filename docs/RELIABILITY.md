@@ -264,6 +264,7 @@ the ones that need someone is in [the operations guide](guides/operations.md#whe
 | `jobs.stream_finish_failed` | error | The end of a streamed job could not be written. The next start resolves it |
 | `jobs.streams_closed` | info | On stop: the open streams are closed, and `abandoned` counts those that did not finish in time |
 | `jobs.slot_release_failed` | error | An admission slot was not given back. One place fewer is free until a restart |
+| `token_funding.ended` | info | A token-priced job's funding ended, with the counts it signed (`input_signed`, `output_signed`), its bounds and its `reason` |
 | `sessions.ended` | info | A session ended |
 | `sessions.recovered` | warning | At start: `count` sessions that an earlier process left open were ended |
 | `sessions.held_by_keepalive` | warning | Only the runner's keepalive holds a session: its caller has sent nothing for `quiet_s` seconds, and it is still paid for |

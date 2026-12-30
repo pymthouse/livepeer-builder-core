@@ -105,6 +105,7 @@ WORK = {
     "http/job_handles.py",  # an async job's result and its cancel (ISS-26)
     "http/own_allocations.py",  # an enterprise engine's allotment of its own tenant's actors (T41)
     "http/served_tenants.py",  # the tenants a work engine serves beside its own, and their actors (D95)
+    "http/openai.py",  # the OpenAI routes: each a job on LPB_OPENAI_APP or LPB_OPENAI_MODELS
     "http/mcp.py",  # mounts the MCP endpoint, the work half's journey over another transport (ISS-30)
     "http/sessions.py",  # persistent sessions and their proxy (ISS-27)
     "http/session_relay.py",  # how a relayed socket starts and ends (ISS-27)
