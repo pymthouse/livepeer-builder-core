@@ -19,7 +19,8 @@ Optional capabilities are ``X | None`` members, decided once at construction: ``
 (the transport can stream), ``keys`` (engine API keys are on), ``payments.tenants`` (the tenant desk
 is on), ``payments.usage`` (the usage source reads one tenant's records), ``payments.wallet`` (the grants
 manager reports the escrow and the transport can ask the signer), ``runner_list`` (the discovery source
-holds the document it read). Check for ``None`` before use; never probe with ``hasattr``. Members
+holds the document it read), ``openai_apps`` (the app each OpenAI request runs; ``None``: no such
+routes). Check for ``None`` before use; never probe with ``hasattr``. Members
 are read-only properties so a wider protocol can narrow a member it combines.
 """
 
@@ -62,6 +63,7 @@ from livepeer_builder.contracts import (
     UsagePage,
     WalletReport,
 )
+from livepeer_builder.contracts.openai import OpenAIApps
 from livepeer_builder.protocols import Authenticator, EventFeed, SessionManager
 from livepeer_builder.protocols import SessionSocket as SessionSocket  # what sessions.connect hands out
 
@@ -226,6 +228,8 @@ class WorkApi(ActorApi, Protocol):
     def keys(self) -> KeysApi | None: ...
     @property
     def authenticator(self) -> Authenticator: ...
+    @property
+    def openai_apps(self) -> OpenAIApps | None: ...  # the app each OpenAI request runs; None: no such routes
 
 
 # -- the clearinghouse half ------------------------------------------------------------------------

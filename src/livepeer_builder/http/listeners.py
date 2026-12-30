@@ -72,6 +72,7 @@ from livepeer_builder.http.clearinghouse import (
     mount_runner_list_routes,
     mount_tenant_routes,
 )
+from livepeer_builder.http.openai import mount_openai_routes
 from livepeer_builder.http.work import mount_work_routes
 
 ListenerName = Literal["only", "public", "private"]
@@ -103,6 +104,8 @@ class RouteGroup:
 ROUTE_GROUPS: tuple[RouteGroup, ...] = (
     # the work half: jobs, the catalog, runners, costs, the allowance read and the engine's own keys
     RouteGroup(mount_work_routes, WORK_HALF),
+    # the OpenAI routes, each a job on the app LPB_OPENAI_APP or LPB_OPENAI_MODELS names; none without them
+    RouteGroup(mount_openai_routes, WORK_HALF),
     # a tenant's own routes, which name no tenant: a tenant admin's or an auditor's, never on the private one
     RouteGroup(mount_tenant_routes, CLEARINGHOUSE_HALF, served_on="public", allots=True),
     # the same routes with the tenant in the path: a clearinghouse admin's, never on the public one

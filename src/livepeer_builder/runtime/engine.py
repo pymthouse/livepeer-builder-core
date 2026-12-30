@@ -53,6 +53,7 @@ class BuilderEngine:
         self.costs = services.costs
         self.keys = services.keys
         self.runner_list = services.runner_list
+        self.openai_apps = settings.openai_apps()  # None: the OpenAI routes are not mounted
         self.admission = services.admission
         self.events = services.events
         self.sessions = services.sessions
