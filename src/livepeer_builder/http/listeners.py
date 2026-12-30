@@ -37,7 +37,10 @@ refuses to build it the app of one listener.
 role, stores each key for its own jobs and returns none (``deliver_allocation_keys=False``). A
 standalone clearinghouse, the ``clearinghouse`` role, hands each key to the caller once, at allotment
 and at rotation, and stores none (``True``): the enterprise's engine keeps it and signs at the
-clearinghouse's published signer itself. An engine in its ``work`` role mounts no route that allots.
+clearinghouse's published signer itself. An engine in its ``work`` role mounts none of the clearinghouse
+half's allotment routes. It allots its own tenant's actors at work routes of its own
+(``mount_own_allocation_routes``, T41), which store each key for its jobs as the ``both`` role does and
+take no ``deliver_allocation_keys``: they never hand a key over, in any role.
 ``create_app`` asks that function and passes the answer to ``mount_listener_routes``, for the app of one
 listener and for each app of two. It is one answer for both forms of a tenant's routes: on the public
 listener the caller handed the key is the tenant admin whose credential names the tenant, and on the
@@ -72,6 +75,9 @@ from livepeer_builder.http.clearinghouse import (
     mount_runner_list_routes,
     mount_tenant_routes,
 )
+from livepeer_builder.http.openai import mount_openai_routes
+from livepeer_builder.http.own_allocations import mount_own_allocation_routes
+from livepeer_builder.http.served_tenants import mount_served_tenant_routes
 from livepeer_builder.http.work import mount_work_routes
 
 ListenerName = Literal["only", "public", "private"]
@@ -103,6 +109,14 @@ class RouteGroup:
 ROUTE_GROUPS: tuple[RouteGroup, ...] = (
     # the work half: jobs, the catalog, runners, costs, the allowance read and the engine's own keys
     RouteGroup(mount_work_routes, WORK_HALF),
+    # the OpenAI routes, each a job on the app LPB_OPENAI_APP or LPB_OPENAI_MODELS names; none without them
+    RouteGroup(mount_openai_routes, WORK_HALF),
+    # an enterprise engine's allotment of its own tenant's actors, which stores each key (T41). It adds a
+    # route only on an engine that is a clearinghouse's tenant: the work role
+    RouteGroup(mount_own_allocation_routes, WORK_HALF),
+    # the tenants a work engine serves beside its own, and their actors' allotment (D95, proposed). Its
+    # clearinghouse admin's, whose key each listener's own rule admits as for T41's routes
+    RouteGroup(mount_served_tenant_routes, WORK_HALF),
     # a tenant's own routes, which name no tenant: a tenant admin's or an auditor's, never on the private one
     RouteGroup(mount_tenant_routes, CLEARINGHOUSE_HALF, served_on="public", allots=True),
     # the same routes with the tenant in the path: a clearinghouse admin's, never on the public one

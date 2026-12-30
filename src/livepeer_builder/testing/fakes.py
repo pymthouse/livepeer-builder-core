@@ -16,6 +16,7 @@ from livepeer_builder.contracts import (
     GrantPage,
     GrantRecord,
     JobRequest,
+    MeasuredUsage,
     Money,
     NewAllocationKey,
     PaymentReport,
@@ -103,12 +104,8 @@ StreamEvent = bytes | float | RunnerCallError
 
 @dataclass
 class StreamScript:
-    """What ScriptedStreamTransport hands back for one ``open``.
-
-    ``events`` play in order: ``bytes`` is a chunk, a number sleeps that many seconds before the next
-    event (for idle and total timeouts), and a RunnerCallError is raised mid-stream. ``open_delay_s``
-    delays the answer to ``open``; a transport that ``honors_deadline`` gives up after
-    ``first_byte_timeout_s`` the way SdkRunnerTransport does, one that does not just keeps waiting.
+    """Script a runner's response to open, then its chunks, pauses in seconds, and mid-stream errors.
+    With honors_deadline, an open delay beyond first_byte_timeout_s times out as it does in production.
     """
 
     events: list[StreamEvent] = field(default_factory=list)
@@ -118,6 +115,7 @@ class StreamScript:
     manifest_ids: tuple[str, ...] = ("manifest-1",)
     payment_sent: bool = True
     timings: CallTimings | None = None
+    usage: MeasuredUsage | None = None  # what a token-priced stream measured, once it ended
     released: bool = False  # the orchestrator released the paying session while the stream ran (T17)
     released_at_close: bool = False  # ... with its 404 landing as the stream closes: the race T17 names
     open_delay_s: float = 0.0
@@ -134,6 +132,10 @@ class ScriptedStream:
     @property
     def timings(self) -> CallTimings | None:
         return self._script.timings
+
+    @property
+    def usage(self) -> MeasuredUsage | None:
+        return self._script.usage
 
     @property
     def status_code(self) -> int:

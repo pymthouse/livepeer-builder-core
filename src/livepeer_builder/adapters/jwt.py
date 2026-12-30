@@ -60,6 +60,8 @@ class JwtSettings:
     token_types: tuple[str, ...] = ("at+jwt", "application/at+jwt")  # lower case; "jwt" is the opt-out
     max_lifetime_s: float = 3600.0  # exp - iat
     name_claim: str | None = "preferred_username"  # the display name for the operator's actor list (D48)
+    # attribute name -> claim: what a job keeps of the token (LPB_JWT_ATTRIBUTE_CLAIMS), never an identity
+    attribute_claims: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         if (self.tenant_claim is None) == (self.tenant_id is None):  # neither has a default
@@ -435,6 +437,7 @@ class JwtBearerAuthenticator:
                 method="jwt", issuer=settings.issuer, credential_id=jti if isinstance(jti, str) else None
             ),
             display_name=name[:200] if isinstance(name, str) and name else None,
+            attributes=jwt_claims.attributes(claims, settings.attribute_claims),
         )
 
 
@@ -457,6 +460,7 @@ def jwt_authenticator(settings: EngineSettings, *, timeout_s: float = 3.0) -> Jw
         token_types=settings.jwt_token_types,
         max_lifetime_s=settings.jwt_max_lifetime_s,
         name_claim=settings.jwt_name_claim,
+        attribute_claims=tuple(settings.jwt_attribute_claims.items()),
     )
     client = httpx.AsyncClient(timeout=timeout_s, follow_redirects=False)
     keys = JwksCache(
