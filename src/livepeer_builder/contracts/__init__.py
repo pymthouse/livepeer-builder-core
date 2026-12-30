@@ -123,16 +123,32 @@ from livepeer_builder.contracts.sessions import (
     SessionState,
 )
 from livepeer_builder.contracts.settlement import OpenPayment, OpenPayments, PaymentAnswer, Settlement
+from livepeer_builder.contracts.usage_events import (
+    USAGE_EVENT_TYPES,
+    CostFigures,
+    DeliveredJob,
+    JobCostReport,
+    UsageEvent,
+    UsageEventEntry,
+    UsageEventKind,
+    cost_difference,
+    cost_figures,
+    usage_event_id,
+)
 
 __all__ = [
     "CREDENTIAL_CUSTODIES",
     "DEFAULT_ACTOR_PERMISSIONS",
     "OPERATION_REPLAYED",
     "OPERATION_RESUMED",
+    "USAGE_EVENT_TYPES",
     "AccessKey",
     "ActorAllocation",
+    "CostFigures",
+    "DeliveredJob",
     "ActorContext",
     "AllocationRead",
+    "AllocationTopUpRequest",
     "AllocationStatus",
     "AllocationTopUpRequest",
     "AllotRequest",
