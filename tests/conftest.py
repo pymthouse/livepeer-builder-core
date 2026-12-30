@@ -80,7 +80,7 @@ async def _migrated_schema() -> str:
         path = Path(directory) / "template.db"
         opened = await SqlStore.connect(f"sqlite+aiosqlite:///{path}")
         await opened.close()
-        with sqlite3.connect(path) as connection:
+        with contextlib.closing(sqlite3.connect(path)) as connection:
             connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
             script = "\n".join(connection.iterdump())
     if 'INSERT INTO "lpb_alembic_version"' not in script:

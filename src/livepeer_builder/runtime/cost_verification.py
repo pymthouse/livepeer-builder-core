@@ -50,7 +50,9 @@ async def verify_costs(settings: EngineSettings) -> CostVerification:
         def keep(_: object, close: Callable[[], Awaitable[None]]) -> None:
             stack.push_async_callback(close)
 
-        source = payment_defaults(settings, keep, nothing, RoutingSecretStore(None)).usage_source()
+        source = payment_defaults(
+            settings, keep, nothing, RoutingSecretStore(None), serve_tenants=False
+        ).usage_source()
         if source is None:
             raise ProviderUnavailable("no usage source is configured: there is no ledger to verify against")
         return await verify_books(settings.database_url, source, SystemClock())

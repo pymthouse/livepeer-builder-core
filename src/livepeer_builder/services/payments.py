@@ -8,8 +8,7 @@ An allocation is allotted from its tenant's grant, and a tenant's id is its gran
 command takes a separate grant id. Every command names the tenant it acts on to the access policy, so a
 tenant admin is confined to its own tenant there, before any lookup or provider call.
 
-Every provider write that moves money carries an idempotency key derived from
-(engine_id, operation, step), so a retried command never applies twice.
+Provider writes use (engine_id, operation, step) for idempotency.
 """
 
 from collections.abc import Awaitable, Callable
@@ -49,6 +48,7 @@ from livepeer_builder.protocols import (
 )
 from livepeer_builder.services.actor_writes import ActorWrites, began_as, begins_as, sends_nothing
 from livepeer_builder.services.allocation_delivery import DeliverySecrets, delivered
+from livepeer_builder.services.allocation_funding import expect_held, fund_target, top_up_target
 from livepeer_builder.services.allocation_read import for_a_builder, known_actors, with_allowance
 from livepeer_builder.services.grants import allotted_from_grant, idempotency_key, manager_for_command
 from livepeer_builder.services.ledger import OperationLedger, RunningOperation
@@ -287,7 +287,9 @@ class PaymentsService:
         """Add to the actor's allocation, on the ledger (D57). A top-up acts only on the allocation it
         began on, which its record notes as it begins (Mike, 29 November 2026; #158). Repeated after the
         actor was revoked and allotted again, it sends nothing for the new allocation and answers with
-        the one it began on, ``revoked``, as it does when that happened while it was at the provider."""
+        the one it began on, ``revoked``, as it does when that happened while it was at the provider. One
+        that names an ``expected_allocation_id`` the actor did not hold as it began is refused, with no
+        provider call (``services/allocation_funding.py``)."""
         self._policy.check(admin, Operation.ADMIN_ALLOCATIONS, _allocation(tenant_id, actor_id))
         actor = await self._require_actor(tenant_id, actor_id)
         if request.amount.currency != actor.currency or request.amount.amount <= 0:
@@ -298,17 +300,19 @@ class PaymentsService:
 
         async def steps(run: RunningOperation) -> ActorAllocation:
             began = began_as(run.record)
+            expect_held(began, request)  # the allocation the request names, if it names one
             if began.allocation_id != actor.allocation_id:  # allotted again since: not this top-up's
                 return self._writes.revoked(began)
-            await (manager or await self._manager_for(tenant_id, actor_id)).top_up_allocation(
-                actor.allocation_id,
-                request.amount,
-                idempotency_key(self._engine_id, f"fund:{actor.allocation_id}:{ref}", "fund"),
-            )
+            ref = f"fund:{actor.allocation_id}:{request.operation_ref}"
+            key = idempotency_key(self._engine_id, ref, "fund")
+            funder = manager or await self._manager_for(tenant_id, actor_id)
+            await top_up_target(funder, actor.allocation_id, request, key)
             return await self._writes.topped_up(actor, began)  # exhausted becomes active (#115, C4)
 
-        target = {"tenant_id": tenant_id, "actor_id": actor_id, "amount": request.amount}
-        return await self._ledger.run(admin, "top_up", ref, target, steps, _ACTOR, context=begins_as(actor))
+        target = fund_target(tenant_id, actor_id, request)
+        return await self._ledger.run(
+            admin, "top_up", request.operation_ref, target, steps, _ACTOR, context=begins_as(actor)
+        )
 
     async def top_up_grant(self, admin: ActorContext, tenant_id: str, request: TopUpRequest) -> None:
         """Add to a tenant's grant, whose id is the tenant's id. Only a clearinghouse admin enlarges a
