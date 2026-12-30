@@ -94,6 +94,7 @@ WORK = {
     "http/session_relay.py",  # how a relayed socket starts and ends (ISS-27)
     "http/streaming.py",
     "http/work.py",
+    "http/openai.py",  # the OpenAI routes: each a job on LPB_OPENAI_APP or LPB_OPENAI_MODELS
 }
 # Tenants, grants, allocations, payment keys, usage and the runner list.
 CLEARINGHOUSE = {

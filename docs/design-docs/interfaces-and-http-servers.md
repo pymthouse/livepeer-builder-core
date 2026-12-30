@@ -72,8 +72,9 @@ and cost sync. `ClearinghouseApi` is the clearinghouse half: tenants and their g
 `http/` each set of routes is typed against its half, and `create_app` against `EngineApi`, which is both. Optional capabilities are `X?` members decided once at construction:
 `jobs.streaming` (the transport can stream), `keys` (engine API keys are on), `payments.tenants`
 (the tenant desk is on), `payments.usage` (the usage source reads one tenant's records), `payments.wallet`
-(the grants manager reports the escrow and the transport can ask the signer) and `runner_list` (the
-discovery source holds the document it read). Callers check for `None`; nothing probes with `hasattr`.
+(the grants manager reports the escrow and the transport can ask the signer), `runner_list` (the
+discovery source holds the document it read) and `openai_apps` (the app each OpenAI request runs;
+`None`: no such routes). Callers check for `None`; nothing probes with `hasattr`.
 
 ```mermaid
 classDiagram
@@ -96,6 +97,7 @@ classDiagram
         +costs EngineCostsApi
         +keys KeysApi?
         +authenticator Authenticator
+        +openai_apps OpenAIApps?
     }
     class ClearinghouseApi {
         <<interface>>
