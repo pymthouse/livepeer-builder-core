@@ -23,7 +23,10 @@ clearinghouse or shared. This file then holds five things:
 3. Every protocol is classified here, so a sixth way to reach payments cannot arrive unnoticed.
 4. Each set of routes is typed against its own half of the facade (``WorkApi``, ``ClearinghouseApi``),
    so mypy refuses a work route that calls a clearinghouse command. Of payments, the work half's facade
-   offers the allowance read alone.
+   offers the allowance read, and ``own_allocations``: the allotment and allocation read of the engine's
+   own tenant, which exists only in the ``work`` role and names no tenant (T41, the owner's decision of
+   30 November 2026). That allotment reaches the clearinghouse through ``AllocationManager``, one of the
+   five ports.
 5. That read (``GET /v1/allowance``) reaches the allocation through the ``AllowanceReader`` port.
 
 ``test_layers.py`` closes the other doors: nothing in ``services/`` or ``http/`` may import an adapter
@@ -34,7 +37,8 @@ role, where it is stronger:
 
 6. Every group of routes a role serves is of that role's half: it is mounted from a module of that half
    and typed against that half's facade. So an engine in its ``work`` role serves no route that can
-   reach a clearinghouse command, and one in its ``clearinghouse`` role none that can run a job.
+   reach a clearinghouse command but its own tenant's allotment (point 4), and one in its
+   ``clearinghouse`` role none that can run a job.
 7. Behind the five ports of an engine in its ``work`` role is a payment clearinghouse and nothing else:
    the role alone chooses the adapters, and the ones it chooses import nothing of Batteries. In its
    other two roles the engine holds no clearinghouse adapter.
@@ -51,7 +55,15 @@ from livepeer_builder import EngineSettings, api, protocols
 from livepeer_builder.http import listeners
 from livepeer_builder.http.clearinghouse import mount_clearinghouse_routes
 from livepeer_builder.http.work import mount_work_routes
-from livepeer_builder.protocols import clearinghouse, conditional_writes, event_log, persistence, sessions
+from livepeer_builder.protocols import (
+    clearinghouse,
+    conditional_writes,
+    event_log,
+    persistence,
+    served_tenants,
+    sessions,
+    usage_events,
+)
 from livepeer_builder.runtime import payment_defaults
 from livepeer_builder.services.costs import CostService, CostSyncWorker
 from livepeer_builder.services.dispatch import Dispatcher
@@ -88,20 +100,28 @@ WORK = {
     "services/streams.py",
     "services/usage_intake.py",
     "services/usage_reports.py",
+    "services/usage_event_shapes.py",  # what each job event says (job events)
+    "services/usage_events.py",  # the publisher of job events
     "http/job_handles.py",  # an async job's result and its cancel (ISS-26)
+    "http/own_allocations.py",  # an enterprise engine's allotment of its own tenant's actors (T41)
+    "http/served_tenants.py",  # the tenants a work engine serves beside its own, and their actors (D95)
     "http/mcp.py",  # mounts the MCP endpoint, the work half's journey over another transport (ISS-30)
     "http/sessions.py",  # persistent sessions and their proxy (ISS-27)
     "http/session_relay.py",  # how a relayed socket starts and ends (ISS-27)
     "http/streaming.py",
     "http/work.py",
+    "http/openai.py",  # the OpenAI routes: each a job on LPB_OPENAI_APP or LPB_OPENAI_MODELS
 }
 # Tenants, grants, allocations, payment keys, usage and the runner list.
 CLEARINGHOUSE = {
     "services/actor_writes.py",
     "services/allocation_read.py",  # an allocation with its amounts, for a tenant's admin (#168)
     "services/allocation_delivery.py",
+    "services/allocation_funding.py",  # what a top-up of one actor's allocation checks and sends
     "services/grants.py",
     "services/payment_key_records.py",  # what a payment-key command's record notes, and its readers (#158)
+    "services/own_allocations.py",  # PaymentsService.allot with the work engine's tenant fixed (T41)
+    "services/served_tenants.py",  # the tenant admin keys a work engine serves (D95, proposed)
     "services/payment_keys.py",
     "services/payments.py",
     "services/runner_list.py",  # the list a clearinghouse publishes: it reaches no work module
@@ -165,7 +185,16 @@ PORTS = SIGNING_INSIDE | {"CredentialResolver", "AllocationManager", "AllowanceR
 # ReadyBeforeCommands is how an allocation manager learns something of its provider before a command's
 # record is begun (#165): at a clearinghouse, whose tenant admin key the engine holds. PaymentsService
 # awaits it on the manager it already holds, and it reaches nothing new.
+# ConditionalAllocationFund is how an allocation manager has its provider refuse a top-up for any
+# allocation but the one the request names: at a clearinghouse, whose routes name an actor. The top-up
+# asks it of the manager it already holds, and it reaches nothing new.
+# ServedTenantKeys and ServedTenantRepo are where an engine in its work role keeps the admin keys of the
+# tenants it serves beside its own (D95, proposed): credentials, which the work half never reaches. The
+# clearinghouse half's ServedTenants registers them, and the work routes reach it through ServedTenantsApi.
 BEHIND_THE_PORTS = {
+    "ServedTenantKeys",
+    "ServedTenantRepo",
+    "ConditionalAllocationFund",
     "SecretStore",
     "WritableSecretStore",
     "SecretRepo",
@@ -209,6 +238,8 @@ NOT_PAYMENTS = {
     "EventFeed",
     "EventRepo",
     "SessionManager",
+    "UsageEventRepo",  # the outbox of job events: what the engine tells a sink about the jobs it ran
+    "UsageEventSink",
 }
 FIVE = (
     "The work half reaches payments only through five ports: signing inside RunnerTransport, "
@@ -223,7 +254,7 @@ def module_file(name: str) -> str | None:
         return None
     for candidate in (SRC.joinpath(*parts[1:]).with_suffix(".py"), SRC.joinpath(*parts[1:], "__init__.py")):
         if len(parts) > 1 and candidate.is_file():
-            return str(candidate.relative_to(SRC))
+            return candidate.relative_to(SRC).as_posix()
     return "__init__.py" if len(parts) == 1 else None
 
 
@@ -290,7 +321,16 @@ def protocol_names(relative: str) -> set[str]:
 def declared_protocols() -> set[str]:
     return {
         name
-        for module in (protocols, clearinghouse, conditional_writes, event_log, persistence, sessions)
+        for module in (
+            protocols,
+            clearinghouse,
+            conditional_writes,
+            event_log,
+            persistence,
+            served_tenants,
+            sessions,
+            usage_events,
+        )
         for name, value in vars(module).items()
         if isinstance(value, type)
         and getattr(value, "_is_protocol", False)
@@ -403,6 +443,41 @@ def test_the_work_half_of_the_facade_offers_of_payments_the_allowance_read_alone
     )
 
 
+def test_the_work_half_allots_only_its_own_tenants_actors() -> None:
+    """T41, the owner's decision of 30 November 2026: an engine in its work role allots its own
+    tenant's actors at work routes. The facade member that does it takes no tenant, so a work route
+    cannot name another one, and it offers allotment and the allocation read, and no other allocation
+    command."""
+    offered = typing.get_type_hints(api.WorkApi.own_allocations.fget)["return"]
+    assert offered == api.OwnAllocationsApi | None
+    assert members(api.OwnAllocationsApi) == {"tenant_id", "allot", "get"}, (
+        f"OwnAllocationsApi offers {sorted(members(api.OwnAllocationsApi))}. {FIVE} The work half allots "
+        "its own tenant's actors and reads their allocations (T41), and nothing more: a top-up, a status, "
+        "a revoke or a rotation over REST is a clearinghouse command, on ClearinghouseApi, unless the "
+        "owner decides otherwise and this test is changed with the decision."
+    )
+    for method in ("allot", "get"):
+        taken = typing.get_type_hints(getattr(api.OwnAllocationsApi, method))
+        assert "tenant_id" not in taken, (
+            f"OwnAllocationsApi.{method} takes a tenant_id. The tenant is the engine's own "
+            "(LPB_CLEARINGHOUSE_TENANT_ID), fixed when the engine is built: no caller names it."
+        )
+
+
+def test_the_work_half_serves_other_tenants_only_through_their_own_fixed_allotment() -> None:
+    """D95 (proposed): an engine in its work role may serve tenants beside its own. Their actors are
+    allotted through the T41 facade with the tenant fixed (``ServedTenantsApi.allocations``), so no
+    allotment method takes a tenant, and the facade offers keys and that allotment, nothing more."""
+    offered = typing.get_type_hints(api.WorkApi.served_tenants.fget)["return"]
+    assert offered == api.ServedTenantsApi | None
+    assert members(api.ServedTenantsApi) == {"register", "forget", "served", "allocations"}, (
+        f"ServedTenantsApi offers {sorted(members(api.ServedTenantsApi))}. {FIVE} A work engine registers "
+        "the tenants it serves and allots their actors through OwnAllocationsApi (D95, proposed), and "
+        "nothing more: any other allocation command is a clearinghouse command, on ClearinghouseApi."
+    )
+    assert typing.get_type_hints(api.ServedTenantsApi.allocations)["return"] is api.OwnAllocationsApi
+
+
 def test_the_clearinghouse_half_of_the_facade_offers_no_work() -> None:
     work_only = {"jobs", "discovery", "costs", "events", "sessions"}
     assert work_only <= members(api.WorkApi)
@@ -510,11 +585,12 @@ def test_an_engine_in_its_work_role_holds_no_adapter_that_reaches_batteries() ->
     as every role that pays does (``_OwnSigning``). The other two roles hold no remote adapter: a
     clearinghouse is nobody's tenant."""
     remote = adapters_named_in("ThroughClearinghouse")
-    assert remote == {"clearinghouse", "clearinghouse_wire"}, (
+    assert remote == {"clearinghouse", "clearinghouse_tenants"}, (
         f"ThroughClearinghouse (runtime/payment_defaults.py) builds adapters from {sorted(remote)}. "
         f"{FIVE} For an engine in its work role allotment, the allowance and usage reach the payment "
         "clearinghouse: the remote adapters (adapters/clearinghouse.py, over "
-        "adapters/clearinghouse_wire.py). It holds no address or credential of Batteries."
+        "adapters/clearinghouse_wire.py, one for each tenant it serves: adapters/clearinghouse_tenants.py). "
+        "It holds no address or credential of Batteries."
     )
     signing = adapters_named_in("_OwnSigning")
     assert signing == {"sdk"}, (
