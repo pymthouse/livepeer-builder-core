@@ -48,6 +48,7 @@ from livepeer_builder.contracts.health import (
     ProbeOutcome,
     PurgeReport,
     Role,
+    UsageEventsFailureCode,
 )
 from livepeer_builder.contracts.jobs import (
     Attempt,
@@ -86,6 +87,7 @@ from livepeer_builder.contracts.payments import (
     ActorAllocation,
     AllocationRead,
     AllocationStatus,
+    AllocationTopUpRequest,
     AllotRequest,
     Allowance,
     CredentialCustody,
@@ -100,6 +102,7 @@ from livepeer_builder.contracts.payments import (
     PaymentKey,
     SecretRef,
     SeenActor,
+    ServedTenant,
     SignerNotReady,
     SignerReadiness,
     TenantGrant,
@@ -131,6 +134,7 @@ __all__ = [
     "ActorContext",
     "AllocationRead",
     "AllocationStatus",
+    "AllocationTopUpRequest",
     "AllotRequest",
     "Allowance",
     "Attempt",
