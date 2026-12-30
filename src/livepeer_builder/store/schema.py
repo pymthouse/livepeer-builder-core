@@ -96,6 +96,8 @@ jobs = Table(
     Column("claims", Integer, nullable=False, server_default=text("0")),
     # How many of those claims were given back by a job that only had to wait: not counted toward the three
     Column("claims_given_back", Integer, nullable=False, server_default=text("0")),
+    # 0101: the caller's attributes when the job was created, for its events; null when it had none
+    Column("attributes", JSON, nullable=True),
     # ISS-49: the job has ended and its final cost is not stored yet
     Column("cost_open", Boolean, nullable=False, server_default=false()),
 )
@@ -305,6 +307,42 @@ job_results = Table(
     Column("expires_at", UTCDateTime, nullable=True),  # None: kept until the job is purged
 )
 Index("lpb_job_results_expires", job_results.c.expires_at)
+
+# -- 0101: job events (docs/contracts/engine.md#job-events) ------------------------------------------------
+
+# The outbox of job events: one row per event the engine owes its sink, written in the transaction that
+# ended the job (``delivered``) or stored its cost (``cost``: one when it is first observed, then one per
+# correction, each with the money it carries in ``figures``). A delivered event is built when it is sent,
+# from the job. ``sent_at`` is set once the sink took it; ``parked`` once the sink refused it, with the
+# reason, until an operator sends it again. Deleted with its job.
+usage_events = Table(
+    "lpb_usage_events",
+    metadata,
+    Column("id", String(64), primary_key=True),  # job/<job id>/<kind>[/<revision>]
+    Column("kind", String(16), nullable=False),
+    Column("job_id", String(36), ForeignKey(JOB_ID, ondelete="CASCADE"), nullable=False),
+    Column("revision", Integer, nullable=False, server_default=text("1")),  # a cost's: 1, then per correction
+    Column("figures", JSON, nullable=True),  # a cost's money (CostFigures); null for a delivered event
+    Column("created_at", UTCDateTime, nullable=False),
+    Column("attempts", Integer, nullable=False, server_default=text("0")),
+    Column("next_attempt_at", UTCDateTime, nullable=True),  # None: due now
+    Column("sent_at", UTCDateTime, nullable=True),
+    Column("parked", String(64), nullable=True),  # why the sink refused it; None while it is to be sent
+)
+Index("lpb_usage_events_due", usage_events.c.sent_at, usage_events.c.parked, usage_events.c.created_at)
+Index("lpb_usage_events_job", usage_events.c.job_id)
+
+# -- 0102: tenants a work engine serves beside its own (D95, proposed) -----------------------------------
+
+# The secret-store reference of each tenant admin key the engine's admin registered. The key itself is
+# in the secret store; the engine's own tenant is a setting and has no row.
+served_tenants = Table(
+    "lpb_served_tenants",
+    metadata,
+    Column("tenant_id", String(ID), primary_key=True),
+    Column("secret_ref", Text, nullable=False),
+    Column("registered_at", UTCDateTime, nullable=False),
+)
 
 # -- persistent sessions (ISS-27, D70) -------------------------------------------------------------------
 # ``relay`` is how the session's relayed WebSocket carries its start and end.
