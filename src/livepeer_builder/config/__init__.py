@@ -1,6 +1,8 @@
-"""Config layer: engine settings from ``LPB_*`` environment variables (docs/RELIABILITY.md#configuration)."""
+"""Config layer: engine settings from ``LPB_*`` environment variables (docs/RELIABILITY.md#configuration).
 
-import base64
+The OpenAI routes' settings (``openai.py``) and pairs (``pairs.py``) mix into ``EngineSettings``.
+"""
+
 import os
 from collections.abc import Mapping
 from typing import Any, Literal
@@ -16,6 +18,8 @@ from pydantic import (
     model_validator,
 )
 
+from livepeer_builder.config.keys import generate_secret_key as generate_secret_key
+from livepeer_builder.config.openai import OpenAISettings
 from livepeer_builder.contracts import Contract, Currency, Role
 from livepeer_builder.contracts.access import CLEARINGHOUSE_TAKES_KEYS, resource_refusal, role_claim_refusal
 from livepeer_builder.contracts.common import GrantId, without_input
@@ -61,7 +65,7 @@ def _runner_list_by_default(values: dict[str, Any]) -> dict[str, Any]:
 COMMA_SEPARATED = ("auth", "jwt_algorithms", "jwt_token_types", "jwt_audience", "mcp_allowed_origins")
 
 
-class EngineSettings(Contract):
+class EngineSettings(OpenAISettings, Contract):  # config/openai.py
     # A refused value is never echoed (a setting may be a secret): this hides it from str(error), and
     # _a_refusal_holds_no_value every other form (tests/unit/test_settings_refusals.py tries every refusal).
     model_config = ConfigDict(hide_input_in_errors=True)  # merged with Contract's frozen, extra="forbid"
@@ -493,8 +497,3 @@ class EngineSettings(Contract):
         (#112, C23)."""
         source = os.environ if env is None else env
         return source.get(ENV_PREFIX + "DATABASE_URL") or DEFAULT_DATABASE_URL
-
-
-def generate_secret_key() -> str:
-    """A new ``LPB_SECRET_KEY``: 32 random bytes, URL-safe base64 (the Fernet key format)."""
-    return base64.urlsafe_b64encode(os.urandom(32)).decode()
