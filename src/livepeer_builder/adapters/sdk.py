@@ -27,7 +27,7 @@ from livepeer_builder.adapters.signer_state import require_state
 from livepeer_builder.contracts import JobRequest, Runner, RunnerReply, SignerNotReady, SignerReadiness
 from livepeer_builder.contracts.payments import payable_rate
 from livepeer_builder.errors import InvalidRequest
-from livepeer_builder.protocols import OnSigned
+from livepeer_builder.protocols import OnSigned, TokenBillingPort
 from livepeer_builder.utils import json_body
 
 _LOG = logging.getLogger(__name__)
@@ -202,11 +202,20 @@ class SdkRunnerTransport:
     ``ended`` gets the final counts of signings when the call's paying is over (ISS-49).
     """
 
-    def __init__(self, signer_url: str | None, max_payment_challenge_retries: int = 3) -> None:
+    def __init__(
+        self,
+        signer_url: str | None,
+        max_payment_challenge_retries: int = 3,
+        *,
+        token_billing: TokenBillingPort | None = None,
+    ) -> None:
         if signer_url is not None:
             require_state()
         self._signer_url = signer_url
         self._retries = max_payment_challenge_retries
+        # A port a per-token price is paid through (D94). An external package supplies one by direct
+        # dependency; the engine's own default builds none, so a tokens rate is refused before any payment.
+        self._token_billing = token_billing
 
     @property
     def pays(self) -> bool:
@@ -221,6 +230,7 @@ class SdkRunnerTransport:
         self, runner: Runner, request: JobRequest, credential: str | None, events: PaymentEvents
     ) -> PaidRequest:
         signer_url = self._signer_url if credential is not None else None
+        port = self._token_billing
         return PaidRequest(
             runner_address(runner.url, request.path),  # sent as built, and still the runner's (#113, C3)
             method=request.method,
@@ -238,6 +248,8 @@ class SdkRunnerTransport:
             retries=self._retries,
             events=events,
             orchestrator_url=runner.orchestrator_url,
+            max_context=None if port is None else port.context_limit(runner.metadata),
+            token_billing=port,
         )
 
     async def call(
@@ -303,6 +315,7 @@ class SdkRunnerTransport:
             timings=events.timer.timings,
             size_bytes=body.size_bytes,
             sha256=body.sha256,
+            usage=paid.usage,
         )
 
     async def open(

@@ -126,6 +126,7 @@ def test_every_marked_function_is_asked_by_keyword() -> None:
         "mount_runner_list_routes",
         "mount_tenant_routes",
         "mount_named_tenant_routes",
+        "mount_own_allocation_routes",
         "_health_routes",
     }
 
@@ -153,7 +154,7 @@ async def test_a_mount_function_takes_the_app_by_keyword_as_by_position(
     for app in (by_position, by_keyword, mixed):
         assert all(isinstance(route, EngineRoute) for route in served(app).values())
         assert app.router.route_class is APIRoute  # and a route the app adds next is its own
-    if name != "mount_runner_list_routes":  # which adds none where the engine holds no runner list
+    if name not in {"mount_runner_list_routes", "mount_own_allocation_routes"}:  # optional services
         assert served(by_keyword)
 
 

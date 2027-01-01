@@ -363,6 +363,91 @@ def value_error(setting: str | None, words: str) -> tuple[str, tuple[str, ...], 
 # of words, or that the rule refuses for being empty or absent, can carry neither: those cases still check
 # the credentials beside it.
 RULE_REFUSALS: dict[str, list[Refused]] = {
+    "_pairs": [
+        Refused(
+            "an attribute claim that is no name=claim pair",
+            {"jwt_attribute_claims": CREDENTIAL},
+            value_error(
+                "jwt_attribute_claims",
+                "LPB_JWT_ATTRIBUTE_CLAIMS takes name=claim pairs separated by commas, each name once, such "
+                "as client_id=azp,external_user_id=sub",
+            ),
+        ),
+    ],
+    "_model_pairs": [
+        Refused(
+            "an OpenAI model that is no model=app pair",
+            {"openai_models": CREDENTIAL},
+            value_error(
+                "openai_models",
+                "LPB_OPENAI_MODELS takes model=app pairs separated by commas, each model once, such as "
+                "Qwen4-35B-A3B=blueclaw/chat/qwen4-35b-a3b",
+            ),
+        ),
+    ],
+    "_model_names": [
+        Refused(
+            "an OpenAI model's app longer than an app",
+            {"openai_models": f"m={CREDENTIAL * 20}"},
+            value_error(
+                "openai_models",
+                "each LPB_OPENAI_MODELS model is text of at most 200 characters, and each app text of at "
+                "most 256",
+            ),
+        ),
+    ],
+    "_one_way": [
+        Refused(
+            "both the one OpenAI app and a map of them",
+            {"openai_app": CREDENTIAL, "openai_models": f"m={CREDENTIAL}"},
+            value_error(
+                None,
+                "set LPB_OPENAI_APP (one app for every request) or LPB_OPENAI_MODELS (the app each model "
+                "runs on), not both",
+            ),
+        ),
+    ],
+    "_names": [
+        Refused(
+            "an attribute name that starts with a digit",
+            {"jwt_attribute_claims": f"1{CREDENTIAL}=azp"},
+            value_error(
+                "jwt_attribute_claims",
+                "each LPB_JWT_ATTRIBUTE_CLAIMS name starts with a letter or _, then up to 63 letters, "
+                "digits, _, . or -; each claim is a claim name without spaces, = or ,",
+            ),
+        ),
+    ],
+    "_subject_name": [
+        Refused(
+            "a subject attribute that is no attribute's name",
+            {"usage_events_subject_attribute": f"not {CREDENTIAL}"},
+            value_error(
+                "usage_events_subject_attribute",
+                "LPB_USAGE_EVENTS_SUBJECT_ATTRIBUTE must be an attribute's name, such as billing_subject",
+            ),
+        ),
+    ],
+    "_sink_url": [
+        Refused(
+            "a sink URL with userinfo",
+            {"usage_events_url": f"https://events:{CREDENTIAL}@sink.invalid/events"},
+            value_error(
+                "usage_events_url",
+                "LPB_USAGE_EVENTS_URL must be an http:// or https:// URL with a host and no userinfo, "
+                "query, fragment or whitespace, such as https://openmeter.cloud/api/v1/events",
+            ),
+        ),
+    ],
+    "_token_needs_a_sink": [
+        Refused(
+            "a sink token without a sink",
+            {"usage_events_token": CREDENTIAL},
+            value_error(
+                None, "LPB_USAGE_EVENTS_TOKEN is set without LPB_USAGE_EVENTS_URL, the sink it is for"
+            ),
+        ),
+    ],
     "_signer_url_holds_no_secret": [
         Refused(
             "a signer URL with userinfo",

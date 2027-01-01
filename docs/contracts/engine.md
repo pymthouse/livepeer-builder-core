@@ -558,7 +558,8 @@ on a status of 300 or more, and the job is recorded failed beside it
 response back **as it arrives**: a `JobStream` with the `Job` (state `running` until the stream
 ends), the runner's `status_code` and `content_type`, and an async iterator of `bytes`. The engine
 moves bytes; it never interprets them, so server-sent events, ndjson and audio all ride the same
-path (D29). Streaming is a delivery choice, not an execution mode: `mode` stays `immediate`.
+path (D29). The one exception is a token-priced runner's reply ([OpenAI routes](#openai-routes), D94 (8)),
+whose events the engine reads on their way to record the job's usage. Streaming is a delivery choice, not an execution mode: `mode` stays `immediate`.
 `jobs.streaming` is `None` when the configured transport cannot stream (D33); the REST route then
 answers 400.
 
@@ -803,6 +804,62 @@ The conditional write is optional for a store (`UsageOnceRepo.set_usage_once` in
 packaged SQL store has it. With a supplied store without it, the engine checks the job it read and
 calls `set_usage`, which updates unconditionally: a repeat is answered as in the table, but two reports
 at the same moment can still both succeed, the later write replacing the earlier.
+
+## Job events
+
+An engine that runs jobs can tell a billing system about each job it ran, as it happens. It sends two
+CloudEvents 1.0 per job at most, in batches, to the sink named by `LPB_USAGE_EVENTS_URL`
+([configuration](../RELIABILITY.md#configuration)), or to a sink the deployment supplies
+(`EngineSupply.usage_sink`, a `UsageEventSink`). The engine carries no prices: each event gives a
+quantity or the wholesale cost, and the billing system prices it. With OpenMeter as the sink, a meter
+counts or sums an event's data, and a merchant's rate card prices the meter.
+
+| Type | When | `time` | `data` |
+| --- | --- | --- | --- |
+| `livepeer.job.delivered` | The job ended `succeeded` | the job's end | `DeliveredJob`: the job, its tenant, actor and `attributes`, the app, capability, model and mode, `duration_ms` from its start (its claim, for an async job) to its end, the number of runner calls, the runner that delivered, and the job's measured usage when it was reported by then |
+| `livepeer.job.cost` | The job's cost was first stored `observed`, for a failed job too (revision 1); then each time a correction changed it (`corrected`, revision 2 and on) | when that cost was stored | `JobCostReport`: the same job fields, its state, `status`, `revision`, `fees`, `billable` (the delivered attempts only, D52) and the fees by cost class. Revision 1 carries the whole cost and each later one the difference, so the sum of a job's cost events is its cost. Money is an exact decimal sent as a string, negative in a correction that lowered it; a USD fee the provider did not price has no figure, never zero, and neither has a difference with an unpriced side |
+
+**No nulls on the wire.** The HTTP sink leaves out every field that has no value (a model, a runner, a
+USD fee the provider did not price) instead of sending `null`, which OpenMeter's ingest refuses. A
+supplied sink receives the `UsageEvent` itself, where such a field is `None`.
+
+**Identity.** An event's `id` is `job/<job id>/delivered`, `job/<job id>/cost`, or
+`job/<job id>/cost/<revision>` for a correction, and its `source` is
+`LPB_ENGINE_ID`. Both are the same on every send, so a sink that drops repeats by `id` and `source`, as
+OpenMeter does, counts each event once. `subject` is the value of the job attribute
+`LPB_USAGE_EVENTS_SUBJECT_ATTRIBUTE` names (for example `billing_subject`, the payer's customer at the
+billing system), or the job's actor.
+
+**Attributes.** A job keeps the caller's `ActorContext.attributes` from when it was created
+(`Job.attributes`). With JWT bearer, `LPB_JWT_ATTRIBUTE_CLAIMS` says which claims of the token they are
+([access.md](access.md#jwt-bearer)). An engine API key carries none, so its jobs' events name the actor
+alone.
+
+**Delivery: at least once, and never lost.** The event is recorded in the transaction that ends the job,
+or that stores its cost, in the outbox table `lpb_usage_events`. A cost event's money is fixed there:
+the transaction works out the difference from what the job's earlier cost events carry, so two cost syncs
+at once never report one change twice, and a save that changes nothing owes nothing. No event is recorded
+twice, and a job that ended before revision 0018 owes none. Every event is recorded whether or not a sink
+is set: a sink set later receives what the engine kept, from the oldest. The engine reads the outbox and
+builds each event from the job and its cost as stored then.
+
+- A batch the sink took (any 2xx) is marked sent.
+- A batch it could not take now (no answer, a timeout, 408, 429, a 5xx, or any error a supplied sink
+  raises) is sent again later, after `LPB_USAGE_EVENTS_INTERVAL_S` doubled on each failure, up to five
+  minutes.
+- A batch it refused (any other status) is sent again one event at a time. An event refused on its own
+  is parked with the status as its reason, and is not sent again until an operator runs
+  `lpb release-usage-events`. A refusal never holds up the other events.
+
+`/readyz` shows when the sink last took a batch (`usage_events_at`), the last pass's failure as a code
+(`usage_events_error`: `unavailable`, `refused` or `store_error`) and the number of parked events
+(`usage_events_parked`). The failure's text is logged (`usage_events.deferred`, `usage_events.parked`,
+`usage_events.store_failed`). Events are deleted with their job by the job retention
+([persistence.md](persistence.md#retention)), sent or not.
+
+**Limits.** The delivered event carries the job's measured usage only when it was reported before the
+event was sent. A sink that sums cost events by class or by `billable` reaches the job's cost; one that
+reads a single cost event as the job's whole cost reads only its first revision.
 
 ## Async jobs
 
@@ -1059,6 +1116,82 @@ while the job is `queued` or `running`. There is no long poll and no webhook. `G
 **Where the runner standard plugs in later.** A runner's own submit and poll routes, and a provider
 request id that lets a late result be collected, are ISS-48's. The job record and the `ResultRef` leave
 room for that id without a new table.
+
+## OpenAI routes
+
+A work engine with `LPB_OPENAI_APP` or `LPB_OPENAI_MODELS` set (one of them) adds
+`POST /v1/chat/completions` and `POST /v1/completions`. Each is a job, authenticated, paid and recorded as
+`POST /v1/jobs` is (`http/openai.py`):
+
+- **The app** is the one `LPB_OPENAI_MODELS` maps the body's `model` to (`model=app` pairs). The model is
+  the name the runner serves, such as `Qwen4-35B-A3B`, so the body is sent unchanged. A `model` the map
+  does not name is 404 and a body without one is 400, before any job, so nothing is recorded or paid.
+  With `LPB_OPENAI_APP` instead, every request runs on that one app, whatever its `model`.
+- **The path** is the route's own, appended to the runner's URL, so the runner (an OpenAI server behind an
+  orchestrator) reads the body it was written for.
+- The body is the caller's OpenAI body. It must be a JSON object, else 400 before any job. It is sent as
+  it came, except that a chat request whose `chat_template_kwargs` has no `enable_thinking` is sent with
+  `enable_thinking: false`: a thinking model otherwise puts its whole answer in `reasoning` and leaves
+  `content` empty. A caller that sets it keeps its own value. `model`, when it is text, is the job's model.
+- The answer is the runner's status, content type and body, with `Livepeer-Job-Id`, as a job's. With
+  `stream: true` in the body it is a [streamed job](#streaming): the events are sent as they arrive. A
+  transport that cannot stream answers such a call whole.
+
+**`GET /v1/models`**, with `LPB_OPENAI_MODELS`, lists in OpenAI's shape (`{"object": "list", "data": [...]}`)
+each mapped model whose app has a runner in the engine's discovery snapshot: the runners a job would be
+sent to. Each entry is `{"id": <model>, "object": "model", "created": <when a runner was last seen, Unix
+seconds>, "owned_by": <its app>}`. It needs `discover`, like the runner list. With `LPB_OPENAI_APP` the engine
+knows no model's name, and the route does not exist.
+
+Errors keep the engine's own shape, `{"error": "<message>"}`, not OpenAI's
+`{"error": {"message", "type", "code"}}`. The statuses are the ones OpenAI clients act on: 401, 402, 404
+and 503.
+
+**A token-priced runner** (D94, [token payments](../exec-plans/active/token-payments.md)). The engine asks
+the runner to stream with usage on every chunk, and tops the payment up from the orchestrator's meter
+while it does. The job's measured usage is `input_tokens` and `output_tokens` from the last usage the
+stream reported. The engine owns this reply's format (D94 (8), an exception to D29):
+
+- A caller that set `stream: true` gets the runner's events as they arrive, each as the runner sent it but
+  for the usage the engine asked for: `usage` is taken off every chunk unless the caller set
+  `stream_options.continuous_usage_stats`, and the closing chunk with empty `choices` and the total usage
+  is sent only if it set `stream_options.include_usage`. Tool calls arrive as the runner streams them,
+  in `delta.tool_calls`. An error event, or a stream that ends without usage, fails the job (`runner_error`)
+  once the events before it were sent.
+- One that did not gets one completion assembled from the chunks: `chat.completion` with the assistant's
+  `message` for a chat request, and `text_completion` with `text` for `/v1/completions`, each with the
+  stream's `id`, `created` and `model`, the `finish_reason`, and `usage` (`prompt_tokens`,
+  `completion_tokens`, `total_tokens`). The message has `reasoning_content` when the model thought aloud,
+  and `tool_calls` when it called tools (D94 (9)): each call's `id`, `type` and `function.name`, and its
+  `function.arguments` joined from the pieces it streamed. `content` is `null` when the reply only calls
+  tools.
+
+Whether a model calls tools at all is the runner's: an OpenAI server started without tool parsing answers
+a `tools` request with text, or refuses it.
+
+The first payment is the input estimate and one output chunk. The meter is the orchestrator's word: it says
+when to top up, and the engine's own limits say how much (D94 (10), (11)). Every payment is checked against
+them before the signer is asked:
+
+- **Output** stops at the call's cap: the larger of `max_tokens` and `max_completion_tokens`, lowered in the
+  body to 32,768 when it is larger. A call that sets neither is paid for up to 32,768 output tokens, and its
+  body is left without a cap; a longer reply fails when the orchestrator's pause runs out.
+- **Output** runs no more than 4,096 tokens ahead of the output the engine has read: the bytes of generated
+  text (content, reasoning, tool-call names and arguments), or the stream's own `completion_tokens` when
+  that is less. Past that, the engine waits for more of the reply before it pays again.
+- **Input** is never more than its bound: the body's length in bytes plus 256 for the chat template, or the
+  runner's `max_context` when that is less. When the meter holds back more than the next chunk pays, the
+  input the estimate fell short of is paid with it, once, and only before the stream reports its prompt.
+
+A request that asks for more than one completion (`n` or `best_of` other than 1, or a list of prompts), or
+has a message content part that is not `text`, is refused (`payment_refused`) before anything is paid: the
+engine cannot bound its tokens. The body is sent to the runner as UTF-8. Each payment's counts are taken
+before the signer is asked, and given back only when it certainly did not sign. When the funding ends, its
+reason and counts are logged as `token_funding.ended`.
+
+"Delivered" is text the caller receives, not work the engine can check. An orchestrator that lies can draw
+a job's input bound and the 4,096-token lookahead without sending anything, and up to the cap by sending
+filler text.
 
 ## Persistent sessions
 

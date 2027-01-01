@@ -31,14 +31,17 @@ from livepeer_builder.protocols import (
     CredentialResolver,
     RunnerTransport,
     SecretStore,
+    ServedTenantKeys,
+    ServedTenantRepo,
     UsageSource,
 )
 
 if TYPE_CHECKING:
     from livepeer_builder.adapters.clearinghouse import ClearinghousePorts
+    from livepeer_builder.adapters.clearinghouse_tenants import TenantWires
 
 Keep = Callable[[object, Callable[[], Awaitable[None]]], None]
-"""Registers a resource the engine opened, with how to close it (``assembly.own`` on the engine's stack)."""
+"""Registers a resource the engine opened, with how to close it (``parts.own`` on the engine's stack)."""
 
 
 class PaymentDefaults(Protocol):
@@ -51,6 +54,7 @@ class PaymentDefaults(Protocol):
     def credentials(self) -> CredentialResolver | None: ...
     def allowances(self) -> AllowanceReader | None: ...
     def transport(self) -> RunnerTransport: ...
+    def served_tenants(self) -> ServedTenantKeys | None: ...
 
 
 class _OwnSigning:
@@ -61,6 +65,10 @@ class _OwnSigning:
         self._settings = settings
 
     def credentials(self) -> CredentialResolver | None:
+        return None
+
+    def served_tenants(self) -> ServedTenantKeys | None:
+        """No tenants beside its own: only an engine in its ``work`` role serves several (D95)."""
         return None
 
     def transport(self) -> RunnerTransport:
@@ -130,12 +138,22 @@ class ThroughClearinghouse(_OwnSigning):
     ``actors`` and ``secrets`` are the engine's own: where it keeps each actor's allocation record and
     the key the clearinghouse handed over for it."""
 
-    def __init__(self, settings: EngineSettings, keep: Keep, actors: ActorRepo, secrets: SecretStore) -> None:
+    def __init__(
+        self,
+        settings: EngineSettings,
+        keep: Keep,
+        actors: ActorRepo,
+        secrets: SecretStore,
+        *,
+        serve_tenants: bool = True,
+    ) -> None:
         super().__init__(settings)
         self._keep = keep
         self._actors = actors
         self._secrets = secrets
+        self._serve_tenants = serve_tenants
         self._built: ClearinghousePorts | None = None
+        self._wires: TenantWires | None = None
 
     def allocation_manager(self) -> AllocationManager | None:
         return self._ports().allocations
@@ -151,31 +169,51 @@ class ThroughClearinghouse(_OwnSigning):
     def allowances(self) -> AllowanceReader | None:
         return self._ports().allowances
 
+    def served_tenants(self) -> ServedTenantKeys | None:
+        """The tenants this engine serves beside its own, by their admin keys (D95, proposed)."""
+        self._ports()
+        return self._wires
+
     def _ports(self) -> "ClearinghousePorts":
         from livepeer_builder.adapters.clearinghouse import ClearinghousePorts
-        from livepeer_builder.adapters.clearinghouse_wire import ClearinghouseWire
+        from livepeer_builder.adapters.clearinghouse_tenants import TenantWires
 
         if self._built is None:
             settings = self._settings
             token = settings.clearinghouse_token
             if not settings.clearinghouse_url or token is None or not settings.clearinghouse_tenant_id:
-                raise ValueError("the clearinghouse settings are set together")  # config.py refuses a half
-            wire = ClearinghouseWire(
+                raise ValueError("the clearinghouse settings are set together")  # config refuses a half
+            # The served-tenant registry is read only when the engine serves tenants beside its own. The
+            # lpb costs commands pass no real store (``serve_tenants`` is off), so their usage source reads
+            # the home tenant alone and never reaches into the database (cost_verification.py's empty store
+            # proves it).
+            store = (
+                self._actors if self._serve_tenants and isinstance(self._actors, ServedTenantRepo) else None
+            )
+            self._wires = TenantWires(
                 settings.clearinghouse_url,
-                token.get_secret_value(),
                 settings.clearinghouse_tenant_id,
+                token.get_secret_value(),
+                secrets=self._secrets,
+                store=store,
                 timeout_s=settings.clearinghouse_timeout_s,
             )
-            self._keep(wire, wire.aclose)
-            self._built = ClearinghousePorts.over(wire, self._actors, self._secrets)
+            self._keep(self._wires, self._wires.aclose)
+            self._built = ClearinghousePorts.serving(self._wires, self._actors, self._secrets)
         return self._built
 
 
 def payment_defaults(
-    settings: EngineSettings, keep: Keep, actors: ActorRepo, secrets: SecretStore
+    settings: EngineSettings,
+    keep: Keep,
+    actors: ActorRepo,
+    secrets: SecretStore,
+    *,
+    serve_tenants: bool = True,
 ) -> PaymentDefaults:
     """By the role alone: ``work`` reaches a clearinghouse, and the other two roles Batteries
-    (tests/structure/test_two_halves.py)."""
+    (tests/structure/test_two_halves.py). ``serve_tenants`` is off for the ``lpb costs`` commands, whose
+    usage source reads the home tenant alone and never the store (runtime/cost_verification.py)."""
     if settings.uses_clearinghouse:
-        return ThroughClearinghouse(settings, keep, actors, secrets)
+        return ThroughClearinghouse(settings, keep, actors, secrets, serve_tenants=serve_tenants)
     return SelfHosted(settings, keep)

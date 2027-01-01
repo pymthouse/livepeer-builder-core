@@ -1,19 +1,15 @@
 """A streamed job's life after the runner answered (docs/contracts/engine.md#streaming).
 
 ``JobStream`` owns the open runner stream, the admission slot and the attempt row. A pump task reads
-the runner into a one-chunk queue, so the caller's cancellation never interrupts the runner read, and
-the stream is finished exactly once by a finishing task the caller cannot cancel (D34):
-
-- ``succeeded`` when the runner ends the stream, or when the caller says it has what it needs
-  (``complete()``, D38);
+the runner into a one-chunk queue independently of the caller. A shielded task finishes it once (D34):
+- ``succeeded`` at runner EOF or explicit caller completion (D38);
 - otherwise ``uncertain`` (paid) or ``failed`` (unpaid), with the outcome that ended it: a runner
   error, a ``timeout`` (D35), or ``abandoned`` when the caller stopped reading (D30). A caller that is
   cancelled, or whose client disconnects (``disconnected()``), first gets a short settle window in
   which the runner may still end the stream by itself (D38). Closing or dropping the iterator is the
   caller stopping, so it abandons at once, like ``aclose()`` (D40).
 
-The admission slot is always released, even when the store cannot be written; the job row is then
-left ``running`` and the next start resolves it (``recover_interrupted``).
+The slot is always released. On a store failure the next start recovers the running row.
 """
 
 import asyncio
@@ -39,7 +35,7 @@ from livepeer_builder.contracts.http import response_content_type
 from livepeer_builder.errors import JobFailed, RunnerCallError
 from livepeer_builder.protocols import Clock, JobRepo, RunnerStream
 from livepeer_builder.services.evidence import with_payments
-from livepeer_builder.services.failover import attempt_verdict, failure_kind, failure_of
+from livepeer_builder.services.failover import attempt_verdict, failure_kind, failure_of, stream_usage
 from livepeer_builder.utils import BODY_LIMIT, run_shielded
 
 _LOG = logging.getLogger(__name__)
@@ -403,6 +399,10 @@ class JobStream:
             )
             state: JobState = "succeeded"
             self._job = await self._finish(self._job, state, None, result, self._attempts)
+            usage = stream_usage(self._stream)
+            if usage is not None:  # a token-priced reply, measured as it passed (D94 (8))
+                await self._store.set_usage(self._job.id, usage)
+                self._job = self._job.model_copy(update={"usage": usage})
         else:
             state, failure = self._failed(ending, released)
             self._job = await self._finish(self._job, state, failure, None, self._attempts)

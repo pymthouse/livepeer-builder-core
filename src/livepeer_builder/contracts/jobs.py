@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -308,11 +309,17 @@ class ResultRef(Contract):
 
 
 class MeasuredUsage(Contract):
-    """Work done, in units the capability defines. Retains its source and is never equated with cost."""
+    """Work done, in units the capability defines. Retains its source and is never equated with cost.
+
+    ``metered_wei`` is what the orchestrator debited for a token stream. It is not the network cost:
+    that stays the signed ticket value from the payment session log. The difference is unspent credit
+    (``payments.unspent_credit``), and a missing meter figure is never stored as zero.
+    """
 
     quantities: dict[str, int]
     source: Literal["app_reported", "engine_meter"]
     reported_at: datetime
+    metered_wei: Decimal | None = None
 
 
 class Job(Contract):
@@ -334,6 +341,9 @@ class Job(Contract):
     # When a worker claimed an async job (ISS-26): its timeout_s counts from here. None while it is queued,
     # and for an immediate job, which starts when it is created.
     started_at: datetime | None = None
+    # The caller's attributes when the job was created (ActorContext.attributes, such as the claims of
+    # LPB_JWT_ATTRIBUTE_CLAIMS): non-secret labels the job's events carry. Never an identity.
+    attributes: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
@@ -375,6 +385,7 @@ class RunnerReply(Contract):
     # whole reply. ``content`` is then all of it, or empty when it was longer than the caller keeps.
     size_bytes: int | None = Field(default=None, ge=0)
     sha256: str | None = None
+    usage: MeasuredUsage | None = None
 
 
 class JobResult(Contract):

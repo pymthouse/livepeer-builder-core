@@ -96,6 +96,10 @@ classDiagram
         +costs EngineCostsApi
         +keys KeysApi?
         +authenticator Authenticator
+        +events EventFeed
+        +own_allocations OwnAllocationsApi?
+        +served_tenants ServedTenantsApi?
+        +openai_apps OpenAIApps?
     }
     class ClearinghouseApi {
         <<interface>>

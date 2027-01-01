@@ -21,6 +21,7 @@ from livepeer_builder.contracts import (
     ActorAllocation,
     ActorContext,
     AllocationRead,
+    AllocationTopUpRequest,
     AllotRequest,
     Allowance,
     Attempt,
@@ -63,6 +64,7 @@ from livepeer_builder.contracts import (
     Runner,
     RunnerGPU,
     SecretRef,
+    ServedTenant,
     Session,
     SessionRequest,
     SetAsideUsage,
@@ -77,6 +79,7 @@ from livepeer_builder.contracts import (
     UsageRow,
     WalletReport,
 )
+from livepeer_builder.contracts.openai import OpenAIApps
 from livepeer_builder.contracts.paging import job_cursor
 from livepeer_builder.errors import (
     AccessDenied,
@@ -119,6 +122,7 @@ __all__ = [
     "ActorApi",
     "ActorContext",
     "AllocationRead",
+    "AllocationTopUpRequest",
     "AllotRequest",
     "Allowance",
     "AlreadyAllotted",
@@ -175,6 +179,7 @@ __all__ = [
     "ObservedRate",
     "Offering",
     "OnboardedTenant",
+    "OpenAIApps",
     "Operation",
     "OperationConflict",
     "OperationExists",
@@ -197,6 +202,7 @@ __all__ = [
     "RunnerGPU",
     "SecretRef",
     "SecretReferenceNotKept",
+    "ServedTenant",
     "Session",
     "SessionAppUnavailable",
     "SessionRequest",

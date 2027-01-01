@@ -28,8 +28,8 @@ lpb costs open         list the payments whose charges the engine still waits fo
 lpb costs settle       give one payment the payment session an operator found at the provider, or write
                        it off, or write off every open payment of an allocation in a time range; --by
                        and --reason are kept (exit 0 settled, 2 refused)
-lpb gen-docs [--check] regenerate docs/generated (openapi.json, openapi-clearinghouse.json for the
-                       clearinghouse role, db-schema.md, interfaces.md, contracts.md)
+lpb gen-docs [--check] regenerate docs/generated (openapi.json, openapi-work.json and
+                       openapi-clearinghouse.json for those roles, db-schema.md, interfaces.md, contracts.md)
 """
 
 import argparse
@@ -91,6 +91,7 @@ def _parser() -> argparse.ArgumentParser:
         "new-epoch", help="after pg_restore: make every reader of the events feed resync"
     ).set_defaults(handler=_new_epoch)
     command("purge", _purge, "apply configured retention now")
+    command("release-usage-events", _release_usage_events, "send again the job events the sink refused")
     command("bootstrap-admin", _bootstrap, "issue the first admin key").add_argument(
         "--label", default="bootstrap"
     )
@@ -212,6 +213,13 @@ async def _verify(args: argparse.Namespace) -> None:
 async def _purge(_: argparse.Namespace) -> None:
     async with _built_engine(_settings_that_allot_nothing()) as engine:
         _emit((await engine.purge()).model_dump())
+
+
+async def _release_usage_events(_: argparse.Namespace) -> None:
+    """The job events the sink refused are due again: for an operator who fixed what it refused. The
+    running engine sends them on its next pass (docs/contracts/engine.md#job-events)."""
+    async with _open_store() as store:
+        _emit({"released": await store.release_parked_usage_events()})
 
 
 async def _bootstrap(args: argparse.Namespace) -> None:
@@ -355,6 +363,7 @@ async def _gen_docs(args: argparse.Namespace) -> int:
 
     outputs = {
         args.out / "openapi.json": await render_openapi(),
+        args.out / "openapi-work.json": await render_openapi("work"),
         args.out / "openapi-clearinghouse.json": await render_openapi("clearinghouse"),
         args.out / "db-schema.md": render_db_schema(),
         args.out / "interfaces.md": render_interfaces(),

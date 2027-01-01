@@ -1,9 +1,9 @@
 """Configurable retention (docs/contracts/persistence.md#retention).
 
 - Completed jobs (``succeeded``/``failed``) older than ``retention_jobs_days`` are deleted with their
-  attempts, payment sessions, cost projections and, for a session job, its ``lpb_sessions`` row.
-  ``uncertain`` jobs are kept until an operator resolves them, because they may hold charges that still
-  need reconciling.
+  attempts, payment sessions, cost projections, job events, sent or not, and, for a session job, its
+  ``lpb_sessions`` row. ``uncertain`` jobs are kept until an operator resolves them, because they may hold
+  charges that still need reconciling.
 - Cached usage rows older than ``retention_usage_days`` are deleted, except those a kept job's cost needs
   (ISS-35, D79): a row whose payment session one of its attempts has. A charge may be stored before the id
   it waits for, but only by seconds, and a row is at least a day old before it goes. Batteries remains the
@@ -36,7 +36,15 @@ from livepeer_builder.store.evidence import lock_books
 from livepeer_builder.store.rows import CHUNK, chunks
 
 # A job's own rows, deleted by table before the job: on SQLite, ON DELETE CASCADE needs a pragma.
-_JOB_ROWS = (t.payment_sessions, t.attempts, t.cost_projections, t.job_results, t.job_requests, t.sessions)
+_JOB_ROWS = (
+    t.payment_sessions,
+    t.attempts,
+    t.cost_projections,
+    t.job_results,
+    t.job_requests,
+    t.sessions,
+    t.usage_events,
+)
 _COUNTED = (
     t.usage_rows.c.id,
     t.usage_rows.c.payment_session_id,
