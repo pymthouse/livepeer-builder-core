@@ -13,7 +13,11 @@ def _functions(path: Path) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
 
 
 def test_token_prices_are_never_floats() -> None:
-    for name in ("adapters/token_funding.py", "adapters/token_reply.py", "adapters/runner_price.py"):
+    for name in (
+        "adapters/token_billing/funding.py",
+        "adapters/token_billing/reply.py",
+        "adapters/runner_price.py",
+    ):
         for node in _functions(SRC / name):
             if node.name not in TOKEN_FUNCTIONS:
                 continue
@@ -29,7 +33,7 @@ def test_token_prices_are_never_floats() -> None:
 
 
 def test_a_token_payment_is_not_signed_without_the_pair_ceiling() -> None:
-    path = SRC / "adapters/token_funding.py"
+    path = SRC / "adapters/token_billing/funding.py"
     sign = next(node for node in _functions(path) if node.name == "sign_token_payment")
     checks_pair = False
     for statement in sign.body:
@@ -48,7 +52,7 @@ def test_a_token_payment_is_not_signed_without_the_pair_ceiling() -> None:
 def test_a_token_payment_is_not_signed_past_the_job_s_limits() -> None:
     """Every signature passes ``check_counts`` (D94 (11)): the meter is the orchestrator's word, so what a
     job may sign is checked against its own limits before the signer is asked."""
-    path = SRC / "adapters/token_funding.py"
+    path = SRC / "adapters/token_billing/funding.py"
     sign = next(node for node in _functions(path) if node.name == "sign_token_payment")
     checked = False
     for statement in sign.body:

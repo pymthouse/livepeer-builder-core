@@ -26,6 +26,7 @@ from livepeer_builder.adapters.reservation import SdkAppSocket, SdkProxiedReply,
 from livepeer_builder.adapters.runner_call import SdkRunnerStream
 from livepeer_builder.adapters.sdk import HttpDiscoverySource, SdkRunnerTransport
 from livepeer_builder.adapters.secrets import EncryptedDbSecretStore, RoutingSecretStore
+from livepeer_builder.adapters.token_billing.port import TokenPaymentBilling
 from livepeer_builder.adapters.usage_sink import CloudEventsSink
 from livepeer_builder.contracts import (
     ActorAllocation,
@@ -75,6 +76,7 @@ DEFAULTS: dict[str, tuple[type, ...]] = {
     "DiscoverySource": (HttpDiscoverySource,),
     "DiscoveryDocumentSource": (HttpDiscoverySource,),
     "SelectionPolicy": (MostCapacityFirst,),
+    "TokenBillingPort": (TokenPaymentBilling,),
     "RunnerTransport": (SdkRunnerTransport,),
     "StreamingRunnerTransport": (SdkRunnerTransport,),
     "BoundedRunnerTransport": (SdkRunnerTransport,),

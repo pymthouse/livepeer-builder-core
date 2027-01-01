@@ -9,17 +9,17 @@ from pydantic import ValidationError
 
 from livepeer_builder.adapters.discovery_inventory import read_inventory
 from livepeer_builder.adapters.runner_price import max_price
-from livepeer_builder.adapters.token_funding import (
+from livepeer_builder.adapters.token_billing.funding import (
     _has_pair,
     prepare_token_request,
 )
-from livepeer_builder.adapters.token_job import (
+from livepeer_builder.adapters.token_billing.job import (
     MAX_OUTPUT_TOKENS,
     OUTPUT_CHUNK,
     TokenJob,
     input_estimate,
 )
-from livepeer_builder.adapters.token_reply import (
+from livepeer_builder.adapters.token_billing.reply import (
     assemble,
     dumps_exact,
 )
@@ -221,9 +221,9 @@ def test_a_tokens_call_knows_a_text_completion_by_its_path(url: str, text: bool)
     )
     call = SimpleNamespace(_rate=rate, _body=b'{"prompt":"hi","stream":false}', _max_context=None, url=url)
     prepare_token_request(call)
-    assert call._tokens.text is text
+    assert call._billing.text is text
     assert json.loads(call._body)["stream"] is True  # the runner always streams, with usage
-    assert call._tokens.caller_streams is False
+    assert call._billing.caller_streams is False
 
 
 def test_a_price_map_with_a_value_that_is_not_a_number_is_dropped() -> None:

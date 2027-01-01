@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 
 from livepeer_builder.adapters.reply_body import ReplyBody
-from livepeer_builder.adapters.token_job import TokenJob, limit_output, priceable
+from livepeer_builder.adapters.token_billing.job import TokenJob, limit_output, priceable
 from livepeer_builder.contracts import MeasuredUsage
 
 # The most one event of a token stream may be. A runner streams a reply in small events; a larger one is
@@ -80,14 +80,14 @@ def streaming_body(raw: bytes) -> tuple[bytes, _CallerStream, int]:
 
 def token_stream(request: Any) -> "TokenStream | None":
     """The reader a token-priced reply passes through on its way to a caller as it arrives."""
-    job: TokenJob | None = request._tokens
+    job: TokenJob | None = request._billing
     return None if job is None else TokenStream(job)
 
 
 def finish_token_reply(request: Any, body: ReplyBody, content_type: str) -> tuple[ReplyBody, str]:
     """Read the metered usage. A caller that did not ask to stream gets one completion: a text completion
     for ``/v1/completions``, else a chat completion."""
-    job: TokenJob | None = request._tokens
+    job: TokenJob | None = request._billing
     if job is None:
         return body, content_type
     try:

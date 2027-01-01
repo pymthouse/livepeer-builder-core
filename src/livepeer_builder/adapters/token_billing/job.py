@@ -1,6 +1,6 @@
 """What one token-priced call may sign (D94): its input estimate and bound, its output cap and chunk, and
-the counts of each payment. The funding (``token_funding``) asks this module what to sign next, and every
-signature passes ``check_counts`` first; nothing here talks to the network.
+the counts of each payment. The funding (``token_billing.funding``) asks this module what to sign next,
+and every signature passes ``check_counts`` first; nothing here talks to the network.
 
 The meter is the orchestrator's word, so no limit here is taken from it. A job signs input up to its bound,
 worked out from its body, and output up to its cap and no further ahead of the output the engine has itself

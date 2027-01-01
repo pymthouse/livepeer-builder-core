@@ -49,22 +49,9 @@ def payment_type(rate: NetworkRate) -> str:
     return PAYMENT_TYPES_BY_UNIT[unit]
 
 
-def max_price(rate: NetworkRate | None) -> dict[str, Any] | None:
-    """The signer's ceiling, or None when there is none to give: no rate, a free one, or a currency and unit
-    the signer refuses every ceiling in."""
-    if rate is None or not signable(rate.amount, rate.currency, rate.unit):
-        return None
-    if rate.unit == "tokens":
-        return _token_ceiling(rate)
-    return {
-        "price": float(rate.amount * _PRICE_PADDING),
-        "currency": rate.currency,
-        "unit": rate.unit,
-    }
-
-
-def _token_ceiling(rate: NetworkRate) -> dict[str, Any] | None:
-    """The pair the signer checks, as ``Decimal`` digits. A binary float is never a token price."""
+def token_ceiling(rate: NetworkRate) -> dict[str, Any] | None:
+    """The pair the signer checks, as ``Decimal`` digits. A binary float is never a token price. Public
+    because a token billing port (``protocols.TokenBillingPort``) asks for it; ``max_price`` calls it too."""
     pair = rate.components
     if pair is None:
         return None
@@ -72,6 +59,20 @@ def _token_ceiling(rate: NetworkRate) -> dict[str, Any] | None:
     if any(not is_price(amount) or amount <= 0 for amount in padded.values()):
         return None
     return {"currency": rate.currency, "unit": rate.unit, "prices": padded}
+
+
+def max_price(rate: NetworkRate | None) -> dict[str, Any] | None:
+    """The signer's ceiling, or None when there is none to give: no rate, a free one, or a currency and unit
+    the signer refuses every ceiling in."""
+    if rate is None or not signable(rate.amount, rate.currency, rate.unit):
+        return None
+    if rate.unit == "tokens":
+        return token_ceiling(rate)
+    return {
+        "price": float(rate.amount * _PRICE_PADDING),
+        "currency": rate.currency,
+        "unit": rate.unit,
+    }
 
 
 def no_ceiling(rate: NetworkRate | None) -> str:

@@ -49,6 +49,18 @@ classDiagram
         <<interface>>
         +order(candidates, request) Runner[]
     }
+    class TokenBillingPort {
+        <<interface>>
+        +unit str
+        +ceiling(rate) map?
+        +context_limit(metadata) int?
+        +finish(call, body, content_type) tuple~Any str~
+        +funding(call, payment) Task?
+        +payment_type(rate) str
+        +prepare(call) None
+        +reader(call) Any?
+        +async sign(call, session) Any
+    }
     class RunnerTransport {
         <<interface>>
         +async call(runner, request, credential, on_signed) RunnerReply
@@ -338,6 +350,7 @@ classDiagram
     class StreamingReply
     class SystemClock
     class TenantWires
+    class TokenPaymentBilling
     Authenticator <|.. ApiKeyAuthenticator
     Authenticator <|.. AuthenticatorChain
     Authenticator <|.. JwtBearerAuthenticator
@@ -349,6 +362,7 @@ classDiagram
     DiscoverySource <|.. HttpDiscoverySource
     DiscoveryDocumentSource <|.. HttpDiscoverySource
     SelectionPolicy <|.. MostCapacityFirst
+    TokenBillingPort <|.. TokenPaymentBilling
     RunnerTransport <|.. SdkRunnerTransport
     StreamingRunnerTransport <|.. SdkRunnerTransport
     BoundedRunnerTransport <|.. SdkRunnerTransport
@@ -413,6 +427,7 @@ classDiagram
 | `DiscoverySource` | `HttpDiscoverySource` | `livepeer_builder.adapters.sdk` |
 | `DiscoveryDocumentSource` | `HttpDiscoverySource` | `livepeer_builder.adapters.sdk` |
 | `SelectionPolicy` | `MostCapacityFirst` | `livepeer_builder.services.discovery` |
+| `TokenBillingPort` | `TokenPaymentBilling` | `livepeer_builder.adapters.token_billing.port` |
 | `RunnerTransport` | `SdkRunnerTransport` | `livepeer_builder.adapters.sdk` |
 | `StreamingRunnerTransport` | `SdkRunnerTransport` | `livepeer_builder.adapters.sdk` |
 | `BoundedRunnerTransport` | `SdkRunnerTransport` | `livepeer_builder.adapters.sdk` |

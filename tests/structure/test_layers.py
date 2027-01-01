@@ -56,25 +56,22 @@ ALLOWED: dict[str, set[str]] = {
 # third-party package -> the only modules (path prefixes under src/livepeer_builder) that may import it
 CONFINED: dict[str, tuple[str, ...]] = {
     # adapters/signer_failures.py is runner_call's reading of the SDK's signer errors (D58),
-    # adapters/token_funding.py is runner_call's token payment, which posts a body the SDK cannot (D94),
-    # and adapters/token_job.py refuses, with the SDK's PaymentError, a payment past the job's limits
+    # adapters/token_billing/funding.py is the token payment, which posts a body the SDK cannot (D94),
+    # and adapters/token_billing/job.py refuses, with the SDK's PaymentError, a payment past the job's limits
     "livepeer_gateway": (
         "adapters/sdk.py",
         "adapters/runner_call.py",
         "adapters/payment_events.py",
         "adapters/signer_failures.py",
         "adapters/signer_state.py",
-        "adapters/token_funding.py",
-        "adapters/token_job.py",
+        "adapters/token_billing/",
     ),
     # adapters/reservation.py is the engine's reserve and stop of a persistent runner (ISS-27)
     "aiohttp": (
         "adapters/runner_call.py",
         "adapters/payment_events.py",
         "adapters/signer_failures.py",
-        "adapters/token_funding.py",
-        "adapters/token_job.py",
-        "adapters/token_reply.py",
+        "adapters/token_billing/",
         "adapters/reservation.py",
         "adapters/session_keepalive.py",  # a session's keepalive through its proxy (ISS-27)
     ),

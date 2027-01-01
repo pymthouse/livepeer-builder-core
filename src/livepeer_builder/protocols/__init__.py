@@ -68,6 +68,7 @@ from livepeer_builder.protocols.sessions import ReservationTransport as Reservat
 from livepeer_builder.protocols.sessions import SessionAddresses as SessionAddresses
 from livepeer_builder.protocols.sessions import SessionReply as SessionReply
 from livepeer_builder.protocols.sessions import SessionSocket as SessionSocket
+from livepeer_builder.protocols.token_billing import TokenBillingPort as TokenBillingPort
 from livepeer_builder.protocols.usage_events import UsageEventRepo as UsageEventRepo
 from livepeer_builder.protocols.usage_events import UsageEventSink as UsageEventSink
 

@@ -1,7 +1,7 @@
 """A token-priced call's payments, against a loopback signer and orchestrator (D94).
 
 One aiohttp server plays the signer (``/generate-live-payment``) and the orchestrator's payment and meter
-endpoints, so ``adapters/token_funding.py`` posts and reads over real HTTP. The call and its payment
+endpoints, so `adapters/token_billing/funding.py` posts and reads over real HTTP. The call and its payment
 session are stand-ins with the attributes the module reads of ``runner_call``'s objects.
 """
 
@@ -20,21 +20,21 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from livepeer_gateway.errors import LivepeerHTTPError, PaymentError, SignerRefreshRequired
 
-from livepeer_builder.adapters import token_funding
 from livepeer_builder.adapters.reply_body import ReplyBody, read_reply
-from livepeer_builder.adapters.token_funding import (
+from livepeer_builder.adapters.runner_call import start_funding, stop_funding
+from livepeer_builder.adapters.token_billing import funding as token_funding
+from livepeer_builder.adapters.token_billing.funding import (
     PAYMENT,
     SEGMENT,
     _fund,
     _has_pair,
     _meter,
     _top_up,
-    begin_funding,
     prepare_token_request,
     sign_token_payment,
-    stop_funding,
+    top_up,
 )
-from livepeer_builder.adapters.token_job import (
+from livepeer_builder.adapters.token_billing.job import (
     DELIVERY_LOOKAHEAD,
     MAX_OUTPUT_TOKENS,
     OUTPUT_CHUNK,
@@ -44,7 +44,7 @@ from livepeer_builder.adapters.token_job import (
     context_limit,
     next_counts,
 )
-from livepeer_builder.adapters.token_reply import (
+from livepeer_builder.adapters.token_billing.reply import (
     MAX_EVENT_BYTES,
     TokenStream,
     finish_token_reply,
@@ -152,7 +152,7 @@ def started(**changes: Any) -> TokenJob:
 
 def call(net: Orchestra, tokens: TokenJob | None = None, **changes: Any) -> SimpleNamespace:
     made = SimpleNamespace(
-        _tokens=tokens or job(),
+        _billing=tokens or job(),
         _max_price=CEILING,
         _signer_url=net.url("/any/path"),
         _signer_headers={"Authorization": "Bearer signer"},
@@ -217,7 +217,7 @@ async def test_the_first_payment_signs_the_input_estimate_and_one_chunk_with_exa
     }
     assert orchestra.signer_headers == ["Bearer signer"]
     assert (signed.payment, signed.seg_creds) == ("ticket", "seg-1")
-    assert (paying._state, request._tokens.segment, request._tokens.output_signed) == (
+    assert (paying._state, request._billing.segment, request._billing.output_signed) == (
         {"n": "s1"},
         "seg-1",
         256,
@@ -230,7 +230,7 @@ async def test_the_first_payment_of_a_capped_job_signs_no_more_output_than_the_c
     request = call(orchestra, job(output_cap=16))
     await sign_token_payment(request, session(orchestra))
     assert orchestra.signed[0]["tokens"] == {"input": 10, "output": 16}
-    assert (request._tokens.input_signed, request._tokens.output_signed, request._tokens.at_cap) == (
+    assert (request._billing.input_signed, request._billing.output_signed, request._billing.at_cap) == (
         10,
         16,
         True,
@@ -242,7 +242,7 @@ async def test_a_later_payment_signs_only_more_output(orchestra: Orchestra) -> N
     await sign_token_payment(request, session(orchestra))
     assert orchestra.signed[0]["tokens"] == {"input": 0, "output": OUTPUT_CHUNK}
     assert "app" not in orchestra.signed[0] and "state" not in orchestra.signed[0]
-    assert request._tokens.output_signed == 512
+    assert request._billing.output_signed == 512
 
 
 @pytest.mark.parametrize("ceiling", [None, {"prices": None}, {"prices": {"input_tokens": 1}}])
@@ -352,7 +352,7 @@ async def test_a_meter_that_overstates_what_it_holds_back_draws_no_input_past_th
         {"input": 100, "output": OUTPUT_CHUNK},
         {"input": 0, "output": OUTPUT_CHUNK},
     ]
-    assert request._tokens.input_signed == 110
+    assert request._billing.input_signed == 110
 
 
 def test_a_job_with_no_bound_given_signs_no_input_past_its_estimate() -> None:
@@ -412,7 +412,7 @@ async def test_output_held_back_at_the_cap_is_an_input_shortfall_paid_once(orche
     await _fund(request, session(orchestra))
     assert [sent["tokens"] for sent in orchestra.signed] == [{"input": 4, "output": 0}]
     assert orchestra.paid == [("ticket", "seg-1")]
-    assert (request._tokens.input_signed, request._tokens.output_signed) == (14, OUTPUT_CHUNK)
+    assert (request._billing.input_signed, request._billing.output_signed) == (14, OUTPUT_CHUNK)
 
 
 async def test_output_held_back_again_after_the_shortfall_ends_the_funding(
@@ -434,7 +434,7 @@ async def test_a_payment_the_signer_s_carried_credit_covers_counts_as_signed(orc
     request = call(orchestra, started())
     await _fund(request, session(orchestra))
     assert orchestra.paid == []  # nothing to post: the orchestrator already holds that credit
-    assert request._tokens.output_signed == 2 * OUTPUT_CHUNK
+    assert request._billing.output_signed == 2 * OUTPUT_CHUNK
     assert request._events.log == ["remember manifest-1"]
     assert len(orchestra.metered) == 2  # it went on reading the meter
 
@@ -544,7 +544,7 @@ async def test_a_lying_meter_on_a_huge_cap_draws_no_more_than_on_none(orchestra:
 async def test_output_follows_delivery_and_stops_at_the_cap(orchestra: Orchestra) -> None:
     orchestra.meters = lying(400)
     request = call(orchestra, started(output_cap=6_000))
-    request._tokens.note_delivery(10**6, {"prompt_tokens": 10, "completion_tokens": 5_000})
+    request._billing.note_delivery(10**6, {"prompt_tokens": 10, "completion_tokens": 5_000})
     await _fund(request, session(orchestra))
     assert OUTPUT_CHUNK + totals(orchestra)[1] == 6_000  # delivered 5,000 + lookahead is past the cap
     assert totals(orchestra)[0] == 0  # the prompt was settled before: no input past the estimate
@@ -556,7 +556,7 @@ async def test_the_funding_waits_for_delivery_and_pays_again_when_it_comes(orche
     funding = asyncio.create_task(_fund(request, session(orchestra)))
     await asyncio.sleep(0.05)
     assert orchestra.signed == [] and len(orchestra.metered) == 1  # waiting, not reading the meter
-    request._tokens.note_delivery(300, None)
+    request._billing.note_delivery(300, None)
     await asyncio.wait_for(funding, 2)
     assert [sent["tokens"] for sent in orchestra.signed] == [{"input": 0, "output": OUTPUT_CHUNK}]
 
@@ -673,7 +673,7 @@ async def test_a_signature_cancelled_on_its_way_still_counts(
     topping.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await topping
-    made = request._tokens
+    made = request._billing
     assert (made.input_signed, made.output_signed, made.input_topped) == (910, 2 * OUTPUT_CHUNK, True)
     assert request._events.unknown  # the signer may have signed
     assert next_counts(made, Decimal(10**30)) == {"input": 0, "output": OUTPUT_CHUNK}  # no second input
@@ -683,7 +683,7 @@ async def test_counts_the_signer_refused_are_given_back(orchestra: Orchestra) ->
     orchestra.signs = [(403, b"allocation paused")]
     request = call(orchestra, started())
     assert await _top_up(request, session(orchestra), {"input": 0, "output": 256}) == "http_403"
-    assert request._tokens.output_signed == OUTPUT_CHUNK and not request._events.unknown
+    assert request._billing.output_signed == OUTPUT_CHUNK and not request._events.unknown
 
 
 @pytest.mark.parametrize("status", [500, 502])
@@ -693,7 +693,7 @@ async def test_counts_a_signer_failure_may_have_signed_stay_counted(
     orchestra.signs = [(status, b"down")]
     request = call(orchestra, started())
     await _top_up(request, session(orchestra), {"input": 0, "output": 256})
-    assert request._tokens.output_signed == 2 * OUTPUT_CHUNK and request._events.unknown
+    assert request._billing.output_signed == 2 * OUTPUT_CHUNK and request._events.unknown
 
 
 async def test_a_meter_not_yet_there_is_read_again(
@@ -763,7 +763,7 @@ def test_a_body_is_sent_and_bounded_as_utf8_not_escaped() -> None:
         url="https://o.example/v1/chat/completions",
     )
     prepare_token_request(request)
-    assert request._tokens.input_bound == len(request._body) + TEMPLATE_TOKENS < 2 * len(text.encode())
+    assert request._billing.input_bound == len(request._body) + TEMPLATE_TOKENS < 2 * len(text.encode())
 
 
 def test_a_body_that_is_not_utf8_text_is_refused() -> None:
@@ -792,13 +792,16 @@ async def test_each_payment_type_gets_its_own_funding() -> None:
 
     nowhere = SimpleNamespace(payment_url="http://127.0.0.1:9/live/payment")
     live = SimpleNamespace(run_payments=run_payments, _challenge=nowhere)
-    assert begin_funding(SimpleNamespace(_payment_type="tokens"), None) is None
-    assert begin_funding(SimpleNamespace(_payment_type="per_request"), live) is None
-    task = begin_funding(SimpleNamespace(_payment_type="live"), live)
+    # The port funds only a tokens payment; the engine's own loop funds a live one, and no port a
+    # per-request one (D94).
+    assert top_up(SimpleNamespace(_payment_type="tokens"), None) is None
+    assert top_up(SimpleNamespace(_payment_type="per_request"), live) is None
+    assert top_up(SimpleNamespace(_payment_type="tokens", _billing=job()), live) is not None
+    task = start_funding(live)
     assert task is not None
     await task
     assert ran == ["live"]
-    tokens = begin_funding(SimpleNamespace(_payment_type="tokens", _tokens=job()), live)
+    tokens = top_up(SimpleNamespace(_payment_type="tokens", _billing=job()), live)
     assert tokens is not None
     await tokens  # no segment yet, so no meter: it funds nothing
 
@@ -829,9 +832,9 @@ def tokens_rate() -> NetworkRate:
 
 
 def test_only_a_tokens_rate_changes_the_request() -> None:
-    request = SimpleNamespace(_rate=None, _body=b"{}", _tokens=None)
+    request = SimpleNamespace(_rate=None, _body=b"{}", _billing=None)
     prepare_token_request(request)
-    assert (request._body, request._tokens) == (b"{}", None)
+    assert (request._body, request._billing) == (b"{}", None)
 
 
 def test_a_tokens_request_streams_with_usage_and_keeps_its_cap_and_context() -> None:
@@ -848,7 +851,7 @@ def test_a_tokens_request_streams_with_usage_and_keeps_its_cap_and_context() -> 
         "stream_options": {"include_usage": True, "continuous_usage_stats": True},
     }
     assert b'"temperature":0.1' in request._body  # the caller's digits, not a float's
-    assert (request._tokens.output_cap, request._tokens.input_tokens, request._tokens.input_bound) == (
+    assert (request._billing.output_cap, request._billing.input_tokens, request._billing.input_bound) == (
         40,
         2,
         2,
@@ -863,7 +866,7 @@ def test_a_tokens_request_s_input_bound_is_its_body_bytes_and_the_template_margi
         url="https://o.example/v1/chat/completions",
     )
     prepare_token_request(request)
-    assert request._tokens.input_bound == len(request._body) + TEMPLATE_TOKENS
+    assert request._billing.input_bound == len(request._body) + TEMPLATE_TOKENS
 
 
 @pytest.mark.parametrize("body", [b"[]", b"{"])
@@ -903,14 +906,14 @@ def test_the_cap_is_the_larger_of_the_two_output_limits(body: dict[str, Any], ca
 
 
 async def test_a_streaming_caller_gets_the_stream_and_the_call_its_usage() -> None:
-    request = SimpleNamespace(_tokens=job(caller_streams=True), _events=Events(), usage=None)
+    request = SimpleNamespace(_billing=job(caller_streams=True), _events=Events(), usage=None)
     body, kind = finish_token_reply(request, ReplyBody(STREAM), "text/event-stream")
     assert (body.content, kind) == (STREAM, "text/event-stream")
     assert request.usage.quantities == {"input_tokens": 4, "output_tokens": 1}
 
 
 async def test_a_non_streaming_caller_gets_json() -> None:
-    request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
+    request = SimpleNamespace(_billing=job(), _events=Events(), usage=None)
     body, kind = finish_token_reply(request, ReplyBody(STREAM), "text/event-stream")
     assert kind == "application/json"
     assert json.loads(body.content)["choices"][0]["message"]["content"] == "ok"
@@ -918,11 +921,11 @@ async def test_a_non_streaming_caller_gets_json() -> None:
 
 async def test_a_call_that_is_not_token_priced_keeps_its_reply() -> None:
     reply = ReplyBody(b"x")
-    assert finish_token_reply(SimpleNamespace(_tokens=None), reply, "a/b") == (reply, "a/b")
+    assert finish_token_reply(SimpleNamespace(_billing=None), reply, "a/b") == (reply, "a/b")
 
 
 async def test_a_stream_without_usage_is_a_runner_error() -> None:
-    request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
+    request = SimpleNamespace(_billing=job(), _events=Events(), usage=None)
     with pytest.raises(RuntimeError, match="http: completion did not report token usage"):
         finish_token_reply(request, ReplyBody(b"data: {}\n\n"), "text/event-stream")
 
@@ -975,7 +978,7 @@ TOOL_STREAM = sse(
 
 
 async def test_a_non_streaming_caller_gets_the_model_s_tool_calls_whole() -> None:
-    request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
+    request = SimpleNamespace(_billing=job(), _events=Events(), usage=None)
     body, _ = finish_token_reply(request, ReplyBody(TOOL_STREAM), "text/event-stream")
     choice = json.loads(body.content)["choices"][0]
     assert choice["finish_reason"] == "tool_calls"
@@ -993,7 +996,7 @@ async def test_text_beside_tool_calls_is_kept() -> None:
     raw = sse(
         delta({"content": "Checking."}), call_delta(0, id="c", function={"name": "f", "arguments": "{}"})
     )
-    request = SimpleNamespace(_tokens=job(), _events=Events(), usage=None)
+    request = SimpleNamespace(_billing=job(), _events=Events(), usage=None)
     body, _ = finish_token_reply(request, ReplyBody(raw), "text/event-stream")
     message = json.loads(body.content)["choices"][0]["message"]
     assert message["content"] == "Checking."

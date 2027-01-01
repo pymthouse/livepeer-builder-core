@@ -4,10 +4,10 @@ The SDK's payment request sends a type and a single ceiling. A tokens payment al
 and output counts and a pair of ceilings, so this module posts that body, reads the orchestrator's
 meter, and tops the session up one output chunk at a time. The meter is the orchestrator's word: it says
 when to pay, never how much may be paid. What a call may sign (its input bound, its output cap, and output
-no further ahead of delivery than the lookahead) is ``token_job``'s, and every signature passes its
+no further ahead of delivery than the lookahead) is ``token_billing.job``'s, and every signature passes its
 ``check_counts``. It does not follow redirects.
 
-The request and reply format is ``token_reply``'s.
+The request and reply format is ``token_billing.reply``'s.
 """
 
 import asyncio
@@ -23,7 +23,7 @@ from livepeer_gateway.remote_signer import GetPaymentResponse
 
 from livepeer_builder.adapters.runner_address import origin
 from livepeer_builder.adapters.signer_failures import refused_by_signer
-from livepeer_builder.adapters.token_job import (
+from livepeer_builder.adapters.token_billing.job import (
     OUTPUT_CHUNK,
     TokenJob,
     check_counts,
@@ -33,7 +33,7 @@ from livepeer_builder.adapters.token_job import (
     next_counts,
     uncount,
 )
-from livepeer_builder.adapters.token_reply import dumps_exact, streaming_body
+from livepeer_builder.adapters.token_billing.reply import dumps_exact, streaming_body
 from livepeer_builder.contracts.openai import COMPLETIONS_PATH
 
 SEGMENT = "Livepeer-Segment"
@@ -63,7 +63,7 @@ def prepare_token_request(request: Any) -> None:
         raise request._events.error("payment_refused", str(error)) from error
     request._body = body
     estimate = input_estimate(body, request._max_context)
-    request._tokens = TokenJob(
+    request._billing = TokenJob(
         caller_streams=caller.streams,
         input_tokens=estimate,
         output_chunk=OUTPUT_CHUNK,
@@ -77,29 +77,12 @@ def prepare_token_request(request: Any) -> None:
     )
 
 
-def start_funding(payment: Any | None) -> asyncio.Task[Any] | None:
-    return None if payment is None else asyncio.create_task(payment.run_payments())
-
-
-def begin_funding(request: Any, payment: Any | None) -> asyncio.Task[Any] | None:
-    """A live session uses the SDK loop. A tokens session tops up from the meter."""
-    if payment is None:
+def top_up(request: Any, payment: Any | None) -> asyncio.Task[Any] | None:
+    """Top a tokens payment session up from its meter. ``None`` when there is no payment, or the call is
+    not priced in this port's unit: the engine's own funding loops run those (``adapters/runner_call``)."""
+    if payment is None or request._payment_type != "tokens":
         return None
-    if request._payment_type == "tokens":
-        return asyncio.create_task(_fund(request, payment))
-    if request._payment_type == "live":
-        return start_funding(payment)
-    return None
-
-
-async def stop_funding(task: asyncio.Task[Any] | None) -> None:
-    """The funding's own cancellation is absorbed. A cancel of the caller still propagates."""
-    if task is None:
-        return
-    task.cancel()
-    await asyncio.wait([task])
-    if not task.cancelled():
-        task.exception()
+    return asyncio.create_task(_fund(request, payment))
 
 
 async def sign_token_payment(
@@ -109,7 +92,7 @@ async def sign_token_payment(
     pair ceiling, or past any of the job's limits (``check_counts``). The counts are taken before the signer
     is asked, so a signature whose answer is lost (a timeout, a cancel) still counts against the limits;
     they are given back only when the signer certainly did not sign."""
-    job: TokenJob = request._tokens
+    job: TokenJob = request._billing
     ceiling = request._max_price
     if not _has_pair(ceiling):
         raise PaymentError("token payment requires an input and output ceiling")
@@ -151,7 +134,7 @@ async def _fund(request: Any, session: Any) -> None:
     waits for more of the reply while output is held to delivery, and ends when the meter holds back
     output past the cap: the meter would then answer at once, again and again. Every end is logged with
     its reason and counts, never the meter's words (D58)."""
-    job: TokenJob = request._tokens
+    job: TokenJob = request._billing
     half = job.output_rate * job.output_chunk / 2
     reason = "error"
     try:
